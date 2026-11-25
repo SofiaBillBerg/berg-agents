@@ -1,0 +1,83 @@
+"""The gate contract: how a parked run and its decision meet.
+
+One decision covers the batch of tool calls a pass parked, delivered as the
+signal payload ``{"approved": bool, "reason": str | None, "steer": str |
+None}``. The run fans it out over the parked call ids itself.
+
+A steer travels as a denial's message, not a silent approval: approving
+leaves the call to execute with the arguments the model committed, which a
+local model keeps; a denial makes the model re-plan with the new
+instruction.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+
+def pending_calls(deferred: Any) -> list[dict[str, Any]]:
+    """The calls a pass parked, as plain dicts.
+
+    :param deferred: The run's ``DeferredToolRequests`` output.
+    :return: One ``{"tool_call_id", "tool_name", "args"}`` per parked call.
+    """
+    return [
+        {
+            "tool_call_id": call.tool_call_id,
+            "tool_name": call.tool_name,
+            "args": call.args_as_dict()}
+        for call in deferred.approvals
+    ]
+
+
+def to_approval(answer: dict[str, Any]) -> Any:
+    """One decision for one call id, in the shape pydantic-ai resumes with.
+
+    :param answer: ``{"approved", "reason", "steer"}`` from the signal.
+    :return: ``ToolApproved``, or ``ToolDenied`` for a rejection or a steer.
+    """
+    from pydantic_ai.tools import ToolApproved, ToolDenied
+
+    steer = str(answer.get("steer") or "").strip()
+    if steer:
+        return ToolDenied(
+            message=(
+                "The user changed the plan before this call ran. "
+                f"{steer} Re-plan and call the tools again, using the new "
+                "instruction instead of the arguments you had chosen."
+            )
+        )
+    if answer.get("approved"):
+        return ToolApproved()
+    return ToolDenied(
+        message=answer.get("reason") or "The user rejected this call."
+    )
+
+
+def approvals_for(deferred: Any, answer: dict[str, Any]) -> dict[str, Any]:
+    """One decision fanned out over every parked call id.
+
+    :param deferred: The run's ``DeferredToolRequests`` output.
+    :param answer: The signal payload.
+    :return: ``{tool_call_id: approval}`` for ``DeferredToolResults``.
+    """
+    return {
+        call["tool_call_id"]: to_approval(answer)
+        for call in pending_calls(deferred)
+    }
+
+
+def turn_history(messages: Any) -> list[Any]:
+    """A pass's messages as the next pass's history, minus the system turn.
+
+    The agent puts its own instructions back on every call, and a history
+    carrying one is rejected by berg's local endpoint.
+
+    :param messages: The finished pass's messages.
+    :return: The carry-forward history.
+    """
+    return [
+        message
+        for message in (messages or [])
+        if getattr(message, "role", "") != "system"
+    ]
