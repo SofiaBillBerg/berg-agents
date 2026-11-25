@@ -444,9 +444,7 @@ def build_implementation_agent(
                 else default_instructions
             )
         ),
-        [
-            *specs_from_toolset(files.get_toolset()),
-            *bridge.inventory_specs()],
+        [*specs_from_toolset(files.get_toolset()), *bridge.inventory_specs()],
     )
     agent: Agent[AgentDeps, str] = Agent[AgentDeps, str](
         model,
@@ -477,7 +475,6 @@ def build_implementation_agent(
         retries=AgentRetries(output=OUTPUT_RETRIES),
         instructions=resolved_instructions,
     )
-
 
     @agent.tool
     def build_execution_plan(ctx: RunContext[AgentDeps], task_type: str) -> str:

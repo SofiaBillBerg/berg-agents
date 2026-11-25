@@ -20,6 +20,7 @@ Tool functions for Shared ToDo plugin.
 
 These functions are exposed to the AI agent for todo list management.
 """
+
 from __future__ import annotations
 
 import logging

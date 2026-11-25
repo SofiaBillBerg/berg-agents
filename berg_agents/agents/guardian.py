@@ -322,7 +322,9 @@ _GUARDIAN_INSTRUCTIONS = (
 
 
 def build_guardian_agent(
-    model_id: str | None = None, cfg: dict[str, Any] | None = None
+    model_id: str | None = None,
+    cfg: dict[str, Any] | None = None,
+    capabilities: list[Any] | None = None,
 ) -> Agent[GuardianDeps, GuardianDecision]:
     """Build the Guardian Pydantic AI agent.
 
@@ -334,6 +336,8 @@ def build_guardian_agent(
         model_id: Model id as declared under a provider
             ``models`` map. None selects the default.
         cfg: Optional configuration override for resolution.
+        capabilities: Extra agent capabilities, e.g. the durable
+            host's checkpointing. None means none.
 
     Returns:
         A Pydantic AI Agent named "guardian" with the
@@ -349,6 +353,7 @@ def build_guardian_agent(
         instructions=_GUARDIAN_INSTRUCTIONS,
         deps_type=GuardianDeps,
         output_type=GuardianDecision,
+        capabilities=capabilities or [],
     )
 
     @agent.tool

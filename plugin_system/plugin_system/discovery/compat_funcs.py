@@ -60,8 +60,8 @@ def parse_skill(skill_path: list[str | list[str]] | None) -> Any:
                     skill_file = path if isinstance(path, Path) else Path(path)  # ty: ignore[invalid-argument-type]
                     if skill_file.exists() and skill_file.is_file():
                         skill = {
-                        "path": str(skill_file),
-                        "content": skill_file.read_text(encoding="utf-8")}
+                            "path": str(skill_file),
+                            "content": skill_file.read_text(encoding="utf-8")}
                     break
                 else:
                     logger.warning(f"No valid skill file found in {skill_path}")

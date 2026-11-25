@@ -39,7 +39,7 @@ logger = logging.getLogger(__name__)
 
 
 async def _run_task_tool(
-        harness: Harness, args: dict[str, Any]
+    harness: Harness, args: dict[str, Any]
 ) -> ToolExecuteResponse:
     """Run one task through the harness and return its tool response.
 
@@ -60,7 +60,7 @@ async def _run_task_tool(
         return ToolExecuteResponse(
             tool="run_task",
             output="Missing 'description': tell me what to do, "
-                   'e.g. /run_task {"description": "summarize README"}.',
+            'e.g. /run_task {"description": "summarize README"}.',
             status="error",
         )
     result = await asyncio.to_thread(
@@ -251,7 +251,7 @@ async def _list_mcp_tools() -> dict[str, Any]:
 
 
 async def _execute_mcp_tool(
-        server: str, tool: str, request: Request
+    server: str, tool: str, request: Request
 ) -> dict[str, Any]:
     """Run one MCP tool directly and return its output.
 
@@ -460,7 +460,7 @@ def _run_command(args: dict[str, Any], root_dir: str) -> ToolExecuteResponse:
         return ToolExecuteResponse(
             tool="run_command",
             output="Missing 'command': e.g. "
-                   '/run_command {"command": "pytest -q"}.',
+            '/run_command {"command": "pytest -q"}.',
             status="error",
         )
     try:
@@ -482,7 +482,7 @@ def _run_command(args: dict[str, Any], root_dir: str) -> ToolExecuteResponse:
 
 
 def register_tool_routes(
-        router: APIRouter, *, harness: Harness, sessions: SessionManager
+    router: APIRouter, *, harness: Harness, sessions: SessionManager
 ) -> None:
     """Register the tool catalog and synchronous execution endpoints.
 
@@ -553,7 +553,7 @@ def register_tool_routes(
 
     @router.post("/api/mcp/{server}/tools/{tool}")
     async def execute_mcp_tool(
-            server: str, tool: str, request: Request
+        server: str, tool: str, request: Request
     ) -> dict[str, Any]:
         """Run one MCP tool directly and return its output.
 
@@ -619,5 +619,6 @@ def register_tool_routes(
         raise HTTPException(
             status_code=404,
             detail=f"Unknown tool '{name}'. "
-                   f"Available: {', '.join(sorted({*_SEAM_FILE_TOOLS, 'run_command'}))}"
-                   ", run_task.", )
+            f"Available: {', '.join(sorted({*_SEAM_FILE_TOOLS, 'run_command'}))}"
+            ", run_task.",
+        )

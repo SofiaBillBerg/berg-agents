@@ -97,15 +97,15 @@ def read_shared_context(root_dir: Path) -> str:
 
 
 def record_turn_outcome(
-        harness: Any,
-        *,
-        task_type: str,
-        complexity: Any,
-        description: str,
-        inference_attempted: bool,
-        model_used: str,
-        success: bool = True,
-        trace: list[dict[str, Any]] | None = None,
+    harness: Any,
+    *,
+    task_type: str,
+    complexity: Any,
+    description: str,
+    inference_attempted: bool,
+    model_used: str,
+    success: bool = True,
+    trace: list[dict[str, Any]] | None = None,
 ) -> Any:
     """Record one turn outcome via the harness Router Stats .
 
@@ -145,20 +145,20 @@ def record_turn_outcome(
 
 
 def run_turn(
-        harness: Any,
-        *,
-        description: str,
-        task_type: str = "generic",
-        complexity: TaskComplexity | None = None,
-        plan: dict[str, Any] | None = None,
-        steps: list[dict[str, Any]] | None = None,
-        metadata: dict[str, Any] | None = None,
-        message_history: Any = None,
-        root_dir: Path | None = None,
-        model: str | None = None,
-        inference_attempted: bool | None = None,
-        record: bool = True,
-        trace: list[dict[str, Any]] | None = None,
+    harness: Any,
+    *,
+    description: str,
+    task_type: str = "generic",
+    complexity: TaskComplexity | None = None,
+    plan: dict[str, Any] | None = None,
+    steps: list[dict[str, Any]] | None = None,
+    metadata: dict[str, Any] | None = None,
+    message_history: Any = None,
+    root_dir: Path | None = None,
+    model: str | None = None,
+    inference_attempted: bool | None = None,
+    record: bool = True,
+    trace: list[dict[str, Any]] | None = None,
 ) -> TurnResult:
     """Run one inference turn through the spine.
 

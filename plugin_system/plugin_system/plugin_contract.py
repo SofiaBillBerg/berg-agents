@@ -62,7 +62,7 @@ class AgentCapability(PluginCapability):
 
     type: str = "agent"
     agent_class: type[AbstractAgent] = None
-    complexity_level: TaskComplexity= TaskComplexity.STANDARD
+    complexity_level: TaskComplexity = TaskComplexity.STANDARD
 
 
 @dataclass
