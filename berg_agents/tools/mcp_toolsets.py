@@ -111,10 +111,7 @@ class _ResilientToolset(WrapperToolset[None]):
     The session entry is degraded too, and that half matters most: a
     toolset that cannot connect raises inside ``__aenter__`` — at RUN
     START, before the first token. Without the guard below one dead
-    server takes every turn down (found 2026-11-17: one npx-fetched
-    server failing to initialize turned every chat send into "Failed to
-    initialize server session"), which is exactly what this wrapper
-    exists to prevent.
+    server takes every turn down.
     """
 
     async def __aenter__(self) -> Self:

@@ -135,12 +135,13 @@ def _fold_user_into_tool_results(message: ModelRequest) -> ModelRequest:
         text
         for part in message.parts
         if isinstance(part, UserPromptPart)
-        and (text := _prompt_text(part)) is not None
+        for text in (_prompt_text(part),)
+        if text is not None
     ]
     returns = [
         index
         for index, part in enumerate(message.parts)
-        if isinstance(part, ToolReturnPart) and isinstance(part.content, str)
+        if type(part) is ToolReturnPart and isinstance(part.content, str)
     ]
     if not prompts or not returns:
         return message
@@ -148,9 +149,11 @@ def _fold_user_into_tool_results(message: ModelRequest) -> ModelRequest:
     target = returns[-1]
     parts = list(message.parts)
     original = parts[target]
+    assert type(original) is ToolReturnPart
     parts[target] = replace(
         original, content=f"{original.content}\n\n{carried}"
     )
+
     # The user turn itself goes: its text now travels with the result.
     parts = [
         part
@@ -185,60 +188,70 @@ def _merge_adjacent(messages: list[ModelMessage]) -> list[ModelMessage]:
     index = 0
     while index < len(messages):
         current = messages[index]
-        following = messages[index + 1] if index + 1 < len(messages) else None
-        if not (
-            isinstance(current, ModelRequest)
-            and isinstance(following, ModelRequest)
-        ):
+        if not isinstance(current, ModelRequest):
             out.append(current)
             index += 1
             continue
-        carried = [
-            text
-            for part in current.parts
-            if isinstance(part, UserPromptPart)
-            and (text := _prompt_text(part)) is not None
-        ]
-        if not carried:
+
+        # Collect all consecutive ModelRequests that carry a user prompt
+        carried: list[str] = []
+        lookahead = index
+        while lookahead < len(messages):
+            cand = messages[lookahead]
+            if not isinstance(cand, ModelRequest):
+                break
+            texts = [
+                text
+                for part in cand.parts
+                if isinstance(part, UserPromptPart)
+                and (text := _prompt_text(part)) is not None
+            ]
+            if not texts:
+                break
+            carried.extend(texts)
+            lookahead += 1
+
+        # Fewer than 2 adjacent user-prompt requests -> nothing to fold
+        if lookahead - index < 2:
             out.append(current)
             index += 1
             continue
-        target = [
-            text
-            for part in following.parts
-            if isinstance(part, UserPromptPart)
-            and (text := _prompt_text(part)) is not None
-        ]
-        if not target:
-            # The next request carries no user turn (tool results only):
-            # a lone user turn there is already provider-valid.
-            out.append(current)
-            index += 1
-            continue
+
+        # Keep non-prompt parts (e.g. tool results) on all earlier requests
+        for prev_idx in range(index, lookahead - 1):
+            prev_req = messages[prev_idx]
+            assert isinstance(prev_req, ModelRequest)
+            remaining = [
+                part
+                for part in prev_req.parts
+                if not (
+                    isinstance(part, UserPromptPart)
+                    and _prompt_text(part) is not None
+                )
+            ]
+            if remaining:
+                out.append(replace(prev_req, parts=remaining))
+
+        # Fold all collected text into the final request in the run
+        last_req = messages[lookahead - 1]
+        assert isinstance(last_req, ModelRequest)
         merged_text = "\n\n".join(carried)
         rebuilt: list[Any] = []
         placed = False
-        for part in following.parts:
-            text = (
-                _prompt_text(part) if isinstance(part, UserPromptPart) else None
+        for part in last_req.parts:
+            is_user_text = (
+                isinstance(part, UserPromptPart)
+                and _prompt_text(part) is not None
             )
-            if text is None or placed:
+            if not is_user_text:
                 rebuilt.append(part)
-                continue
-            rebuilt.append(UserPromptPart(content=f"{merged_text}\n\n{text}"))
-            placed = True
-        # ``replace`` on the *later* request keeps the identity the run
-        # stamped on it; the earlier one keeps whatever non-prompt parts
-        # it had (a tool result must stay addressable by its call).
-        remaining = [
-            part
-            for part in current.parts
-            if not (isinstance(part, UserPromptPart) and _prompt_text(part))
-        ]
-        if remaining:
-            out.append(replace(current, parts=remaining))
-        out.append(replace(following, parts=rebuilt))
-        index += 2
+            elif not placed:
+                rebuilt.append(UserPromptPart(content=merged_text))
+                placed = True
+
+        out.append(replace(last_req, parts=rebuilt))
+        index = lookahead
+
     return out
 
 

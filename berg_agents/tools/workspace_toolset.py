@@ -51,6 +51,7 @@ override the extension points you need, delegate the rest):
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 from pathlib import Path
 import re
@@ -206,7 +207,7 @@ Workspace tools (toolset `workspace`) - how to work the filesystem:
 - COMPLEX work (multistep plans, refactors, research) starts with
   plan_task, which writes the plan into this session's todo list (the
   plan panel the user can see and edit). Then delegate the plan: read
-  it back with list_subtasks, and pass its steps to the implementation
+  it back with list_todos, and pass its steps to the implementation
   delegate with delegate_task. Its work streams inside its own card, so
   progress stays visible.
 - The todo list IS the plan. If the user edits it, that edited version
@@ -260,7 +261,7 @@ class WorkspaceFileSystem(FileSystem):
     gate is the framework's own (``ApprovalRequiredToolset``), so those
     calls land in the same ``DeferredToolRequests`` batch the chat
     approval cards and the auto-approve opt-in already speak — one HITL
-    surface, not a second one.
+    surface.
     """
 
     def __init__(
@@ -299,6 +300,7 @@ class WorkspaceFileSystem(FileSystem):
         return toolset.approval_required(approval_required_func=_needs_approval)
 
 
+@dataclasses.dataclass
 class WorkspaceToolset(WrapperToolset[None]):
     """Berg's staged workspace tools as one named toolset.
 
@@ -310,20 +312,67 @@ class WorkspaceToolset(WrapperToolset[None]):
     and the staged ``plan_task`` delegate, plus the stable toolset id,
     the usage instructions, and the audited call path over both.
 
-    :param root_dir: Workspace root the bridge and delegate act in.
-    :param read_only: When True, the staged tools are withheld with the
-        mutating file tools — a read-only agent gets neither.
-    :param allow_shell: When False, the ``run_command`` tool is withheld
-        (safe default for untrusted deployments).
+    A dataclass, not a bespoke ``__init__``: the durable machinery swaps
+    the wrapped toolset through ``dataclasses.replace``, which needs the
+    constructor to take its fields. Tool population therefore happens in
+    :meth:`staged`, not in ``__post_init__`` — a re-construction must not
+    add berg's tools twice.
     """
 
-    def __init__(
-        self,
+    wrapped: FunctionToolset[None]
+    root_dir: str = "."
+    read_only: bool = False
+    allow_shell: bool = True
+    plan_tools: dict[str, Any] | None = None
+
+    def __post_init__(self) -> None:
+        """Normalize the root; a replace re-construction must not re-add tools."""
+        self._root_dir = str(self.root_dir)
+
+    @classmethod
+    def staged(
+        cls,
         root_dir: str | Path,
         *,
         read_only: bool = False,
         allow_shell: bool = True,
         plan_tools: dict[str, Any] | None = None,
+    ) -> WorkspaceToolset:
+        """Build the staged toolset for one workspace.
+
+        :param root_dir: Workspace root the bridge and delegate act in.
+        :param read_only: When True, the staged tools are withheld with
+            the mutating file tools — a read-only agent gets neither.
+        :param allow_shell: When False, the ``run_command`` tool is
+            withheld (safe default for untrusted deployments).
+        :param plan_tools: The session-bound plan-store tools, keyed by
+            the names the delegates call (``create_todo``,
+            ``add_subtask``). Both delegates go through these, so the
+            plan they write and the plan they execute is the one store
+            the user also edits — never a string passed between stages.
+            When None the staged delegates are withheld entirely: a
+            planner with nowhere to write a plan would otherwise hand
+            back prose that the implementer has to guess at, which is
+            the seam this replaced.
+        :return: The toolset, ready for ``toolsets=``.
+        """
+        extra = FunctionToolset(id=STAGED_TOOLSET_ID)
+        cls._populate(extra, root_dir, read_only, allow_shell, plan_tools)
+        return cls(
+            extra,
+            str(root_dir),
+            read_only=read_only,
+            allow_shell=allow_shell,
+            plan_tools=plan_tools,
+        )
+
+    @staticmethod
+    def _populate(
+        extra: FunctionToolset[None],
+        root_dir: str | Path,
+        read_only: bool,
+        allow_shell: bool,
+        plan_tools: dict[str, Any] | None,
     ) -> None:
         """Initialize the staged-tools toolset.
 
@@ -334,7 +383,7 @@ class WorkspaceToolset(WrapperToolset[None]):
             withheld (safe default for untrusted deployments).
         :param plan_tools: The session-bound plan-store tools, keyed by
             the names the delegates call (``create_todo``,
-            ``add_subtask``, ``list_subtasks``).
+            ``add_subtask``).
             Both delegates go through these, so the plan they write and
             the plan they execute is the one store the user also edits —
             never a string passed between stages. When None the staged
@@ -342,7 +391,7 @@ class WorkspaceToolset(WrapperToolset[None]):
             write a plan would otherwise hand back prose that the
             implementer has to guess at, which is the seam this replaced.
         """
-        extra: FunctionToolset[None] = FunctionToolset()
+        extra: FunctionToolset[None] = FunctionToolset(id=STAGED_TOOLSET_ID)
         if allow_shell and not read_only:
             extra.add_function(
                 run_command_tool(root_dir),
@@ -388,8 +437,6 @@ class WorkspaceToolset(WrapperToolset[None]):
                 "implementer roles.",
                 ", ".join(missing),
             )
-        super().__init__(wrapped=extra)
-        self._root_dir = str(root_dir)
 
     async def call_tool(
         self, name: str, tool_args: dict[str, Any], ctx: Any, tool: Any
@@ -446,9 +493,11 @@ class WorkspaceToolset(WrapperToolset[None]):
     #: Plan-store tools the staged delegates need, by name. Both delegates go
 
 
-#: through the same store, so this is the minimum a working plan pipeline
-#: requires; the todo plugin grants all four to the planner and implementer.
-_REQUIRED_PLAN_TOOLS = ("create_todo", "add_subtask", "list_subtasks")
+#: The tools the plan pipeline itself calls, so this is the minimum the
+#: store must provide; the todo plugin grants them to planner and
+#: implementer. The plan is read back by the model, with the plugin's own
+#: reader tools, not from here.
+_REQUIRED_PLAN_TOOLS = ("create_todo", "add_subtask")
 
 
 def _missing_plan_tools(plan_tools: dict[str, Any] | None) -> list[str]:
@@ -585,7 +634,7 @@ def _make_plan_task(plan_tools: dict[str, Any], root_dir: str | Path) -> Any:
         return (
             f"Planned '{title}' as todo {todo_id} with "
             f"{len(steps)} steps. The user can edit this plan in the "
-            "todo panel; read it back with list_subtasks and hand it to "
+            "todo panel; read it back with list_todos and hand it to "
             "the implementation delegate with delegate_task.\n\n"
             + _excerpt(plan)
         )

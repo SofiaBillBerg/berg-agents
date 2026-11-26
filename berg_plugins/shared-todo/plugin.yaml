@@ -90,6 +90,8 @@ toolset:
     - "chat"
     - "planner"
     - "implementer"
+    - "implmentation"
+    - "orchestrator"
 
 # === Permissions (Optional) ===
 permissions:
