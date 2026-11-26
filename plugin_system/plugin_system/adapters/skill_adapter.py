@@ -24,12 +24,13 @@ file has to move or be rewritten. Each ``SKILL.md`` becomes one
 ``SkillPluginAdapter`` instance exposing a deferred ``SkillCapability``
 (one-line catalog entry; full body loads on demand).
 
-Skill discovery reuses :func:`list_skills` path rules (direct file,
+Skill discovery reuses :func:`~berg_Agents.capabilities.skills.list_skills` path rules (direct file,
 directory with SKILL.md, directory of skill directories), so the
 adapter and the chat agent can never disagree about which skills exist.
 """
 
 from __future__ import annotations
+from plugin_system.plugin_contract import PluginCapability
 
 import logging
 import re
@@ -37,6 +38,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from plugin_system.discovery.plugin_sources import PluginSource
 from plugin_system.discovery.plugin_metadata import PluginMetadata
 from plugin_system.lifecycle.bergplugin import BergPlugin
 from plugin_system.plugin_context import PluginContext
@@ -114,7 +116,7 @@ class SkillPluginAdapter(BergPlugin):
         self.content = body
         logger.info("Skill plugin loaded: %s (%s)", name, path)
 
-    def get_capabilities(self) -> list[SkillCapability]:
+    def get_capabilities(self) -> list[PluginCapability]:
         """Return the deferred skill capability (empty when unloaded).
 
         :return: One ``SkillCapability`` once on_load parsed the file.
@@ -147,7 +149,7 @@ def build_skill_metadata(
         version="0.0.1",
         name=name,
         description=description or f"Skill: {name}",
-        source="local",
+        source=PluginSource.LOCAL,
         path=Path(skill_file).parent,
         entry_point=ENTRY_POINT,
         tags=["skill"],

@@ -40,6 +40,7 @@ import logging
 
 from collections.abc import Callable, Iterable
 from pathlib import Path
+from types import FunctionType
 from typing import Any
 
 
@@ -95,11 +96,15 @@ def _rebind_tool(tool: Any, parameter: str, directory: Path) -> Any:
     """
     from pydantic_ai.tools import Tool
 
-    function: Callable[..., Any] = getattr(tool, "function", None) or tool
+    raw_fn = getattr(tool, "function", None) or tool
+    if not isinstance(raw_fn, FunctionType):
+        raise TypeError(
+            f"Expected a function for tool binding, got {type(raw_fn).__name__}"
+        )
+    function: FunctionType = raw_fn
+
     signature = inspect.signature(function)
     if parameter not in signature.parameters:
-        # The manifest declared a parameter the tool does not take; the
-        # tool is still usable, just not session-scoped. Skip binding.
         raise KeyError(
             f"{getattr(tool, 'name', function.__name__)} has no "
             f"parameter {parameter!r}"
@@ -111,29 +116,26 @@ def _rebind_tool(tool: Any, parameter: str, directory: Path) -> Any:
     }
 
     def bound(*args: Any, **kwargs: Any) -> Any:
-        # The store is decided here; a caller passing the argument is
-        # ignored rather than honoured.
         kwargs.pop(parameter, None)
         return function(*args, **{parameter: str(directory)}, **kwargs)
 
     bound.__name__ = function.__name__
     bound.__qualname__ = function.__qualname__
     bound.__doc__ = function.__doc__
-    # Plugin modules annotate with ``Annotated`` for parameter
-    # descriptions (often as string annotations under
-    # ``from __future__ import annotations``). pydantic-ai resolves type
-    # hints against the wrapper's globals, so copy the plugin's across to
-    # keep the generated schema identical to the unbound tool's.
-    bound.__globals__.update({
-        k: v
-        for k, v in function.__globals__.items()
-        if k not in bound.__globals__
-    })
+    bound.__globals__.update(
+        {
+            k: v
+            for k, v in function.__globals__.items()
+            if k not in bound.__globals__
+        }
+    )
     bound.__annotations__ = {
         k: v for k, v in function.__annotations__.items() if k != parameter
     }
-    bound.__signature__ = signature.replace(  # type: ignore[attr-defined]
-        parameters=list(kept.values())
+    setattr(
+        bound,
+        "__signature__",
+        signature.replace(parameters=list(kept.values())),
     )
     return Tool(bound, name=getattr(tool, "name", function.__name__))
 

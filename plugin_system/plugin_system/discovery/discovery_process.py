@@ -20,6 +20,7 @@
 
 # Discovery Algorithm
 
+from plugin_system.discovery.plugin_sources import PluginSource
 import asyncio
 import logging
 
@@ -41,16 +42,20 @@ logger = logging.getLogger(__name__)
 def extract_metadata(plugin_class: Any) -> PluginMetadata:
     """Extract metadata from a plugin class (the package install path).
 
-    :param plugin_class: A :class:`BergPlugin` subclass exported through
+    :param plugin_class: A :class:`~plugin_system.berg_types.BergPlugin` subclass exported through
         the ``berg_plugins`` entry point.
     :return: Metadata describing that plugin.
     """
+    plugin_id = (
+        getattr(plugin_class, "plugin_id", None) or plugin_class.__name__
+    )
+    plugin_name = getattr(plugin_class, "plugin_name", None) or plugin_id
     return PluginMetadata(
-        id=getattr(plugin_class, "plugin_id", None),
-        version=getattr(plugin_class, "plugin_version", "0.0.1"),
-        name=getattr(plugin_class, "plugin_name", None),
-        description=getattr(plugin_class, "plugin_description", ""),
-        source="package",
+        id=str(plugin_id),
+        version=str(getattr(plugin_class, "plugin_version", "0.0.1")),
+        name=str(plugin_name),
+        description=str(getattr(plugin_class, "plugin_description", "")),
+        source=PluginSource.PACKAGE,
         path=None,
         entry_point=f"{plugin_class.__module__}.{plugin_class.__name__}",
         permissions=getattr(plugin_class, "plugin_permissions", []),
@@ -65,7 +70,7 @@ def extract_metadata(plugin_class: Any) -> PluginMetadata:
 def load_manifest(manifest_path: Path) -> PluginMetadata:
     """Parse and validate one ``plugin.yaml`` into discovery metadata.
 
-    The manifest is validated by :class:`PluginManifest` (the single
+    The manifest is validated by :class:`~plugin_system.plugin_schema.PluginManifest` (the single
     schema) and converted by ``to_metadata`` — one place where a file
     field becomes a runtime field, so nothing can be validated and then
     dropped on the way.
@@ -98,12 +103,10 @@ class PluginDiscovery:
     ) -> list[PluginMetadata]:
         """Discover plugins from all sources.
 
-        Args:
-            search_paths: Optional list of paths to search. If provided, only searches these paths.
+        :param search_paths: Optional list of paths to search. If provided, only searches these paths.
                          If None, searches built-in, packages, and default local directory.
 
-        Returns:
-            List of discovered plugin metadata
+        :return: List of discovered plugin metadata
         """
         if search_paths:
             # Search only the specified paths
@@ -119,12 +122,11 @@ class PluginDiscovery:
                 self._discover_local(),
                 return_exceptions=True,
             )
-
         # Flatten and filter errors
-        discovered = []
+        discovered: list[PluginMetadata] = []
         for result in results:
-            if isinstance(result, Exception):
-                logger.exception(f"Discovery failed: {result}")
+            if isinstance(result, BaseException):
+                logger.exception("Discovery failed: %s", result)
             else:
                 discovered.extend(result)
 

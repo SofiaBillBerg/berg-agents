@@ -234,7 +234,13 @@ class PluginManifest(BaseModel):
 
     @field_validator("id")
     @classmethod
-    def validate_id(cls, v: str) -> bool | str:
+    def validate_id(cls, v: str) -> str:
+        """
+        Validates the plugin ID.
+
+        :param v: The plugin ID to validate.
+        :return: The validated plugin ID.
+        """
         if not v.startswith("berg-plugin-"):
             import warnings
 
@@ -255,7 +261,10 @@ class PluginManifest(BaseModel):
         :return: A populated ``PluginMetadata``.
         """
         from plugin_system.dependency.plugin_dependency import PluginDependency
-        from plugin_system.discovery.plugin_metadata import PluginMetadata
+        from plugin_system.discovery.plugin_metadata import (
+            PluginMetadata,
+            PluginSource,
+        )
 
         dependencies = [
             PluginDependency(
@@ -263,13 +272,17 @@ class PluginManifest(BaseModel):
             )
             for dep in self.dependencies
         ]
+        normalized_permissions: list[str] = [
+            p if isinstance(p, str) else next(iter(p.keys()), str(p))
+            for p in self.permissions
+        ]
 
         return PluginMetadata(
             id=self.id,
             version=self.version,
             name=self.name,
             description=self.description or "",
-            source="local",
+            source=PluginSource.LOCAL,
             path=path,
             entry_point=self.entry_point,
             author=self.author.name if self.author else None,
@@ -280,7 +293,7 @@ class PluginManifest(BaseModel):
             icon=self.icon,
             ui=self.ui,
             dependencies=dependencies,
-            permissions=list(self.permissions),
+            permissions=normalized_permissions,
             settings_schema=self.settings_schema,
             session_scope=self.session_scope,
             toolset_roles=tuple(self.toolset.roles),

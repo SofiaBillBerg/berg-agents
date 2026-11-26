@@ -80,7 +80,7 @@ class EventTransformer:
 # Event Persistence
 
 
-class EventStore:
+class EventStore:  # TODO: WRITE IMPLEMENTATION
     """Persistent event storage."""
 
     def __init__(self, db_path: Path) -> None:
@@ -89,7 +89,7 @@ class EventStore:
 
     async def save(self, event: Event) -> None:
         """Save event to persistent storage."""
-        # Implementation would use SQLite, PostgreSQL, etc.
+        # Implementation with PostgreSQL.
 
     async def query(
         self,
@@ -97,8 +97,24 @@ class EventStore:
         source: str | None = None,
         since: datetime | None = None,
         limit: int = 100,
-    ) -> list[Event]:
+    ) -> list[Event]: # TODO: WRITE IMPLEMENTATION
         """Query stored events."""
+        # Filter events based on type, source, and time range. Return a list of events.
+        event_type = event_type.lower() if event_type else None
+        # Query the database and return matching events.
+        source = source.lower() if source else None
+        since = since or datetime.min
+        limit = max(1, min(limit, 1000))  # Limit between 1 and 1000
+        build_query = "SELECT * FROM events WHERE {event_type} AND {source} AND {since} ORDER BY timestamp DESC"
+        if event_type:
+            build_query += f" AND LOWER(type) = '{event_type}'"
+        if source:
+            build_query += f" AND LOWER(source) = '{source}'"
+        build_query += f" AND timestamp >= '{since.isoformat()}'"
+        if limit:
+            build_query += f" LIMIT {limit}"
+        # Execute the query and return the results.
+        return []
 
     async def replay(
         self, event_bus: EventBus, since: datetime | None = None

@@ -21,8 +21,10 @@
 
 import asyncio
 import logging
+import sys
 
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from plugin_system.discovery.plugin_entry import PluginEntry
@@ -303,11 +305,12 @@ class PluginLifecycle:
     async def _create_context(self, entry: PluginEntry) -> PluginContext:
         """Create plugin context."""
         from berg_agents import BergAgentsApp, Harness
+        from plugin_system.discovery.discovery_process import pl
 
         return PluginContext(
             plugin_id=entry.metadata.id,
             plugin_version=entry.metadata.version,
-            plugin_dir=entry.metadata.path,
+            plugin_dir=plugin_dir,
             app=BergAgentsApp(),  # Will be set by plugin manager
             harness=Harness(),
             config=self.config,
