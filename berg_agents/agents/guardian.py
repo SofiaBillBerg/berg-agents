@@ -46,6 +46,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from dataclasses import field as dc_field
 import logging
+from pathlib import Path
 import re
 from typing import Any
 
@@ -325,6 +326,8 @@ def build_guardian_agent(
     model_id: str | None = None,
     cfg: dict[str, Any] | None = None,
     capabilities: list[Any] | None = None,
+    root_dir: str | Path | None = None,
+    plugin_tools: list[Any] | None = None,
 ) -> Agent[GuardianDeps, GuardianDecision]:
     """Build the Guardian Pydantic AI agent.
 
@@ -338,6 +341,8 @@ def build_guardian_agent(
         cfg: Optional configuration override for resolution.
         capabilities: Extra agent capabilities, e.g. the durable
             host's checkpointing. None means none.
+        root_dir: Accepted for the shared builder signature; the
+            guardian has no workspace tools, so it is unused.
 
     Returns:
         A Pydantic AI Agent named "guardian" with the

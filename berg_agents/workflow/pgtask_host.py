@@ -108,27 +108,44 @@ async def run_turn(task: Task, payload: dict[str, Any]) -> dict[str, Any]:
     delivered, so a restart mid-gate parks again rather than re-running.
 
     :param task: The pgtask task this run lives in.
-    :param payload: ``agent``, ``prompt``, optional ``model_id``.
+    :param payload: ``agent``, ``prompt``, optional ``model_id`` and
+        ``root_dir``.
     :return: The agent's answer and which agent produced it.
     """
     from berg_agents.core.harness import Harness
-    from berg_agents.workflow.gate import (
-        approvals_for,
-        pending_calls,
-        turn_history,
-    )
+    from berg_agents.workflow.gate import approvals_for, turn_history
     from pydantic_ai.messages import DeferredToolRequests, DeferredToolResults
 
     agent_name = str(payload["agent"])
     entry = Harness(enable_inference=False).get_agent(agent_name)
-    agent = entry.build_agent(
-        model_id=str(payload.get("model_id") or "") or None,
-        capabilities=_capabilities(agent_name),
-    )
     # The deps this agent's tools read, built the one way berg builds them.
     from berg_agents.a2a.serve import _deps_for
 
     deps = _deps_for(agent_name, None)
+
+    # Plugin tools for the workspace role, bound to this turn's storage the
+    # same way the chat path binds them; re-fetched on every replay, which
+    # is safe: the tools are pure descriptors over the session store.
+    plugin_tools: list[Any] = []
+    try:
+        from plugin_system import get_plugin_tools_for
+
+        plugin_tools = list(
+            await get_plugin_tools_for(
+                "chat",
+                root_dir=str(payload.get("root_dir") or "") or None,
+                session_id=str(task.id),
+            )
+        )
+    except Exception:  # ruff: ignore[blind-except] - a plugin-free turn runs on
+        plugin_tools = []
+
+    agent = entry.build_agent(
+        model_id=str(payload.get("model_id") or "") or None,
+        root_dir=str(payload.get("root_dir") or "") or None,
+        capabilities=_capabilities(agent_name),
+        plugin_tools=plugin_tools,
+    )
 
     prompt = str(payload["prompt"])
     history: list[Any] = []
@@ -136,7 +153,11 @@ async def run_turn(task: Task, payload: dict[str, Any]) -> dict[str, Any]:
     decisions: dict[str, Any] | None = None
     park = 0
     while True:
-        kwargs: dict[str, Any] = {"conversation_id": str(task.id)}
+        kwargs: dict[str, Any] = {
+            "conversation_id": str(task.id),
+            # A gated tool ends the pass parked; the output types must
+            # say so or the run refuses the deferred call outright.
+            "output_type": [str, DeferredToolRequests]}
         if deps is not None:
             kwargs["deps"] = deps
         if history:
@@ -147,7 +168,7 @@ async def run_turn(task: Task, payload: dict[str, Any]) -> dict[str, Any]:
             )
         result = await agent.run(prompt, **kwargs)
         decisions = None
-        history = turn_history(result.messages)
+        history = turn_history(result.all_messages())
         deferred = getattr(result, "output", None)
         if not isinstance(deferred, DeferredToolRequests):
             outcome = deferred
@@ -160,20 +181,23 @@ async def run_turn(task: Task, payload: dict[str, Any]) -> dict[str, Any]:
         decisions = approvals_for(deferred, answer)
     return {
         "agent": agent_name,
-        "output": str(getattr(outcome, "output", outcome)),
-        "parked_calls": pending_calls(deferred)
-        if park and outcome is None
-        else []}
+        "output": str(getattr(outcome, "output", outcome))}
 
 
 async def enqueue_turn(
-    *, agent: str, prompt: str, model_id: str | None = None
+    *,
+    agent: str,
+    prompt: str,
+    model_id: str | None = None,
+    root_dir: str | None = None,
 ) -> str:
     """Start one durable turn.
 
     :param agent: Registry name of the agent to run.
     :param prompt: The user's message.
     :param model_id: Model override; the agent's default when ``None``.
+    :param root_dir: Workspace root the agent's file tools bind to; the
+        session's own when ``None``.
     :return: The task id, which is the turn's address from here on.
     """
     client = await Client.connect(host_dsn())
@@ -181,7 +205,8 @@ async def enqueue_turn(
         run_turn.request({
             "agent": agent,
             "prompt": prompt,
-            "model_id": model_id or ""})
+            "model_id": model_id or "",
+            "root_dir": root_dir or ""})
     )
     return handle.id
 

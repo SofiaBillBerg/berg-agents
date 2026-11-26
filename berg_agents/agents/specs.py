@@ -35,7 +35,7 @@ The model is resolved through berg's own provider registry (never a
 keeps every built-in capability - the workspace toolset, the todo-backed
 plan store, compaction, memory, HITL guards - because it is assembled by
 the same :func:`~berg_agents.agents.chat_agent.build_chat_agent` as the
-default chat agent. One assembly path, not a second one.
+default chat agent. One assembly path.
 
 Discovery is deliberately forgiving: a malformed spec is logged with its
 file name and skipped, never fatal, because a broken agent file must not

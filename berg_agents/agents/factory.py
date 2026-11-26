@@ -18,12 +18,7 @@
 
 """Import-order anchor for the agents package.
 
-This module once built the framework-free ``BergLoop`` and re-exported the
-workspace ToolSpecs. Both are gone: every agent is now a pydantic-ai agent
-whose tools come from the harness capabilities (see
-``tools/workspace_toolset.py``), and no caller ever built a loop through
-here. What remains is what made this module load-bearing: it is the FIRST
-import in ``berg_agents.agents.__init__`` so core.interface is pre-loaded
+ it is the first import in ``berg_agents.agents.__init__`` so core.interface is pre-loaded
 via ``core.__init__``, and it re-exports the default system prompt.
 
 Exposes one clean name: ``DEFAULT_SYSTEM_PROMPT``.

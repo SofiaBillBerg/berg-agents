@@ -102,6 +102,7 @@ def build_chat_agent(
     delegate_model: str | None = None,
     instructions: str | None = None,
     spec: Any | None = None,
+    capabilities: list[Any] | None = None,
 ) -> Any:
     """Build a pydantic_ai ``Agent`` for the streaming chat endpoint.
 
@@ -196,10 +197,10 @@ def build_chat_agent(
         for tool in (plugin_tools or [])
         if getattr(tool, "name", "")
     }
-    toolset = WorkspaceToolset(
+    toolset = WorkspaceToolset.staged(
         root_dir, allow_shell=_shell_allowed(), plan_tools=plan_tools
     )
-    files = WorkspaceFileSystem(root_dir)
+    files = WorkspaceFileSystem(root_dir, id="files")
     system_prompt = fill_tool_inventory(
         system_prompt,
         [*specs_from_toolset(files.get_toolset()), *toolset.inventory_specs()],
@@ -442,6 +443,11 @@ def build_chat_agent(
     # it must sit outside the workspace, or the model could edit the
     # authored files and manifest with its own file tools and bypass
     # validation entirely.
+    # Caller-supplied capabilities (the durable host's checkpointing and
+    # recording), merged into berg's own list.
+    if capabilities:
+        agent_kwargs["capabilities"].extend(capabilities)
+
     agent_kwargs["capabilities"].extend([
         # The workspace the harness's file tools act on (every file tool
         # resolves against it; containment, .git/.env protection and the

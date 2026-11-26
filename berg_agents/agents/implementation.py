@@ -55,12 +55,15 @@ from berg_agents.tools.workspace_toolset import (
 )
 from pydantic import BaseModel
 from pydantic_ai import Agent, RunContext, Tool
-from pydantic_ai.capabilities import LocalWorkspace, ReinjectSystemPrompt
-from pydantic_ai_harness.file_system import FileEditedEvent, FileWrittenEvent
 from pydantic_ai.agent import AgentRetries
-from pydantic_ai.capabilities import AbstractCapability
+from pydantic_ai.capabilities import (
+    AbstractCapability,
+    LocalWorkspace,
+    ReinjectSystemPrompt,
+)
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.toolsets import AbstractToolset
+from pydantic_ai_harness.file_system import FileEditedEvent, FileWrittenEvent
 
 # module constants (see the comment above each): the
 # implementer's step templates, its run-span name, and its explicit
@@ -328,6 +331,7 @@ def build_implementation_agent(
     read_only: bool = False,
     root_dir: str | Path | None = None,
     plugin_tools: list[Tool[AgentDeps]] | None = None,
+    capabilities: list[Any] | None = None,
 ) -> Agent[AgentDeps, str]:
     """Build the implementation Pydantic AI agent.
 
@@ -383,12 +387,7 @@ def build_implementation_agent(
         "You are an implementation agent that EXECUTES code changes, not just plans them. "
         "The task you receive IS the plan: a numbered list of steps, one per line. "
         "Work through it in order.\n\n"
-        # The ONE tool inventory, shared with the chat agent's prompt. This agent
-        # used to name its tools without naming their parameters, so every call
-        # it made was rejected as an unrecognised input before the tool ran -
-        # it could not progress, and answered with confabulated context instead.
-        # Verified against the real signatures in agents/factory.py and the
-        # harness subagent toolset; see the constant's own docstring.
+        # The ONE tool inventory, shared with the chat agent's prompt.
         f"{TOOL_SELECTION_BLOCK}\n\n"
         "For each step:\n"
         "1. Do the work with the file tools (read_file, list_directory, grep first; "
@@ -418,18 +417,35 @@ def build_implementation_agent(
     # already gates; with it off the writes are absent too, which is what
     # the old conditional registration did.
     files = WorkspaceFileSystem(
-        root, read_only=read_only or not _writes_gated()
+        root,
+        read_only=read_only or not _writes_gated(),
+        # pgtask identifies a leaf toolset's steps by the toolset's id.
+        id="files",
     )
 
     # berg's one shell function, alongside the file tools the way the
     # chat agent carries it. The implementer had a shell in every mode,
     # read-only included, so the bridge is registered unconditionally.
-    bridge = WorkspaceToolset(root, allow_shell=True)
+    #
+    # The plan-store tools ride the bridge keyed by name, the same
+    # derivation the chat agent makes, so plan_task/delegate_task are
+    # withheld only when the session's store really is missing.
+    plan_tools = {
+        getattr(tool, "name", ""): getattr(tool, "function", tool)
+        for tool in (plugin_tools or [])
+        if getattr(tool, "name", "")
+    }
+    bridge = WorkspaceToolset.staged(
+        root, allow_shell=True, plan_tools=plan_tools
+    )
     agent_capabilities: list[AbstractCapability[AgentDeps]] = [
         ReinjectSystemPrompt(),
         *([cap] if (cap := build_turn_shape_capability()) else []),
         LocalWorkspace(root),
-        files]
+        files,
+        # Caller-supplied capabilities (the durable host's checkpointing
+        # and recording), merged rather than replacing berg's own.
+        *(capabilities or [])]
     agent_toolsets: list[AbstractToolset[AgentDeps]] = [
         cast("AbstractToolset[AgentDeps]", bridge)
     ]

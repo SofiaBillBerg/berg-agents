@@ -414,6 +414,8 @@ def build_planner_agent(
     *,
     root_dir: str | Path | None = None,
     instructions: str | None = None,
+    capabilities: list[Any] | None = None,
+    plugin_tools: list[Any] | None = None,
 ) -> Agent[PlannerDeps, str]:
     """Build the planner Pydantic AI agent.
 
@@ -445,7 +447,7 @@ def build_planner_agent(
     # tools stay with the plan_task delegate, which is the single
     # writer of the plan into the session's todo list.
     root = str(root_dir) if root_dir else get_settings().root_dir
-    files = WorkspaceFileSystem(root, read_only=True)
+    files = WorkspaceFileSystem(root, read_only=True, id="files")
     # Specialized on the constructor for the same reason as the
     # implementation agent: an unparameterized call infers `object` for
     # the deps slot and contradicts the declared return type.
@@ -473,7 +475,9 @@ def build_planner_agent(
             # themselves (a capability, because they emit capability
             # events).
             LocalWorkspace(root),
-            files],
+            files,
+            # Caller-supplied capabilities (the durable host's), merged.
+            *(capabilities or [])],
     )
     return agent
 
