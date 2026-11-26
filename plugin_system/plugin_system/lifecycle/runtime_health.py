@@ -67,12 +67,17 @@ class HealthMonitor:
         plugins = self.lifecycle.registry.list_plugins(
             state=PluginState.ENABLED
         )
-
         for entry in plugins:
+            instance = entry.instance
+            if instance is None:
+                logger.warning(
+                    f"Plugin {entry.metadata.id} has no loaded instance"
+                )
+                continue
             try:
                 context = await self.lifecycle._create_context(entry)
                 status = await asyncio.wait_for(
-                    entry.instance.health_check(context), timeout=10.0
+                    instance.health_check(context), timeout=10.0
                 )
 
                 if status.status == "unhealthy":

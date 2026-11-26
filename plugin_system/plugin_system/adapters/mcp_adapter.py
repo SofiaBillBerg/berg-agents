@@ -28,6 +28,8 @@ chat agent keeps attaching their toolsets through the existing
 """
 
 from __future__ import annotations
+from plugin_system.plugin_contract import PluginCapability
+from plugin_system.discovery.plugin_sources import PluginSource
 
 import logging
 
@@ -122,7 +124,7 @@ class MCPPluginAdapter(BergPlugin):
         """
         logger.info("MCP plugin unloaded: %s", self.server_name)
 
-    def get_capabilities(self) -> list[MCPCapability]:
+    def get_capabilities(self) -> list[PluginCapability]:
         """Return the MCP server descriptor (empty when unloaded).
 
         :return: One ``MCPCapability`` once on_load read the configuration file in .berg-agents directory.
@@ -157,7 +159,7 @@ def build_mcp_metadata(
             f"MCP server '{server_name}' ({server_type or 'unknown type'}). "
             "Tools attach to the chat agent via its toolset."
         ),
-        source="local",
+        source=PluginSource.LOCAL,
         path=Path(__file__).resolve().parents[3] / ".berg-agents",
         entry_point=ENTRY_POINT,
         tags=["mcp"],

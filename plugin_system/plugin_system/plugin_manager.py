@@ -39,6 +39,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from plugin_system import AgentCapability, ToolCapability
+
 # NOTE: app/harness are typed as Any to avoid a circular import
 # (berg_agents/__init__ -> app -> harness -> plugin_system -> app).
 # At runtime they are BergAgentsApp and Harness instances.
@@ -721,14 +723,14 @@ class PluginManager:
                 # Persist every capability in the registry so pilots
                 # and UI bridges can enumerate plugin tools/agents.
                 await self.registry.register_capability(plugin_id, cap)
-                if cap.type == "tool":
+                if isinstance(cap, ToolCapability):
                     # Tool registration with the harness happens here
                     # once ToolCatalog gains a plugin-tool slot (later).
                     logger.debug(f"Registering tool: {cap.tool}")
-                elif cap.type == "agent":
+                elif isinstance(cap, AgentCapability):
                     # Register agent
                     logger.debug(f"Registering agent: {cap.agent_class}")
-                # Add other capability types as needed
+
 
             except Exception as e:
                 logger.exception(

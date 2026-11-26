@@ -134,15 +134,22 @@ class PluginLifecycle:
         await self._set_state(entry, PluginState.ENABLING)
 
         try:
+            instance = entry.instance
+            if instance is None:
+                raise PluginEnableError(
+                    f"Plugin instance not loaded: {plugin_id}"
+                )
+
             context = await self._create_context(entry)
 
             # Call on_enable hook
             await asyncio.wait_for(
-                entry.instance.on_enable(context), timeout=self.timeout
+                instance.on_enable(context), timeout=self.timeout
             )
 
             # Register capabilities
-            capabilities = entry.instance.get_capabilities()
+            capabilities = instance.get_capabilities()
+
             for cap in capabilities:
                 await self.registry.register_capability(plugin_id, cap)
                 await self._register_capability_with_system(entry, cap)
@@ -191,10 +198,11 @@ class PluginLifecycle:
                 await self._unregister_capability_from_system(entry, cap)
 
             # Call on_disable hook
-            await asyncio.wait_for(
-                entry.instance.on_disable(context), timeout=self.timeout
-            )
-
+            instance = entry.instance
+            if instance is not None:
+                await asyncio.wait_for(
+                    instance.on_disable(context), timeout=self.timeout
+                )
             # Transition to DISABLED
             await self._set_state(entry, PluginState.DISABLED)
             entry.enabled_at = None
@@ -305,8 +313,13 @@ class PluginLifecycle:
     async def _create_context(self, entry: PluginEntry) -> PluginContext:
         """Create plugin context."""
         from berg_agents import BergAgentsApp, Harness
-        from plugin_system.discovery.discovery_process import pl
+        from berg_agents.config.paths import plugins_dir
 
+        plugin_dir = (
+            entry.metadata.path
+            if entry.metadata.path is not None
+            else plugins_dir() / entry.metadata.id
+        )
         return PluginContext(
             plugin_id=entry.metadata.id,
             plugin_version=entry.metadata.version,

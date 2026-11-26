@@ -27,7 +27,6 @@ from typing import Any
 
 from plugin_system.discovery.plugin_registry import PluginRegistry
 
-
 logger = logging.getLogger(__name__)
 
 
@@ -83,6 +82,9 @@ class Permission:
         if not self.scope:
             return True
 
+        if target is None:
+            return False
+
         # Check scope-specific rules
         if self.category == PermissionCategory.FILESYSTEM_READ:
             return self._check_path_scope(target, self.scope.get("paths", []))
@@ -131,22 +133,20 @@ class PermissionChecker:
         self.granted: dict[str, set[Permission]] = {}
 
     async def check(
-        self,
-        plugin_id: str,
-        permission: PermissionCategory,
-        target: str | None = None,
-        context: dict[str, Any] | None = None,
+            self,
+            plugin_id: str,
+            permission: PermissionCategory,
+            target: str | None = None,
+            context: dict[str, Any] | None = None,
     ) -> bool:
         """Check if plugin has permission.
 
-        Args:
-            plugin_id: Plugin requesting permission
-            permission: Permission category
-            target: Specific target (file path, URL, etc.)
-            context: Additional context
+        :param plugin_id: Plugin requesting permission.
+        :param permission:  Permission category being requested.
+        :param target: Specific target (file path, URL, etc.)
+        :param context: Additional context
 
-        Returns:
-            True if permission granted
+        :return: True if permission granted
         """
         entry = self.registry.get(plugin_id)
         if not entry:
@@ -157,7 +157,8 @@ class PermissionChecker:
 
         # Check if permission was declared
         declared = any(
-            p.category == permission for p in entry.metadata.permissions
+            p in (permission, permission.value)
+            for p in entry.metadata.permissions
         )
 
         if not declared:
@@ -188,11 +189,11 @@ class PermissionChecker:
         return False
 
     async def _request_permission(
-        self,
-        plugin_id: str,
-        permission: PermissionCategory,
-        target: str | None,
-        context: dict[str, Any] | None,
+            self,
+            plugin_id: str,
+            permission: PermissionCategory,
+            target: str | None,
+            context: dict[str, Any] | None,
     ) -> bool:
         """Request permission from user (HITL)."""
         # Build prompt
