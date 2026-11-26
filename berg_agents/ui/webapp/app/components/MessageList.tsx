@@ -43,7 +43,6 @@ import {
 import useSWR from "swr";
 
 import { MarkdownRenderer } from "./MarkdownRenderer.tsx";
-import SpecialistLiveFeed from "./SpecialistLiveFeed.tsx";
 import DelegationTaskControls from "./DelegationTaskControls.tsx";
 
 import { Button } from "@/components/ui/button";
@@ -406,29 +405,30 @@ function useSpecialistRunPreview(
     let alive = true;
     // Poll only while the run can still move: a settled run's state is
     // a fact, and re-asking for it every three seconds is a drain with
-    // no reader for the answer.
-    const moving = (state: string): boolean =>
-      state === "pending" || state === "working";
+    // no reader for the answer. A specialist is a durable session like
+    // any other, so the host's status route reports it — what it is
+    // doing and the calls a parked gate holds.
     const poll = async (): Promise<void> => {
       if (!alive) return;
       try {
         const response = await fetch(
-          `/api/workflow/chat/${encodeURIComponent(runId)}/state`,
+          `/api/chat/status?session=${encodeURIComponent(runId)}`,
         );
         if (!response.ok || !alive) return;
         const data = (await response.json()) as {
+          live?: boolean;
           state?: string;
-          pending?: PendingCall[];
+          approvals?: PendingCall[];
         };
         if (!alive) return;
-        const state = String(data.state ?? "");
         setPreview({
-          state,
-          pending: Array.isArray(data.pending) ? data.pending : []});
+          state: String(data.state ?? ""),
+          pending: Array.isArray(data.approvals) ? data.approvals : []});
         // A run that cannot still move is done being asked about. A
-        // parked gate re-arms when its answer lands: that navigation
-        // brings a new run id, and a new poller.
-        if (!moving(state)) {
+        // parked gate re-arms when its answer lands: the session's own
+        // stream carries the decision, and the row re-polls on a new
+        // run id.
+        if (!data.live) {
           window.clearInterval(timer);
         }
       } catch {
@@ -477,7 +477,7 @@ function SpecialistSessionLink({ call }: { call: MessageToolCall }) {
     return (
       <Link
         className="text-accent hover:underline"
-        href={`/specialist/${encodeURIComponent(runId)}`}
+        href={`/?session=${encodeURIComponent(runId)}`}
       >
         Its work lives in the specialist&rsquo;s own session — open it →
       </Link>
@@ -575,15 +575,6 @@ function SubagentRow({
              there — the gate is the specialist's, and the run id is what
              addresses it. */
           <div className="flex flex-col gap-1.5">
-            {/* The specialist's own work, streaming live into the row —
-                the Subagent pattern's running state. While it works, its
-                tool calls and words arrive here as they happen. */}
-            {runId && (
-              <SpecialistLiveFeed
-                live={status === "running" || liveRunning}
-                runId={runId}
-              />
-            )}
             {preview.pending.map((gate) => (
               <div
                 key={gate.tool_call_id}
@@ -600,7 +591,7 @@ function SubagentRow({
             {runId && (
               <Link
                 className="text-xs text-accent hover:underline"
-                href={`/specialist/${encodeURIComponent(runId)}`}
+                href={`/?session=${encodeURIComponent(runId)}`}
               >
                 Answer it in the specialist&rsquo;s session →
               </Link>

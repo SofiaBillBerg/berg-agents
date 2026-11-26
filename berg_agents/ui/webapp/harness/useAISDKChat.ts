@@ -300,6 +300,17 @@ export function useAISDKChat(): UseAISDKChatReturn {
     newServerChat} = useServerSessions({
     apiBase: API_BASE,
     setUIMessages});
+  // A session opened by URL — the standalone door. Every agent's session
+  // is addressable by its id (the durable run's task id), so a link, a
+  // fork or another surface hands the browser straight into one
+  // conversation, and the run watcher below follows a live one. Read on
+  // navigation, not only mount, so switching sessions is a URL change.
+  useEffect(() => {
+    const opened = new URLSearchParams(window.location.search).get("session");
+    if (opened && opened !== sessionId) {
+      void openSession(opened);
+    }
+  }, [openSession, sessionId]);
   // The transport's callbacks reach the session handle through these
   // refs. Written after commit rather than during render (which
   // react-hooks/refs forbids): both values are stable for the hook's

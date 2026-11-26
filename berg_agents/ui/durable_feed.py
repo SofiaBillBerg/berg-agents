@@ -107,13 +107,34 @@ class _Replay:
     def __init__(self) -> None:
         # (message index, part index) -> chars already streamed, for text.
         self._emitted: dict[tuple[int, int], int] = {}
+        # The event index each open part was started with, assigned once.
+        self._part_index: dict[tuple[int, int], int] = {}
         # Open parts in emit order: a part closes when its message settles
         # or its tool call returns, and closes in reverse open order.
         self._open: list[tuple[int, int]] = []
+        # Per message, the next sequential index the wire will see. A user
+        # prompt is the model's input and is never streamed, so it takes no
+        # index — the sequence stays contiguous for the encoder.
+        self._next_index: dict[int, int] = {}
+
+    def _index_for(self, key: tuple[int, int], m_index: int) -> int:
+        """The stable event index for a part, assigned on first sight."""
+        if key not in self._part_index:
+            self._part_index[key] = self._next_index.get(m_index, 0)
+            self._next_index[m_index] = self._part_index[key] + 1
+        return self._part_index[key]
 
     def open_events(self, messages: list[Any]) -> list[Any]:
-        """Start and grow every part the record shows, wherever it is."""
+        """Start and grow every streamable part the record shows.
+
+        A text or thinking part streams as start/delta/end; a tool call as
+        one start (the record carries it whole, per settled step); a tool
+        RESULT travels as its own event, never as a part start, because
+        that is the shape the encoder's dispatch reads it in — and a user
+        prompt is the model's input, which a live stream never emits.
+        """
         from pydantic_ai.messages import (
+            FunctionToolResultEvent,
             PartDeltaEvent,
             PartStartEvent,
             TextPartDelta,
@@ -126,12 +147,20 @@ class _Replay:
             for p_index, part in enumerate(parts):
                 key = (m_index, p_index)
                 kind = type(part).__name__
+                if kind == "UserPromptPart":
+                    continue
+                if kind == "ToolReturnPart":
+                    if key not in self._emitted:
+                        self._emitted[key] = -1
+                        events.append(FunctionToolResultEvent(part=part))
+                    continue
+                index = self._index_for(key, m_index)
                 if kind in {"TextPart", "ThinkingPart"}:
                     content = str(getattr(part, "content", "") or "")
                     if key not in self._emitted:
                         self._emitted[key] = len(content)
                         self._open.append(key)
-                        events.append(PartStartEvent(index=p_index, part=part))
+                        events.append(PartStartEvent(index=index, part=part))
                     elif len(content) > self._emitted[key]:
                         delta = content[self._emitted[key] :]
                         self._emitted[key] = len(content)
@@ -142,16 +171,16 @@ class _Replay:
                         )
                         events.append(
                             PartDeltaEvent(
-                                index=p_index,
+                                index=index,
                                 delta=delta_cls(content_delta=delta),
                             )
                         )
                 elif key not in self._emitted:
-                    # A tool call or its return: one start, no deltas — the
-                    # record carries them whole, per settled step.
+                    # A tool call: one start, no deltas — the record carries
+                    # it whole, per settled step.
                     self._emitted[key] = -1
                     self._open.append(key)
-                    events.append(PartStartEvent(index=p_index, part=part))
+                    events.append(PartStartEvent(index=index, part=part))
         return events
 
     def close_events(
@@ -185,7 +214,7 @@ class _Replay:
                     or call_id != only_call
                 ):
                     continue
-            events.append(PartEndEvent(index=p_index, part=part))
+            events.append(PartEndEvent(index=self._part_index[key], part=part))
             self._finish(key)
         return events
 
@@ -201,6 +230,7 @@ class _Replay:
         """Forget a closed part so it never re-opens."""
         self._open.remove(key)
         self._emitted.pop(key, None)
+        self._part_index.pop(key, None)
 
     @property
     def is_open(self) -> bool:
