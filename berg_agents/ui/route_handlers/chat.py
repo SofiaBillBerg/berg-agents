@@ -39,6 +39,7 @@ from berg_agents.config.settings import get_settings
 from berg_agents.core.harness import Harness
 from berg_agents.core.turn import record_turn_outcome
 from berg_agents.ui.delegation_stream import build_delegation_event_stream
+from berg_agents.ui.durable_feed import LIVE_TASK_STATES, DurableRun
 from berg_agents.ui.projects import resolve_project
 from berg_agents.ui.run_registry import (
     LiveRun,
@@ -767,7 +768,6 @@ async def _durable_step(
         enqueue_session,
         turn_state,
     )
-    from berg_agents.ui.durable_feed import DurableRun
 
     deferred = _deferred_from_body(body)
     state = await turn_state(session_id) if session_id else None
@@ -788,7 +788,7 @@ async def _durable_step(
 
     text = _latest_user_text(body)
     if not text:
-        if state is not None and state["state"] in _LIVE_TASK_STATES:
+        if state is not None and state["state"] in LIVE_TASK_STATES:
             # No text, no answers: follow the run that is already going.
             return DurableRun(session_id or ""), None
         raise StaleAnswerError("nothing to send")
@@ -1670,114 +1670,49 @@ def register_chat_routes(
             and ``accept`` header to pick the protocol and parse messages.
         :return: StreamingResponse with SSE chunks in Vercel AI protocol.
         """
-        from plugin_system import get_chat_plugin_state
-
         # Model override via query param (the body is consumed by the adapter).
         model_id = (
             request.query_params.get("model") or sessions.active_model or ""
         )
 
-        # NOTE: Server-side session (any browser, any profile). The
-        # frontend sends its session id in the body; the authoritative
-        # transcript is saved on completion. All failure-isolated:
-        # sessions must never break chat.
-        session_id, conversation = await _track_chat_session(
-            request, sessions, model_id
-        )
-        # NOTE: Plugin state is per-turn and failure-isolated: a broken
-        # plugin dir only logs, chat still gets its agent. Disabled
-        # plugins are withheld from tools, MCP toolsets, and skills.
-        # Tools are resolved for THIS session, so a plugin's scoped
-        # store (e.g. shared-todo's todo_path) belongs to this
-        # conversation and not to every session under the project.
-        (
-            plugin_tools,
-            disabled_mcp,
-            disabled_skills,
-        ) = await get_chat_plugin_state(
-            root_dir=sessions._harness_root_dir(), session_id=session_id
+        # A durable session's id is its task id: an id the client holds is
+        # one it adopted from an earlier turn's response header, and a
+        # fresh chat mints nothing until its run exists to name.
+        session_id, _conversation = await _track_chat_session(
+            request, sessions, model_id, mint=False
         )
 
-        # Active agent selection (set via /api/agents/active). Routes the
-        # next message to that agent: build_chat_agent adopts its persona.
-        active_agent, active_agent_description = _resolve_active_agent(
-            harness, sessions
-        )
-
-        agent = _session_agent(
-            request,
-            session_id=session_id,
-            model_id=model_id,
-            plugin_tools=plugin_tools,
-            disabled_mcp=disabled_mcp,
-            disabled_skills=disabled_skills,
-            active_agent=active_agent,
-            active_agent_description=active_agent_description,
-        )
-
-        # sdk_version=6 enables tool-approval streaming (human-in-the-loop).
-        # BergVercelAIAdapter.dispatch_request handles all SSE encoding
-        # and protocol transformation natively - no manual event loops
-        # needed. output_type adds DeferredToolRequests: tools flagged
-        # requires_approval (bash, edit_file, write_file,
-        # implement_task) pause the run instead of executing, the
-        # adapter streams an approval request, and the frontend answers
-        # it with addToolApprovalResponse - which re-POSTs here
-        # carrying the approval. The adapter extracts approvals from
-        # the incoming messages and resumes the same run; approved
-        # calls may carry user-edited args (see the subclass). (The
-        # adapter only adds DeferredToolRequests itself when it
-        # contributes a toolset, which we don't use - hence declaring
-        # it explicitly.)
-
-        async def _on_run_finish(run: Any, outcome: Any) -> None:
-            """Persist the turn, then hand control back to the user.
-
-            Called by the run itself, so persistence never depends on a
-            browser still being connected.
-
-            :param run: The finished ``LiveRun``.
-            :param outcome: How it ended.
-            """
-            logger.info(
-                "chat run finished: %s (%s)", outcome.kind, outcome.detail
-            )
-            await _persist_turn(
-                request,
-                sessions,
-                session_id=session_id,
-                model_id=model_id,
-                run=run,
-                outcome=outcome,
-            )
+        # Active agent selection (set via /api/agents/active): the durable
+        # run builds the registry's own agent under that name - the same
+        # builder every other path uses, so the chat surface is not a
+        # second way to construct one.
+        active_agent, _description = _resolve_active_agent(harness, sessions)
 
         # -- request meaning -------------------------------------------------
         body = await request.body()
-        registry = request.app.state.run_registry
-
-        run = _steer_live_run(registry, session_id, body)
-        if run is not None:
-            return _follow_response(run, session_id)
-
         try:
-            live = await _start_run(
-                registry,
+            run, minted = await _durable_step(
+                sessions,
                 session_id=session_id,
                 body=body,
-                agent=agent,
-                conversation=conversation,
-                root_dir=str(sessions._harness_root_dir()),
-                on_finish=_on_run_finish,
-                app_state=request.app.state,
+                agent=active_agent or "",
+                model_id=model_id,
             )
         except StaleAnswerError as exc:
-            # Nothing is running to answer: say so plainly instead of failing
-            # the request, so the client can expire the card and move on.
-            logger.info("deferred answer after its run ended: %s", exc)
+            # Nothing is parked to answer, or nothing to send: say so
+            # plainly instead of failing the request, so the client can
+            # expire the card and move on.
+            logger.info("stale chat request: %s", exc)
             return JSONResponse(
                 status_code=409, content={"detail": str(exc), "stale": True}
             )
-        return _follow_response(live, session_id)
+        if minted is not None:
+            # The run's task id is the session's address from here on: the
+            # client adopts it from the response header, and the transcript
+            # store takes its row under that id.
+            session_id = minted
+            await _adopt_session(request, sessions, session_id, model_id)
+        return _follow_response(run, session_id)
 
     @router.get("/api/chat/stream")
     async def chat_follow(request: Request) -> Response:
@@ -1803,14 +1738,14 @@ def register_chat_routes(
         from fastapi import Response as FastAPIResponse
 
         session_id = request.query_params.get("session")
-        run = (
-            request.app.state.run_registry.live_run(session_id)
-            if session_id
-            else None
-        )
-        if run is None:
-            return FastAPIResponse(status_code=204)
-        return _follow_response(run, session_id)
+        if session_id:
+            from berg_agents.durable_layer.pgtask_host import turn_state
+            from berg_agents.ui.durable_feed import DurableRun
+
+            state = await turn_state(session_id)
+            if state["state"] in LIVE_TASK_STATES:
+                return _follow_response(DurableRun(session_id), session_id)
+        return FastAPIResponse(status_code=204)
 
     @router.post("/api/chat/stop")
     async def chat_stop(request: Request) -> dict[str, Any]:
@@ -1819,20 +1754,20 @@ def register_chat_routes(
         This is the only thing that cancels a run. Closing a stream, reloading
         a page or switching tabs does not: those are readers leaving. What the
         run already completed stays in history and is saved, and the user
-        gets control back (the runaway guard restarts).
+        gets control back.
 
         :param request: FastAPI request (``?session=`` names the session).
         :return: Whether a run was stopped.
         """
+        from berg_agents.durable_layer.pgtask_host import turn_state
+
         session_id = request.query_params.get("session")
-        run = (
-            request.app.state.run_registry.live_run(session_id)
-            if session_id
-            else None
-        )
-        if run is None:
+        if not session_id:
             return {"stopped": False}
-        await run.cancel("stopped by user")
+        state = await turn_state(session_id)
+        if state["state"] not in LIVE_TASK_STATES:
+            return {"stopped": False}
+        await DurableRun(session_id).cancel("stopped by user")
         return {"stopped": True}
 
     @router.post("/api/chat/delegation-approval")
@@ -1850,6 +1785,11 @@ def register_chat_routes(
         :param request: FastAPI request (``?session=`` names the session).
         :return: Run status.
         """
-        return _run_status(
-            request.app.state.run_registry, request.query_params.get("session")
-        )
+        session_id = request.query_params.get("session")
+        if not session_id:
+            return {
+                "live": False,
+                "generation": 0,
+                "steering": [],
+                "outcome": None}
+        return await DurableRun(session_id).status()

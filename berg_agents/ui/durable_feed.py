@@ -40,7 +40,6 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
-import json
 import logging
 from typing import Any
 
@@ -71,9 +70,8 @@ async def _latest_snapshot(run_id: str) -> tuple[str, Any] | None:
     :param run_id: The durable task id, which addresses the store's run.
     :return: ``(store run id, snapshot)``, or ``None`` before the first step.
     """
-    from pydantic_ai_harness.step_persistence import PostgresStepStore
-
     from berg_agents.durable_layer.pgtask_host import read_pool
+    from pydantic_ai_harness.step_persistence import PostgresStepStore
 
     async with read_pool() as pool:
         store = PostgresStepStore(pool)
@@ -92,9 +90,8 @@ async def _run_events(run_id: str) -> list[Any]:
     :param run_id: The durable task id.
     :return: The recorded events, or an empty list before the first step.
     """
-    from pydantic_ai_harness.step_persistence import PostgresStepStore
-
     from berg_agents.durable_layer.pgtask_host import read_pool
+    from pydantic_ai_harness.step_persistence import PostgresStepStore
 
     async with read_pool() as pool:
         store = PostgresStepStore(pool)
@@ -129,7 +126,7 @@ class _Replay:
             for p_index, part in enumerate(parts):
                 key = (m_index, p_index)
                 kind = type(part).__name__
-                if kind in ("TextPart", "ThinkingPart"):
+                if kind in {"TextPart", "ThinkingPart"}:
                     content = str(getattr(part, "content", "") or "")
                     if key not in self._emitted:
                         self._emitted[key] = len(content)
@@ -192,9 +189,8 @@ class _Replay:
             self._finish(key)
         return events
 
-    def _part_at(
-        self, messages: list[Any], m_index: int, p_index: int
-    ) -> Any | None:
+    @staticmethod
+    def _part_at(messages: list[Any], m_index: int, p_index: int) -> Any | None:
         """The part at a message/part index, or None when it is gone."""
         if m_index >= len(messages):
             return None
@@ -212,7 +208,7 @@ class _Replay:
         return bool(self._open)
 
 
-async def record_events(
+async def record_events(  # ruff: ignore[complex-structure] - one state machine
     run_id: str, *, poll_interval: float = POLL_INTERVAL_SECONDS
 ) -> AsyncIterator[Any]:
     """Synthesize one turn's native events from the durable record.
@@ -227,6 +223,7 @@ async def record_events(
     :param poll_interval: Seconds between record reads.
     :return: Async iterator of pydantic-ai native events.
     """
+    from berg_agents.durable_layer import pgtask_host as host
     from pydantic_ai.messages import (
         DeferredToolRequests,
         DeferredToolRequestsEvent,
@@ -238,8 +235,6 @@ async def record_events(
         TextPartDelta,
         ToolCallPart,
     )
-
-    from berg_agents.durable_layer import pgtask_host as host
 
     replay = _Replay()
     seen_events = 0
@@ -298,7 +293,7 @@ async def record_events(
             elif kind == "run_completed":
                 for close in replay.close_events(messages):
                     yield close
-                yield FinalResultEvent()
+                yield FinalResultEvent(tool_name=None, tool_call_id=None)
                 finished = True
             elif kind == "run_failed":
                 for close in replay.close_events(messages):
@@ -307,7 +302,7 @@ async def record_events(
                     str(getattr(event, "error", "") or "the run failed")
                 ):
                     yield note
-                yield FinalResultEvent()
+                yield FinalResultEvent(tool_name=None, tool_call_id=None)
                 finished = True
 
         if finished:
@@ -325,7 +320,7 @@ async def record_events(
             )
             for note in _failure(detail):
                 yield note
-            yield FinalResultEvent()
+            yield FinalResultEvent(tool_name=None, tool_call_id=None)
             break
         if task_state == "succeeded" and not events:
             # A single-turn task that settled: its record already holds the
@@ -333,14 +328,14 @@ async def record_events(
             # event a one-step run may not have written.
             for close in replay.close_events(messages):
                 yield close
-            yield FinalResultEvent()
+            yield FinalResultEvent(tool_name=None, tool_call_id=None)
             break
         if task_state == "waiting" and waiting_on == "input":
             # The pass is over and the session waits on the user's next
             # word: the turn is complete, control returns to the browser.
             for close in replay.close_events(messages):
                 yield close
-            yield FinalResultEvent()
+            yield FinalResultEvent(tool_name=None, tool_call_id=None)
             break
         if (
             task_state == "waiting"
@@ -433,9 +428,8 @@ class DurableRun:
 
         :param reason: Recorded with the stop.
         """
-        from pgtask import Client
-
         from berg_agents.durable_layer.pgtask_host import host_dsn
+        from pgtask import Client
 
         client = await Client.connect(host_dsn())
         await client.cancel(self.task_id)

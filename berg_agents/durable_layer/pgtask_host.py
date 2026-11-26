@@ -309,6 +309,64 @@ def _capabilities(agent_name: str) -> list[Any]:
         )]
 
 
+async def _build_agent(
+    agent_name: str, payload: dict[str, Any], task_id: str
+) -> tuple[Any, Any]:
+    """The run's agent, and the deps its tools read.
+
+    A registry name resolves through the harness's own entry. An empty name
+    is berg's default chat agent — what the browser's surface runs when no
+    specialist is selected — built through the same builder the chat route
+    has always used, so the durable host is not a second way to construct
+    an agent. Plugin tools are fetched per call and bound to this turn's
+    own storage; re-fetching on a replay is safe, because the tools are
+    pure descriptors over the session store.
+
+    :param agent_name: Registry name, or "" for the default chat agent.
+    :param payload: The task's payload (model, root dir, plugin scope).
+    :param task_id: This turn's task id, which scopes the plugin store.
+    :return: ``(agent, deps)`` — the built agent and its deps.
+    """
+    from berg_agents.a2a_surface.serve import _deps_for
+    from berg_agents.core.harness import Harness
+
+    model_id = str(payload.get("model_id") or "") or None
+    root_dir = str(payload.get("root_dir") or "") or None
+    plugin_tools = await _plugin_tools(payload, task_id)
+    if agent_name:
+        entry = Harness(enable_inference=False).get_agent(agent_name)
+        agent = entry.build_agent(
+            model_id=model_id,
+            root_dir=root_dir,
+            capabilities=_capabilities(agent_name),
+            plugin_tools=plugin_tools,
+        )
+    else:
+        from berg_agents.agents.chat_agent import build_chat_agent
+        from berg_agents.agents.deps import AgentDeps
+        from berg_agents.config.settings import get_settings
+
+        agent = build_chat_agent(
+            model_id,
+            root_dir=root_dir or ".",
+            plugin_tools=plugin_tools,
+            session_id=task_id,
+            capabilities=_capabilities("chat"),
+        )
+    if agent_name:
+        deps = _deps_for(agent_name, None)
+    else:
+        # The chat agent's tools read the workspace root from their deps,
+        # so it is always supplied here, exactly as the chat route did.
+        from berg_agents.agents.deps import AgentDeps
+        from berg_agents.config.settings import get_settings
+
+        deps = AgentDeps(
+            workspace_root=root_dir or str(get_settings().root_dir)
+        )
+    return agent, deps
+
+
 #: One registry per process; the worker and the enqueuing route share it.
 TURNS = TaskRegistry(queue_name="agents")
 
@@ -328,7 +386,6 @@ async def run_turn(task: Task, payload: dict[str, Any]) -> dict[str, Any]:
         ``root_dir``.
     :return: The agent's answer and which agent produced it.
     """
-    from berg_agents.core.harness import Harness
     from berg_agents.durable_layer.gate import (
         approvals_for,
         turn_history,
@@ -336,73 +393,79 @@ async def run_turn(task: Task, payload: dict[str, Any]) -> dict[str, Any]:
     )
     from pydantic_ai.messages import DeferredToolRequests, DeferredToolResults
 
-    agent_name = str(payload["agent"])
-    entry = Harness(enable_inference=False).get_agent(agent_name)
-    # The deps this agent's tools read, built the one way berg builds them.
-    from berg_agents.a2a_surface.serve import _deps_for
-
-    deps = _deps_for(agent_name, None)
-
-    # Plugin tools for the workspace role, bound to this turn's storage the
-    # same way the chat path binds them; re-fetched on every replay, which
-    # is safe: the tools are pure descriptors over the session store.
-    plugin_tools = await _plugin_tools(payload, str(task.id))
-    agent = entry.build_agent(
-        model_id=str(payload.get("model_id") or "") or None,
-        root_dir=str(payload.get("root_dir") or "") or None,
-        capabilities=_capabilities(agent_name),
-        plugin_tools=plugin_tools,
-    )
+    agent_name = str(payload.get("agent") or "")
+    agent, deps = await _build_agent(agent_name, payload, str(task.id))
 
     prompt = str(payload["prompt"])
     history: list[Any] = []
     outcome: Any = None
     decisions: dict[str, Any] | None = None
     park = 0
-    while True:
-        # Steers are a DURABLE read: taken-and-cleared, recorded as this
-        # task's own step, so a replay delivers each one exactly once and
-        # a live turn sees what arrived since the last pass.
-        async def _read_steers() -> list[str]:
-            from berg_agents.durable_layer.steering import (
-                clear_steers,
-                read_steers,
-            )
+    detail = ""
+    try:  # ruff: ignore[too-many-statements-in-try-clause] - the turn loop
+        while True:
+            # Steers are a DURABLE read: taken-and-cleared, recorded as this
+            # task's own step, so a replay delivers each one exactly once and
+            # a live turn sees what arrived since the last pass.
+            async def _read_steers() -> list[str]:
+                from berg_agents.durable_layer.steering import (
+                    clear_steers,
+                    read_steers,
+                )
 
-            texts = await asyncio.to_thread(read_steers, str(task.id))
-            if texts:
-                await asyncio.to_thread(clear_steers, str(task.id))
-            return texts
+                texts = await asyncio.to_thread(read_steers, str(task.id))
+                if texts:
+                    await asyncio.to_thread(clear_steers, str(task.id))
+                return texts
 
-        steers = await task.step("steers", _read_steers)
-        if steers:
-            history = [*history, user_turn("\n\n".join(steers))]
-        kwargs: dict[str, Any] = {
-            "conversation_id": str(task.id),
-            # A gated tool ends the pass parked; the output types must
-            # say so or the run refuses the deferred call outright.
-            "output_type": [str, DeferredToolRequests]}
-        if deps is not None:
-            kwargs["deps"] = deps
-        if history:
-            kwargs["message_history"] = history
-        if decisions:
-            kwargs["deferred_tool_results"] = DeferredToolResults(
-                approvals=decisions
+            steers = await task.step("steers", _read_steers)
+            if steers:
+                history = [*history, user_turn("\n\n".join(steers))]
+            kwargs: dict[str, Any] = {
+                "conversation_id": str(task.id),
+                # A gated tool ends the pass parked; the output types must
+                # say so or the run refuses the deferred call outright.
+                "output_type": [str, DeferredToolRequests]}
+            if deps is not None:
+                kwargs["deps"] = deps
+            if history:
+                kwargs["message_history"] = history
+            if decisions:
+                kwargs["deferred_tool_results"] = DeferredToolResults(
+                    approvals=decisions
+                )
+            result = await agent.run(prompt, **kwargs)
+            decisions = None
+            history = turn_history(result.all_messages())
+            deferred = getattr(result, "output", None)
+            if not isinstance(deferred, DeferredToolRequests):
+                outcome = deferred
+                break
+            # Park: the task holds the gate open until the decision arrives.
+            answer = await task.wait_for_signal(
+                step_name="gate", signal_name="gate", occurrence=park
             )
-        result = await agent.run(prompt, **kwargs)
-        decisions = None
-        history = turn_history(result.all_messages())
-        deferred = getattr(result, "output", None)
-        if not isinstance(deferred, DeferredToolRequests):
-            outcome = deferred
-            break
-        # Park: the task holds the gate open until the decision arrives.
-        answer = await task.wait_for_signal(
-            step_name="gate", signal_name="gate", occurrence=park
+            park += 1
+            decisions = approvals_for(deferred, answer)
+    except BaseException as exc:  # ruff: ignore[blind-except] - recorded, then re-raised
+        # The task's own record takes the failure; the transcript takes the
+        # same note the in-memory engine journaled, so a reload shows why
+        # the turn died instead of a message hanging unanswered.
+        detail = str(exc) or type(exc).__name__
+        raise
+    finally:
+        # Persisted from inside the task: a durable turn with no browser
+        # attached still lands in its session's transcript.
+        from berg_agents.ui.durable_persist import persist_durable_turn
+
+        await persist_durable_turn(
+            str(task.id),
+            history,
+            kind="completed" if outcome is not None else "failed",
+            detail=detail,
+            root_dir=str(payload.get("root_dir") or "") or None,
+            model_id=str(payload.get("model_id") or ""),
         )
-        park += 1
-        decisions = approvals_for(deferred, answer)
     return {
         "agent": agent_name,
         "output": str(getattr(outcome, "output", outcome))}
@@ -428,20 +491,11 @@ async def run_session(task: Task, payload: dict[str, Any]) -> dict[str, Any]:
         ``root_dir``.
     :return: The last pass's answer and which agent produced it.
     """
-    from berg_agents.a2a_surface.serve import _deps_for
-    from berg_agents.core.harness import Harness
     from berg_agents.durable_layer.gate import approvals_for, turn_history
     from pydantic_ai.messages import DeferredToolRequests, DeferredToolResults
 
-    agent_name = str(payload["agent"])
-    entry = Harness(enable_inference=False).get_agent(agent_name)
-    deps = _deps_for(agent_name, None)
-    agent = entry.build_agent(
-        model_id=str(payload.get("model_id") or "") or None,
-        root_dir=str(payload.get("root_dir") or "") or None,
-        capabilities=_capabilities(agent_name),
-        plugin_tools=await _plugin_tools(payload, str(task.id)),
-    )
+    agent_name = str(payload.get("agent") or "")
+    agent, deps = await _build_agent(agent_name, payload, str(task.id))
 
     async def _read_steers() -> list[str]:
         from berg_agents.durable_layer.steering import clear_steers, read_steers
@@ -459,48 +513,70 @@ async def run_session(task: Task, payload: dict[str, Any]) -> dict[str, Any]:
     input_park = 0
     outcome: Any = None
 
-    for turn in range(MAX_SESSION_TURNS):
-        steers = await task.step("steers", _read_steers)
-        if steers:
-            delivered = "\n\n".join(steers)
-            current_input = (
-                f"{current_input}\n\n{delivered}" if turn == 0 else delivered
+    detail = ""
+    try:  # ruff: ignore[too-many-statements-in-try-clause] - the session loop
+        for turn in range(MAX_SESSION_TURNS):
+            steers = await task.step("steers", _read_steers)
+            if steers:
+                delivered = "\n\n".join(steers)
+                current_input = (
+                    f"{current_input}\n\n{delivered}"
+                    if turn == 0
+                    else delivered
+                )
+            kwargs: dict[str, Any] = {
+                "conversation_id": str(task.id),
+                "output_type": [str, DeferredToolRequests]}
+            if deps is not None:
+                kwargs["deps"] = deps
+            if history:
+                kwargs["message_history"] = history
+            if decisions:
+                kwargs["deferred_tool_results"] = DeferredToolResults(
+                    approvals=decisions
+                )
+            result = await agent.run(current_input, **kwargs)
+            decisions = None
+            history = turn_history(result.all_messages())
+            deferred = getattr(result, "output", None)
+            if isinstance(deferred, DeferredToolRequests):
+                # Park: the task holds the tool gate open until the decision.
+                answer = await task.wait_for_signal(
+                    step_name="gate", signal_name="gate", occurrence=gate_park
+                )
+                gate_park += 1
+                decisions = approvals_for(deferred, answer)
+                continue
+            outcome = deferred
+            # Pass complete: wait for the user's next word, unless the session
+            # is closing on its bound.
+            if turn == MAX_SESSION_TURNS - 1:
+                break
+            spoke = await task.wait_for_signal(
+                step_name="input", signal_name="input", occurrence=input_park
             )
-        kwargs: dict[str, Any] = {
-            "conversation_id": str(task.id),
-            "output_type": [str, DeferredToolRequests]}
-        if deps is not None:
-            kwargs["deps"] = deps
-        if history:
-            kwargs["message_history"] = history
-        if decisions:
-            kwargs["deferred_tool_results"] = DeferredToolResults(
-                approvals=decisions
-            )
-        result = await agent.run(current_input, **kwargs)
-        decisions = None
-        history = turn_history(result.all_messages())
-        deferred = getattr(result, "output", None)
-        if isinstance(deferred, DeferredToolRequests):
-            # Park: the task holds the tool gate open until the decision.
-            answer = await task.wait_for_signal(
-                step_name="gate", signal_name="gate", occurrence=gate_park
-            )
-            gate_park += 1
-            decisions = approvals_for(deferred, answer)
-            continue
-        outcome = deferred
-        # Pass complete: wait for the user's next word, unless the session
-        # is closing on its bound.
-        if turn == MAX_SESSION_TURNS - 1:
-            break
-        spoke = await task.wait_for_signal(
-            step_name="input", signal_name="input", occurrence=input_park
+            input_park += 1
+            if spoke.get("kind") == "done":
+                break
+            current_input = str(spoke.get("text") or "")
+    except BaseException as exc:  # ruff: ignore[blind-except] - recorded, then re-raised
+        # The task's record takes the failure; the transcript takes the note
+        # the wire journaled, so a reload shows it rather than a hanging one.
+        detail = str(exc) or type(exc).__name__
+        raise
+    finally:
+        # Persisted from inside the task: a session with no browser attached
+        # still lands in its transcript, pass after pass.
+        from berg_agents.ui.durable_persist import persist_durable_turn
+
+        await persist_durable_turn(
+            str(task.id),
+            history,
+            kind="completed" if outcome is not None else "failed",
+            detail=detail,
+            root_dir=str(payload.get("root_dir") or "") or None,
+            model_id=str(payload.get("model_id") or ""),
         )
-        input_park += 1
-        if spoke.get("kind") == "done":
-            break
-        current_input = str(spoke.get("text") or "")
     return {
         "agent": agent_name,
         "output": str(getattr(outcome, "output", outcome))}
