@@ -20,18 +20,16 @@
 
 # Discovery Algorithm
 
-from plugin_system.discovery.plugin_sources import PluginSource
 import asyncio
-import logging
-
 from importlib.metadata import entry_points
+import logging
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 from plugin_system.discovery.plugin_metadata import PluginMetadata
+from plugin_system.discovery.plugin_sources import PluginSource
 
+import yaml
 
 logger = logging.getLogger(__name__)
 

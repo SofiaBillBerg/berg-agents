@@ -18,17 +18,15 @@
 # along with this program.  If not, see <https://gnu.org/licenses/agpl-3.0.html>.
 
 import importlib
-
 from pathlib import Path
 
-import yaml
+from plugin_system.exceptions import ManifestError
+from plugin_system.plugin_schema import PluginManifest
 
 from jsonschema import ValidationError as JsonValidationError
 from jsonschema import validate
 from pydantic import ValidationError as PydanticValidationError
-
-from plugin_system.exceptions import ManifestError
-from plugin_system.plugin_schema import PluginManifest
+import yaml
 
 
 class ManifestValidator:

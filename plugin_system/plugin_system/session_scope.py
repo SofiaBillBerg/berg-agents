@@ -35,14 +35,12 @@ plugin system and berg_agents, never the reverse.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 import inspect
 import logging
-
-from collections.abc import Callable, Iterable
 from pathlib import Path
 from types import FunctionType
 from typing import Any
-
 
 logger = logging.getLogger(__name__)
 
@@ -130,11 +128,7 @@ def _rebind_tool(tool: Any, parameter: str, directory: Path) -> Any:
     bound.__annotations__ = {
         k: v for k, v in function.__annotations__.items() if k != parameter
     }
-    setattr(
-        bound,
-        "__signature__",
-        signature.replace(parameters=list(kept.values())),
-    )
+    bound.__signature__ = signature.replace(parameters=list(kept.values()))
     return Tool(bound, name=getattr(tool, "name", function.__name__))
 
 

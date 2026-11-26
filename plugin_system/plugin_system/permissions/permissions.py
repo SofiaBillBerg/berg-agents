@@ -17,12 +17,11 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://gnu.org/licenses/agpl-3.0.html>.
 
-import logging
-
 # Permission Categories
 # Permission System
 from dataclasses import dataclass
 from enum import StrEnum
+import logging
 from typing import Any
 
 from plugin_system.discovery.plugin_registry import PluginRegistry
@@ -102,7 +101,6 @@ class Permission:
     def _check_path_scope(self, path: str, allowed_patterns: list[str]) -> bool:
         """Check if path matches allowed patterns."""
         import fnmatch
-
         from pathlib import Path
 
         path_obj = Path(path)
@@ -157,7 +155,7 @@ class PermissionChecker:
 
         # Check if permission was declared
         declared = any(
-            p in (permission, permission.value)
+            p in {permission, permission.value}
             for p in entry.metadata.permissions
         )
 

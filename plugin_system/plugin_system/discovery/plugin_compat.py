@@ -32,7 +32,6 @@ from plugin_system.plugin_contract import (  # PluginContext,
     ToolCapability,
 )
 
-
 # Skill Adapter
 
 # Wrap existing skills as plugins:
@@ -66,7 +65,8 @@ class SkillPluginAdapter(BergPlugin):
     async def on_load(self, context: PluginContext) -> None:
         """Load skill content.
 
-        Iterate through the skill_path (list str) and parse the skill content into a structured format."""
+        Iterate through the skill_path (list str) and parse the skill content into a structured format.
+        """
         for path in self.skill_path:
             # Read and parse the skill content from the given path
             if Path(path).exists():

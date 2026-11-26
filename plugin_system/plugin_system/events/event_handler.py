@@ -105,7 +105,7 @@ class EventStore:  # TODO: WRITE IMPLEMENTATION
         source = source.lower() if source else None
         since = since or datetime.min
         limit = max(1, min(limit, 1000))  # Limit between 1 and 1000
-        build_query = "SELECT * FROM events WHERE {event_type} AND {source} AND {since} ORDER BY timestamp DESC"
+        build_query = f"SELECT * FROM events WHERE {event_type} AND {source} AND {since} ORDER BY timestamp DESC"
         if event_type:
             build_query += f" AND LOWER(type) = '{event_type}'"
         if source:

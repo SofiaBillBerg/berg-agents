@@ -21,12 +21,11 @@
 
 # Sandboxing
 import asyncio
+from enum import StrEnum
 import json
 import logging
 import os
 import sys
-
-from enum import StrEnum
 from typing import Any
 
 from plugin_system.discovery.plugin_registry import PluginError
