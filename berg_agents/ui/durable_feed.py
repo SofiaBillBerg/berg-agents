@@ -1,0 +1,495 @@
+# Berg Agents is a sophisticated multi-agent system built with a modular, extensible architecture. The system follows a harness-based execution model with multiple specialized agents working together.
+#
+# Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as
+# published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with this program.  If not, see <https://gnu.org/licenses/agpl-3.0.html>.
+
+"""The durable run's record, replayed as a chat turn's native event stream.
+
+The chat surface's wire contract is pydantic-ai's own: the encoder in
+``delegation_stream`` turns a run's native events into the Vercel AI frames
+the browser reads. A durable run emits no live event stream — its record is
+snapshots and step events in Postgres — so this module rebuilds the stream
+from that record. Each poll diffs the newest snapshot against what has
+already been emitted and yields the same ``PartStartEvent`` /
+``PartDeltaEvent`` / ``PartEndEvent`` sequence a live run would have
+produced, closed by the turn's own outcome. Replay is then free: a second
+reader walks the same record from the start.
+
+``DurableRun`` is the facade the chat routes drive — subscribe, steer,
+answer, cancel, status — and it is the one engine behind the browser: there
+is no in-memory run to fall back to, and a reload, a second tab or a crash
+all rejoin through the record.
+
+Granularity is a property of the record, not a limit of this module: a
+snapshot is written per settled step, so a turn streams at step pace.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator
+import json
+import logging
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+#: How often the record is polled for a live turn. One settled step is one
+#: visible growth, so this bounds the feed's lag without busy-waiting.
+POLL_INTERVAL_SECONDS = 0.75
+
+#: Task states a durable run can be in while it still owes the UI a feed.
+LIVE_TASK_STATES = ("pending", "running", "waiting")
+
+#: Terminal task states that close the feed without a completion event.
+_DEAD_STATES = ("failed", "cancelled")
+
+#: The note a failed or stopped turn leaves as its closing message, matching
+#: what the in-memory engine journaled so the transcript reads the same.
+_FAILURE_PREFIX = "❌ This turn failed:"
+
+
+async def _latest_snapshot(run_id: str) -> tuple[str, Any] | None:
+    """The newest snapshot of the newest store run for a conversation.
+
+    Every pass of a session re-sends the full history, so the newest
+    snapshot of the newest run IS the whole conversation as of that pass —
+    one object to diff, never a concatenation.
+
+    :param run_id: The durable task id, which addresses the store's run.
+    :return: ``(store run id, snapshot)``, or ``None`` before the first step.
+    """
+    from pydantic_ai_harness.step_persistence import PostgresStepStore
+
+    from berg_agents.durable_layer.pgtask_host import read_pool
+
+    async with read_pool() as pool:
+        store = PostgresStepStore(pool)
+        runs = await store.list_runs(conversation_id=run_id)
+        if not runs:
+            return None
+        snapshot = await store.latest_snapshot(
+            run_id=runs[-1].run_id, include_interrupted=True
+        )
+        return (str(runs[-1].run_id), snapshot)
+
+
+async def _run_events(run_id: str) -> list[Any]:
+    """The store's step events for the newest run, oldest first.
+
+    :param run_id: The durable task id.
+    :return: The recorded events, or an empty list before the first step.
+    """
+    from pydantic_ai_harness.step_persistence import PostgresStepStore
+
+    from berg_agents.durable_layer.pgtask_host import read_pool
+
+    async with read_pool() as pool:
+        store = PostgresStepStore(pool)
+        runs = await store.list_runs(conversation_id=run_id)
+        if not runs:
+            return []
+        return list(await store.list_events(run_id=runs[-1].run_id))
+
+
+class _Replay:
+    """The diff state between the record and what the wire has seen."""
+
+    def __init__(self) -> None:
+        # (message index, part index) -> chars already streamed, for text.
+        self._emitted: dict[tuple[int, int], int] = {}
+        # Open parts in emit order: a part closes when its message settles
+        # or its tool call returns, and closes in reverse open order.
+        self._open: list[tuple[int, int]] = []
+
+    def open_events(self, messages: list[Any]) -> list[Any]:
+        """Start and grow every part the record shows, wherever it is."""
+        from pydantic_ai.messages import (
+            PartDeltaEvent,
+            PartStartEvent,
+            TextPartDelta,
+            ThinkingPartDelta,
+        )
+
+        events: list[Any] = []
+        for m_index, message in enumerate(messages):
+            parts = list(getattr(message, "parts", []) or [])
+            for p_index, part in enumerate(parts):
+                key = (m_index, p_index)
+                kind = type(part).__name__
+                if kind in ("TextPart", "ThinkingPart"):
+                    content = str(getattr(part, "content", "") or "")
+                    if key not in self._emitted:
+                        self._emitted[key] = len(content)
+                        self._open.append(key)
+                        events.append(PartStartEvent(index=p_index, part=part))
+                    elif len(content) > self._emitted[key]:
+                        delta = content[self._emitted[key] :]
+                        self._emitted[key] = len(content)
+                        delta_cls = (
+                            TextPartDelta
+                            if kind == "TextPart"
+                            else ThinkingPartDelta
+                        )
+                        events.append(
+                            PartDeltaEvent(
+                                index=p_index,
+                                delta=delta_cls(content_delta=delta),
+                            )
+                        )
+                elif key not in self._emitted:
+                    # A tool call or its return: one start, no deltas — the
+                    # record carries them whole, per settled step.
+                    self._emitted[key] = -1
+                    self._open.append(key)
+                    events.append(PartStartEvent(index=p_index, part=part))
+        return events
+
+    def close_events(
+        self, messages: list[Any], *, only_call: str | None = None
+    ) -> list[Any]:
+        """Close open parts, optionally only the one a call id names.
+
+        :param messages: The record's current message list, which carries
+            each part's final form for its ``PartEndEvent``.
+        :param only_call: When set, close only the tool-call part with this
+            call id; otherwise close every open part (message settled).
+        :return: The ``PartEndEvent``s, in reverse open order.
+        """
+        from pydantic_ai.messages import (
+            PartEndEvent,
+            ToolCallPart,
+            ToolReturnPart,
+        )
+
+        events: list[Any] = []
+        for key in reversed(self._open):
+            m_index, p_index = key
+            part = self._part_at(messages, m_index, p_index)
+            if part is None:
+                self._finish(key)
+                continue
+            if only_call is not None:
+                call_id = str(getattr(part, "tool_call_id", "") or "")
+                if (
+                    not isinstance(part, (ToolCallPart, ToolReturnPart))
+                    or call_id != only_call
+                ):
+                    continue
+            events.append(PartEndEvent(index=p_index, part=part))
+            self._finish(key)
+        return events
+
+    def _part_at(
+        self, messages: list[Any], m_index: int, p_index: int
+    ) -> Any | None:
+        """The part at a message/part index, or None when it is gone."""
+        if m_index >= len(messages):
+            return None
+        parts = list(getattr(messages[m_index], "parts", []) or [])
+        return parts[p_index] if p_index < len(parts) else None
+
+    def _finish(self, key: tuple[int, int]) -> None:
+        """Forget a closed part so it never re-opens."""
+        self._open.remove(key)
+        self._emitted.pop(key, None)
+
+    @property
+    def is_open(self) -> bool:
+        """Whether any part is still open — a closing frame waits for none."""
+        return bool(self._open)
+
+
+async def record_events(
+    run_id: str, *, poll_interval: float = POLL_INTERVAL_SECONDS
+) -> AsyncIterator[Any]:
+    """Synthesize one turn's native events from the durable record.
+
+    Walks the record until the turn ends: parts start and grow from the
+    snapshots, close on the store's own events (a settled tool call, a
+    completed model request), and the turn closes on completion, on
+    failure, on cancellation, or when a session parks on its input signal
+    — the pass has answered, and control is back with the user.
+
+    :param run_id: The durable task id.
+    :param poll_interval: Seconds between record reads.
+    :return: Async iterator of pydantic-ai native events.
+    """
+    from pydantic_ai.messages import (
+        DeferredToolRequests,
+        DeferredToolRequestsEvent,
+        FinalResultEvent,
+        PartDeltaEvent,
+        PartEndEvent,
+        PartStartEvent,
+        TextPart,
+        TextPartDelta,
+        ToolCallPart,
+    )
+
+    from berg_agents.durable_layer import pgtask_host as host
+
+    replay = _Replay()
+    seen_events = 0
+    announced_gate = False
+    finished = False
+
+    def _failure(detail: str) -> list[Any]:
+        """The turn's closing note as one synthetic assistant message."""
+        note = f"{_FAILURE_PREFIX} {detail}".strip()
+        return [
+            PartStartEvent(index=0, part=TextPart(content="")),
+            PartDeltaEvent(index=0, delta=TextPartDelta(content_delta=note)),
+            PartEndEvent(index=0, part=TextPart(content=note))]
+
+    def _parked_requests(pending: list[dict[str, Any]]) -> Any:
+        """The parked gate's calls as the encoder's approval cards."""
+        return DeferredToolRequests(
+            approvals=[
+                ToolCallPart(
+                    tool_name=str(call.get("tool_name") or ""),
+                    args=call.get("args") or {},
+                    tool_call_id=str(call.get("tool_call_id") or ""),
+                )
+                for call in pending
+            ]
+        )
+
+    while not finished:
+        messages: list[Any] = []
+        state: dict[str, Any] = {}
+        try:
+            state = await host.turn_state(run_id)
+            snapshot = await _latest_snapshot(run_id)
+            if snapshot is not None:
+                messages = list(getattr(snapshot[1], "messages", []) or [])
+            events = await _run_events(run_id)
+        except Exception as exc:  # a read blip must not kill a live feed
+            logger.warning("durable feed read skipped: %s", exc)
+            await asyncio.sleep(poll_interval)
+            continue
+
+        for event in replay.open_events(messages):
+            yield event
+
+        for event in events[seen_events:]:
+            seen_events += 1
+            kind = str(getattr(event, "kind", ""))
+            if kind == "tool_call_completed":
+                for close in replay.close_events(
+                    messages, only_call=str(getattr(event, "tool_call_id", ""))
+                ):
+                    yield close
+            elif kind == "model_request_completed":
+                for close in replay.close_events(messages):
+                    yield close
+            elif kind == "run_completed":
+                for close in replay.close_events(messages):
+                    yield close
+                yield FinalResultEvent()
+                finished = True
+            elif kind == "run_failed":
+                for close in replay.close_events(messages):
+                    yield close
+                for note in _failure(
+                    str(getattr(event, "error", "") or "the run failed")
+                ):
+                    yield note
+                yield FinalResultEvent()
+                finished = True
+
+        if finished:
+            break
+
+        task_state = str(state.get("state") or "")
+        waiting_on = state.get("waiting_on")
+        if task_state in _DEAD_STATES:
+            for close in replay.close_events(messages):
+                yield close
+            detail = (
+                "stopped by user"
+                if task_state == "cancelled"
+                else str(state.get("error") or "the run failed")
+            )
+            for note in _failure(detail):
+                yield note
+            yield FinalResultEvent()
+            break
+        if task_state == "succeeded" and not events:
+            # A single-turn task that settled: its record already holds the
+            # answer, so close on the record rather than waiting for an
+            # event a one-step run may not have written.
+            for close in replay.close_events(messages):
+                yield close
+            yield FinalResultEvent()
+            break
+        if task_state == "waiting" and waiting_on == "input":
+            # The pass is over and the session waits on the user's next
+            # word: the turn is complete, control returns to the browser.
+            for close in replay.close_events(messages):
+                yield close
+            yield FinalResultEvent()
+            break
+        if (
+            task_state == "waiting"
+            and waiting_on == "gate"
+            and not announced_gate
+        ):
+            # The decision cards: the calls the pass parked, announced once.
+            pending = list(state.get("pending") or [])
+            if pending:
+                yield DeferredToolRequestsEvent(
+                    requests=_parked_requests(pending)
+                )
+                announced_gate = True
+
+        await asyncio.sleep(poll_interval)
+
+
+class DurableRun:
+    """One durable session of the chat surface: subscribe, steer, answer.
+
+    The task id is the session's only address — a reload, a second tab and
+    a peer all reach the same run through it, and nothing here is held in
+    process memory.
+    """
+
+    def __init__(self, task_id: str) -> None:
+        """Bind the facade to one durable task.
+
+        :param task_id: The session's task id.
+        """
+        self.task_id = task_id
+
+    def subscribe(self) -> AsyncIterator[str]:
+        """The turn's wire frames: the record replayed through the encoder."""
+        from berg_agents.ui.route_handlers.chat import encode_run_stream
+
+        return encode_run_stream(record_events(self.task_id))
+
+    async def steer(self, text: str) -> str | None:
+        """Deliver the user's mid-turn message to the durable session.
+
+        A parked session gets it as its next message (or as the decision's
+        steer); a working one stores it durably for its next pass.
+
+        :param text: The user's message.
+        :return: A truthy token when the text landed, else ``None`` (the
+            run was already over, so the caller starts a fresh one).
+        """
+        from berg_agents.durable_layer import gate
+        from berg_agents.durable_layer.pgtask_host import (
+            answer_wait,
+            turn_state,
+        )
+        from berg_agents.durable_layer.steering import append_steer
+
+        state = await turn_state(self.task_id)
+        task_state = state["state"]
+        if task_state == "waiting" and state["waiting_on"] == "input":
+            await answer_wait(self.task_id, gate.user_message(text))
+        elif task_state == "waiting":
+            await answer_wait(
+                self.task_id, gate.decision(approved=True, steer=text)
+            )
+        elif task_state in LIVE_TASK_STATES:
+            append_steer(self.task_id, text)
+        else:
+            return None
+        return self.task_id
+
+    async def answer(self, calls: dict[str, dict[str, Any]]) -> bool:
+        """Answer the gate's parked calls, one decision per card.
+
+        :param calls: ``{tool_call_id: {"approved": bool, "reason": str}}``.
+        :return: Whether a gate was open to take the answers.
+        """
+        from berg_agents.durable_layer import gate
+        from berg_agents.durable_layer.pgtask_host import (
+            answer_wait,
+            turn_state,
+        )
+
+        state = await turn_state(self.task_id)
+        if state["state"] == "waiting" and state["waiting_on"] == "gate":
+            await answer_wait(self.task_id, gate.decisions(calls))
+            return True
+        return False
+
+    async def cancel(self, reason: str) -> None:
+        """Stop the run for real — the user's explicit Stop.
+
+        :param reason: Recorded with the stop.
+        """
+        from pgtask import Client
+
+        from berg_agents.durable_layer.pgtask_host import host_dsn
+
+        client = await Client.connect(host_dsn())
+        await client.cancel(self.task_id)
+
+    async def status(self) -> dict[str, Any]:
+        """Describe the run for the UI: live state plus unread steering.
+
+        :return: The status dict the status endpoint serves.
+        """
+        from berg_agents.durable_layer import pgtask_host as host
+        from berg_agents.durable_layer.steering import read_steers
+
+        state = await host.turn_state(self.task_id)
+        task_state = str(state.get("state") or "")
+        live = task_state in LIVE_TASK_STATES
+        outcome = None
+        if task_state == "succeeded":
+            outcome = "completed"
+        elif task_state in _DEAD_STATES:
+            outcome = task_state
+        return {
+            "live": live,
+            "generation": 1,
+            "outcome": outcome,
+            "detail": "",
+            "approvals": list(state.get("pending") or []),
+            "questions": [],
+            "steering": read_steers(self.task_id),
+            "boot": "",
+            "state": task_state,
+            "waiting_on": state.get("waiting_on")}
+
+    async def record_messages(self) -> list[Any]:
+        """The conversation as the durable record holds it.
+
+        :return: The message list, for the transcript's save.
+        """
+        snapshot = await _latest_snapshot(self.task_id)
+        if snapshot is None:
+            return []
+        return list(getattr(snapshot[1], "messages", []) or [])
+
+    async def outcome(self) -> tuple[str, str]:
+        """How the run ended, from its durable record.
+
+        :return: ``(kind, detail)`` — kind is ``completed``, ``failed`` or
+            ``cancelled``, matching what the wire journaled.
+        """
+        from berg_agents.durable_layer import pgtask_host as host
+
+        state = await host.turn_state(self.task_id)
+        task_state = str(state.get("state") or "")
+        if task_state == "succeeded":
+            return ("completed", "")
+        if task_state == "cancelled":
+            return ("cancelled", "stopped by user")
+        return ("failed", str(state.get("error") or "the run failed"))
