@@ -107,13 +107,18 @@ async def _turn_state(task_id: str) -> dict[str, Any]:
     record = await (await _client()).task_result(task_id)
     answered = await _count(task_id, "")
     if record is not None and record.state == "waiting":
+        pending = await _pending_calls(task_id)
+        # A session parked between passes has no pending calls: the pass
+        # completed and the task waits on the user's next word.
+        waiting_on = "gate" if pending else "input"
         return {
             "state": "waiting",
             "status": record.state,
-            "pending": await _pending_calls(task_id),
-            # The next gate is the next occurrence: a checkpoint row is
-            # written when its signal arrives, so while parked there is
-            # one per answered gate so far.
+            "waiting_on": waiting_on,
+            "pending": pending,
+            # The next occurrence of whichever gate holds the run: a
+            # checkpoint row is written when its signal arrives, so while
+            # parked there is one per answered signal so far.
             "occurrence": answered}
     if record is None or record.state in {"pending", "running"}:
         return {

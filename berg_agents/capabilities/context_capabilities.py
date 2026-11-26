@@ -496,16 +496,7 @@ def build_memory_capability(root_dir: Path) -> Any:
             namespace="",
             agent_name="memory",
             # inject_memory=False, because the snapshot is enqueued as its OWN
-            # user turn and the model answers it instead of the task. Proved on
-            # 2026-11-12: the same task, same settings, only the model differing
-            # — one returned "Thank you. I have saved that information and will
-            # refer to you as Sofia" with did:[] after 499 frames, having
-            # analysed the memory block as the request. The harness's own
-            # docstring warns "a block of user-channel text reads as a new
-            # message from the user"; it intends the snapshot to ride WITH the
-            # user's prompt, but enqueue() makes it a separate turn that lands
-            # last. Memory is still reachable — _MEMORY_GUIDANCE now says to
-            # call read_memory, so nothing is lost except the silent injection.
+            # user turn and the model answers it instead of the task.
             inject_memory=False,
             guidance=_MEMORY_GUIDANCE,
         )

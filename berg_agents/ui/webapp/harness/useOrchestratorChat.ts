@@ -190,10 +190,6 @@ export function useOrchestratorChat(
        * (lib/orchestrator-turns.ts) and adopts it directly, because a workflow
        * stream records only what the agent wrote.
        *
-       * The URL is named rather than derived from `api`, because under
-       * `/api/*` a DYNAMIC segment is claimed by the proxy rewrite before
-       * its handler runs (measured 2026-11-15), so the replay route sits
-       * outside `/api`.
        *
        * @returns The absolute URL to GET, response headers untouched.
        */

@@ -11,16 +11,6 @@ import { getRun } from "workflow/api";
  * That identity is deliberate: restoring reads the bytes the turn actually
  * wrote, not a rebuilt approximation of them.
  *
- * Why this lives OUTSIDE `/api/*`, where its sibling list route lives:
- * measured on 2026-11-15, a dynamic API segment under `/api/orchestrator/…`
- * never reaches its handler — the `/api/:path*` rewrite claims the request
- * first, even though `routes-manifest.json` lists the route as dynamic and the
- * rewrite is `afterFiles`. A trivial probe route (`/api/orchestrator/pingx/[id]`)
- * behaved identically, so it is the pattern, not this file. Static segments
- * under the same prefix are served normally. Keeping the replay outside `/api`
- * sidesteps that instead of guessing at Next.js matcher; if a future Next
- * version fixes the precedence, this can move under `/api` and stay equivalent.
- *
  * @param request - The incoming request.
  * @param context - The route context, carrying the run id from the path.
  * @returns The run's UI message chunks, or 404 when that run is unknown.
@@ -64,15 +54,6 @@ export async function GET(
   // startIndex would skip raw chunks the UI cursor has not reached yet: the two
   // index spaces are not interchangeable.
   //
-  // Known limit, recorded rather than papered over: a turn whose model step
-  // retried can leave the recorded stream holding a tool's OUTPUT with no
-  // matching INPUT chunks (measured on the run that was cut off mid-turn on
-  // 2026-11-14: 474 chunks, 3 tool outputs, 2 tool inputs). A live turn repairs
-  // that with the `reset-step` the transform forwards; on replay the client's
-  // accumulator reports "No tool invocation found for tool call ID" and the
-  // restored transcript shows that line. `normalizeUIMessageStreamParts` does
-  // NOT close this hole (tried), so the next place to look is what a retried
-  // step owes the durable stream.
   const readable = run
     .getReadable({ startIndex: 0 })
     .pipeThrough(

@@ -110,7 +110,7 @@ run id — not started a second time.`;
 export const orchestratorTools = {
   // The orchestrator's own eyes. Read-only on purpose: a read is a second of
   // local work, so it happens HERE rather than as a delegated job — and writing,
-  // which cannot be cheap, stays with the specialists where Sofia's gate
+  // which cannot be cheap, stays with the specialists where the gate
   // protects it.
   read_file: tool({
     description:
@@ -145,7 +145,7 @@ export const orchestratorTools = {
     execute: async ({ pattern, directory }) =>
       searchWorkspaceCode(pattern, directory)}),
 
-  // Looking things up beyond the workspace: documentation, the code graph, her
+  // Looking things up beyond the workspace: documentation, the code graph, the user's
   // own memory. What is allowed is berg's decision (see AUTONOMOUS_MCP_SERVERS
   // and GITHUB_READ_TOOLS in ui/route_handlers/tools.py), so these name a
   // server and a tool and berg permits or refuses — the policy is not trusted

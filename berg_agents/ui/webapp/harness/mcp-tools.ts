@@ -3,10 +3,10 @@ import { callBackend } from "./specialists";
 /**
  * MCP for the orchestrator: looking things up without delegating.
  *
- * Sofia's decision (2026-11-16): an advisor that can only read the files is half
+ * An advisor that can only read the files is half
  * an advisor — it should be able to fetch documentation, consult the code graph,
- * and reach her memory. Two tools rather than one per server, because the tools
- * and their arguments belong to the MCP SERVERS, and a hand-written copy of
+ * and reach their memory. Two tools rather than one per server, because the tools
+ * and their arguments belong to the MCP SERVERS, and a handwritten copy of
  * their schemas would drift the day a server adds a tool:
  *
  * - `listMcpTools` — what is available, INCLUDING each tool's argument schema.
@@ -14,7 +14,7 @@ import { callBackend } from "./specialists";
  *
  * The schemas are not optional decoration. A model reading "resolve-library-id
  * — resolve a library name" cannot know whether the argument is called
- * `libraryName` or `query`, so without them it guesses, fails, and burns its
+ * `libraryName` or `query`, so without them, it guesses, fails, and burns its
  * step budget retrying — which is exactly what happened before they were here.
  * Berg converts the MCP schema through its own `_params_from_schema` (in
  * `tools/mcp.py`), so this list speaks the same shape as every other berg tool.

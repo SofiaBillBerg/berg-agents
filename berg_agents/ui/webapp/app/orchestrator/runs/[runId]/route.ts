@@ -4,10 +4,6 @@ import { deleteTurn, loadTurn, saveTurn } from "@/lib/orchestrator-turns";
  * One past orchestration: read its conversation back, record what it ended with,
  * or delete it.
  *
- * Outside `/api/*` for the reason measured on 2026-11-15: a DYNAMIC API segment
- * under `/api/…` is claimed by the `/api/:path*` rewrite before its handler runs
- * (a probe route beside the working static ones behaved identically), so berg's
- * per-run routes live here instead and the rewrite never sees them.
  *
  * @param request - The incoming request.
  * @param context - The route context, carrying the run id from the path.
@@ -60,8 +56,7 @@ export async function POST(
  * plus the tombstone that keeps it out of the list across reloads (see
  * deleteTurn). A bulk or wildcard path would make a destructive act someone
  * else's decision, so there is none. The workflow world's record of what the
- * agent did stays — emptying her list must not rewrite history she did not
- * ask to lose.
+ * agent did stays.
  *
  * @param request - The incoming request.
  * @param context - The route context, carrying the run id from the path.

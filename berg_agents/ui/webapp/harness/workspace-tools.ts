@@ -4,9 +4,7 @@ import { callBackend } from "./specialists";
  * The orchestrator's own tools: looking at the project itself.
  *
  * An advisor that cannot read the code it advises on is a dispatcher wearing an
- * advisor's title — it can only repeat what a specialist told it, which is
- * exactly the complaint Sofia raised ("it's awkward when the orchestrator can't
- * actually read the files and only has to rely on specialists reporting"). These
+ * advisor's title — it can only repeat what a specialist told it. These
  * close that gap for the cheap cases: read a file, list a directory, search the
  * code. No specialist is started, no run is spawned, no turn is spent.
  *
@@ -15,7 +13,7 @@ import { callBackend } from "./specialists";
  * - It is the resource principle — a file read is a second of local work, not a
  *   delegated job.
  * - It is the safety property. Writing goes through a specialist, where berg's
- *   HITL gate makes Sofia decide. If the orchestrator could write directly, the
+ *   HITL gate lets the user decide. If the orchestrator could write directly, the
  *   gate would be bypassed by the one agent that never asks. So `write_file`,
  *   `edit_file` and `run_command` are deliberately NOT given to it.
  *

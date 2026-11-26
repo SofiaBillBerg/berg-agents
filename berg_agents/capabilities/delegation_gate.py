@@ -73,9 +73,7 @@ _MAX_TASK_CHARS = 400
 #: Process-level rather than per-instance, because an agent is rebuilt per
 #: run (``_session_agent``'s fingerprint), so the capability object that
 #: paused a call is NOT the object the resumed run calls into - instance
-#: state is empty by then. Verified: both hook invocations carried the
-#: same ``tool_call_id`` while an instance-level set was empty on the
-#: second.
+#: state is empty by then.
 #:
 #: An id leaves the moment its call actually runs, so this holds only the
 #: delegations waiting at once. The cap is the backstop for a run that

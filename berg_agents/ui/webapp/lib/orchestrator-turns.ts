@@ -118,9 +118,9 @@ export interface StoredTurn {
    *
    * False for turns started before the store existed: the world still has the
    * agent's log (so the run can be replayed from its stream) but there is no
-   * conversation of Sofia's to restore or delete. The flag is what lets the
+   * conversation of the user's to restore or delete. The flag is what lets the
    * page offer restore-without-conversation and drop the delete button,
-   * rather than offering a delete that would remove nothing of hers.
+   * rather than offering a deleted that would remove nothing of the user's.
    */
   hasConversation: boolean;
   /**
@@ -136,22 +136,6 @@ export interface StoredTurn {
 
 /**
  * The turns berg has recorded, newest first.
- *
- * Two sources, one list, because they answer different halves of "what did we
- * do together":
- *
- * - berg's store: the conversation, so a run can be restored with both sides and
- *   deleted — but it only holds turns sent since it existed.
- * - the workflow world: every orchestration run ever started, which is the
- *   agent's own log. Reading only berg's store made that history disappear from
- *   the page the day the store arrived (found 2026-11-15 from a screenshot: a
- *   panel that used to list 29 runs listed none), which is the regression this
- *   union repairs.
- *
- * The world's rows come second, and only where berg has no conversation of its
- * own, so nothing is listed twice. Runs Sofia deleted are excluded from both
- * branches: a tombstone (DELETED_TABLE) is what "delete" leaves behind, so a
- * deleted run cannot reappear through the world's branch on the next load.
  *
  * @returns The stored turns, newest first.
  */
@@ -223,14 +207,12 @@ export async function loadTurn(runId: string): Promise<unknown[] | null> {
 /**
  * Delete one turn's conversation.
  *
- * By id, one run, because deleting a conversation is Sofia's decision and a
+ * By id, one run, because deleting a conversation is the user's decision and a
  * wildcard or a bulk path would make it anyone else's. Two writes, in
  * berg's own tables only: the conversation row goes, and a tombstone records
  * that this run is to stay out of the list — without it the union's second
  * branch would re-list the run through the workflow world on the next load,
- * which is the "delete did nothing" this replaces. The world's event log is
- * the run's record of what the agent did, and it stays: emptying her list
- * must not rewrite history she did not ask to lose.
+ * which is the "delete did nothing" this replaces.
  *
  * Idempotent: deleting an already-deleted run confirms rather than 404s, so
  * the second click on a stale row is not an error.

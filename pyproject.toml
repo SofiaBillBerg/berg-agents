@@ -60,6 +60,7 @@ agent-deps = [
     "openai-agents>=0.25.0",
     "openai>=3.42.1",
     "pandas>=2.3.3",
+    "pgtask>=0.4.0",
     "prompt-toolkit>=3.0.53",
     "pydantic-ai-harness[pgtask,acp,anthropic,code-mode,coder,dynamic-workflow,researcher,skills]>=0.71.0",
     "pydantic-ai-slim[duckduckgo,openai,web-fetch]>=2.71.0",
@@ -430,7 +431,7 @@ redundant-condition = "error"
 respect-type-ignore-comments = true
 
 [tool.ty.environment]
-extra-paths = ["berg_agents/", "stubs/", ".venv/", "plugin_system/"]
+extra-paths = ["stubs/", ".venv/", "plugin_system/"]
 root = ["."]
 
 [tool.pyanalyze]

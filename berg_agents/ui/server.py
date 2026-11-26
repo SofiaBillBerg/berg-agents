@@ -321,7 +321,7 @@ def create_app(
     # `dist/` is a server build with no `index.html` — so the condition below is
     # false and this branch falls through to its warning.
     #
-    # Sofia's instruction was explicit: keep it until the migration is complete
+    # keep it until the migration is complete
     # and verified, then decide whether to archive or delete. Do not remove this
     # block as leftover code — it is the fallback shape if the UI returns to
     # being served by FastAPI.

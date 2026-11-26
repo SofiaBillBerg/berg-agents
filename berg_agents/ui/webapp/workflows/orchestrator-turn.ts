@@ -89,10 +89,6 @@ export type OrchestratorSessionInput = z.infer<typeof orchestratorSessionInput>;
  * use. This is the root `defineHook` — the variant a route imports, which is
  * the one that takes a schema and whose `resume` works outside a workflow; the
  * in-workflow variant takes no schema and its `resume` throws by design.
- *
- * Verified on a probe before this was written (see
- * `.opencode/plans/orchestrator-session-plan.md`): a hook registers, an approval
- * answer resumes the SAME run, and the gated tool executes inside it.
  */
 export const orchestratorSessionHook = defineHook({
   schema: orchestratorSessionInput});

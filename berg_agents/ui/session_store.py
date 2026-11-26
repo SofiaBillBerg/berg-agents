@@ -615,7 +615,6 @@ async def ensure_session(
         pass
     # No sequence number: it counted within the workspace only because the
     # database is global, and it told the user nothing they could act on.
-    # Sofia's call, 2026-11-12 — "project and date".
     date = datetime.now().date().isoformat()
     summary = ConversationSummary(
         id=session_id,
@@ -625,7 +624,7 @@ async def ensure_session(
         # sentence was worse than nothing ("out features look how" was the
         # literal front of a request about packaging). The topic lives in the
         # subtitle, set by refine_session_title from the message itself, and a
-        # title the user renames always wins. Sofia's call, 2026-11-12.
+        # title the user renames always wins.
         title=f"{workspace} · {date}",
         subtitle=subtitle,
         model=model,

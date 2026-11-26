@@ -71,6 +71,27 @@ def _step_store() -> Any:
     return PostgresStepStore(pool, max_snapshots_per_run=16)
 
 
+async def _plugin_tools(payload: dict[str, Any], task_id: str) -> list[Any]:
+    """Plugin tools for the workspace role, bound to this turn's storage the
+    same way the chat path binds them.
+
+    Re-fetched on every replay, which is safe: the tools are pure
+    descriptors over the session store.
+    """
+    try:
+        from plugin_system import get_plugin_tools_for
+
+        return list(
+            await get_plugin_tools_for(
+                "chat",
+                root_dir=str(payload.get("root_dir") or "") or None,
+                session_id=task_id,
+            )
+        )
+    except Exception:  # ruff: ignore[blind-except] - a plugin-free turn runs on
+        return []
+
+
 def _capabilities(agent_name: str) -> list[Any]:
     """The two capabilities a durable turn runs with.
 
@@ -126,20 +147,7 @@ async def run_turn(task: Task, payload: dict[str, Any]) -> dict[str, Any]:
     # Plugin tools for the workspace role, bound to this turn's storage the
     # same way the chat path binds them; re-fetched on every replay, which
     # is safe: the tools are pure descriptors over the session store.
-    plugin_tools: list[Any] = []
-    try:
-        from plugin_system import get_plugin_tools_for
-
-        plugin_tools = list(
-            await get_plugin_tools_for(
-                "chat",
-                root_dir=str(payload.get("root_dir") or "") or None,
-                session_id=str(task.id),
-            )
-        )
-    except Exception:  # ruff: ignore[blind-except] - a plugin-free turn runs on
-        plugin_tools = []
-
+    plugin_tools = await _plugin_tools(payload, str(task.id))
     agent = entry.build_agent(
         model_id=str(payload.get("model_id") or "") or None,
         root_dir=str(payload.get("root_dir") or "") or None,
@@ -198,6 +206,104 @@ async def run_turn(task: Task, payload: dict[str, Any]) -> dict[str, Any]:
         "output": str(getattr(outcome, "output", outcome))}
 
 
+#: How many passes one conversation may run before the session returns.
+MAX_SESSION_TURNS = 100
+
+
+@TURNS.task("session")
+async def run_session(task: Task, payload: dict[str, Any]) -> dict[str, Any]:
+    """One conversation on the durable host: passes until it is closed.
+
+    Passes run while a user speaks and gates are answered. Between passes
+    the task parks on its ``input`` signal — the same durable wait the
+    tool gate uses — so a message closes a pass's work and opens the next,
+    under the one task id. A tool gate answers on its ``gate`` signal and
+    the pass continues; a mid-pass steer is read as this task's durable
+    step, so each is delivered exactly once across replays.
+
+    :param task: The pgtask task this conversation lives in.
+    :param payload: ``agent``, ``prompt``, optional ``model_id`` and
+        ``root_dir``.
+    :return: The last pass's answer and which agent produced it.
+    """
+    from berg_agents.a2a.serve import _deps_for
+    from berg_agents.core.harness import Harness
+    from berg_agents.workflow.gate import approvals_for, turn_history
+    from pydantic_ai.messages import DeferredToolRequests, DeferredToolResults
+
+    agent_name = str(payload["agent"])
+    entry = Harness(enable_inference=False).get_agent(agent_name)
+    deps = _deps_for(agent_name, None)
+    agent = entry.build_agent(
+        model_id=str(payload.get("model_id") or "") or None,
+        root_dir=str(payload.get("root_dir") or "") or None,
+        capabilities=_capabilities(agent_name),
+        plugin_tools=await _plugin_tools(payload, str(task.id)),
+    )
+
+    async def _read_steers() -> list[str]:
+        from berg_agents.workflow.steering import clear_steers, read_steers
+
+        texts = await asyncio.to_thread(read_steers, str(task.id))
+        if texts:
+            await asyncio.to_thread(clear_steers, str(task.id))
+        return texts
+
+    prompt = str(payload["prompt"])
+    history: list[Any] = []
+    current_input = prompt
+    decisions: dict[str, Any] | None = None
+    gate_park = 0
+    input_park = 0
+    outcome: Any = None
+
+    for turn in range(MAX_SESSION_TURNS):
+        steers = await task.step("steers", _read_steers)
+        if steers:
+            delivered = "\n\n".join(steers)
+            current_input = (
+                f"{current_input}\n\n{delivered}" if turn == 0 else delivered
+            )
+        kwargs: dict[str, Any] = {
+            "conversation_id": str(task.id),
+            "output_type": [str, DeferredToolRequests]}
+        if deps is not None:
+            kwargs["deps"] = deps
+        if history:
+            kwargs["message_history"] = history
+        if decisions:
+            kwargs["deferred_tool_results"] = DeferredToolResults(
+                approvals=decisions
+            )
+        result = await agent.run(current_input, **kwargs)
+        decisions = None
+        history = turn_history(result.all_messages())
+        deferred = getattr(result, "output", None)
+        if isinstance(deferred, DeferredToolRequests):
+            # Park: the task holds the tool gate open until the decision.
+            answer = await task.wait_for_signal(
+                step_name="gate", signal_name="gate", occurrence=gate_park
+            )
+            gate_park += 1
+            decisions = approvals_for(deferred, answer)
+            continue
+        outcome = deferred
+        # Pass complete: wait for the user's next word, unless the session
+        # is closing on its bound.
+        if turn == MAX_SESSION_TURNS - 1:
+            break
+        spoke = await task.wait_for_signal(
+            step_name="input", signal_name="input", occurrence=input_park
+        )
+        input_park += 1
+        if spoke.get("kind") == "done":
+            break
+        current_input = str(spoke.get("text") or "")
+    return {
+        "agent": agent_name,
+        "output": str(getattr(outcome, "output", outcome))}
+
+
 async def enqueue_turn(
     *,
     agent: str,
@@ -217,6 +323,32 @@ async def enqueue_turn(
     client = await Client.connect(host_dsn())
     handle = await client.enqueue(
         run_turn.request({
+            "agent": agent,
+            "prompt": prompt,
+            "model_id": model_id or "",
+            "root_dir": root_dir or ""})
+    )
+    return handle.id
+
+
+async def enqueue_session(
+    *,
+    agent: str,
+    prompt: str,
+    model_id: str | None = None,
+    root_dir: str | None = None,
+) -> str:
+    """Start one durable conversation.
+
+    :param agent: Registry name of the agent to run.
+    :param prompt: The user's first message.
+    :param model_id: Model override; the agent's default when ``None``.
+    :param root_dir: Workspace root the agent's file tools bind to.
+    :return: The task id, which is the conversation's only address.
+    """
+    client = await Client.connect(host_dsn())
+    handle = await client.enqueue(
+        run_session.request({
             "agent": agent,
             "prompt": prompt,
             "model_id": model_id or "",

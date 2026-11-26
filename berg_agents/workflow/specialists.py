@@ -13,7 +13,7 @@ One function per operation, each on a run id:
 * :func:`specialist_report` — what it did, once it is done.
 
 The three read cases are distinguished deliberately, because they are different
-states and Stop acts on them differently (decisions-log, 2026-11-11):
+states and Stop acts on them differently:
 
 * ``waiting`` — parked on a gate; its pass has ended, so its status is
   ``completed`` while it still holds pending calls;
@@ -285,7 +285,7 @@ async def stop_specialist_async(
 ) -> dict[str, Any]:
     """Stop a specialist, by whichever mechanism its state calls for.
 
-    There are **two** states and they need **two** mechanisms, which is why this
+    There are **two** states, and they need **two** mechanisms, which is why this
     reads first: a run parked on a gate has already ENDED its pass (status
     ``completed``), so ``Run.terminate`` has nothing to stop — it is withdrawn by
     answering its gate with a rejection. A run actually mid-step is stopped with

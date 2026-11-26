@@ -13,20 +13,9 @@
 /*
  * Deliver one payload to an orchestrator session.
  *
- * This is the door the whole session refactor turns on. The old shape re-sent
- * the conversation to POST /api/orchestrator, which STARTED A NEW RUN — so an
- * approval answer launched a sibling session and the next turn re-planned from
- * the client's view of the past. Here the same run is resumed by the run id in
- * the path: the workflow is suspended on its hook, this resumes that hook, and
- * the run continues with its OWN history, its OWN tool results, and the same
- * run id. That is the "Message injection: resume a Hook" column of the SDK's
- * chat-session guide, and it is what the world's tables were missing — 74
- * orchestrator runs and zero hooks.
- *
  * Why this lives OUTSIDE `/api`: a dynamic segment under the proxied prefix
  * never reaches its handler — `/api/:path*` claims the request first, and
- * `routes-manifest.json` listing the route as dynamic does not change that
- * (measured 2026-11-15, recorded at `app/orchestrator/[runId]/stream/route.ts`).
+ * `routes-manifest.json` listing the route as dynamic does not change that.
  */
 
 import {

@@ -615,14 +615,6 @@ def filter_specs_by_model(
 def render_tool_inventory(specs: Iterable[ToolSpec]) -> str:
     """Render a tool inventory whose parameter names are DERIVED, not written.
 
-    The reason this exists rather than a literal in a prompt: a hand-written
-    list goes stale the moment a tool is added, renamed, or changes a parameter,
-    and a stale list is worse than none - the model sends a key the tool rejects
-    and cannot make progress. That failure is what this replaced (2026-11-12: a
-    specialist burned its turn on `read_file(path=...)` against a tool that takes
-    `file_path`). Derived from the specs the tools are actually registered with,
-    so the prompt cannot disagree with the toolset.
-
     Optional parameters are marked ``?`` and required ones are not, because a
     model that omits an optional argument is fine and one that omits a required
     one is not - the difference is worth a character.

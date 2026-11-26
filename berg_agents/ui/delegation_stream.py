@@ -384,8 +384,6 @@ def build_delegation_event_stream(sdk_version: int = 6) -> Any:  # ruff: ignore[
             # SECOND bracket UPDATES the first instead of appending - the
             # open and close markers collapse into one, no bracket remains
             # open, and the child's parts stop being grouped under the call.
-            # Verified from the client side: a message that held both
-            # brackets while streaming lost the second on rebuild.
             return DataChunk(
                 id=uuid.uuid4().hex,
                 type=DELEGATION_CHUNK_TYPE,

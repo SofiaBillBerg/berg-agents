@@ -81,7 +81,7 @@ _APPROVAL_TOOLS: frozenset[str] = frozenset({
 
 
 def _needs_approval(ctx: Any, tool_def: Any, tool_args: Any) -> bool:
-    """Whether one workspace call must wait for Sofia's decision.
+    """Whether one workspace call must wait for a user decision.
 
     The predicate the framework's ApprovalRequiredToolset calls per tool
     call. Only the mutating tools answer yes — a search or a read that
@@ -257,7 +257,7 @@ class WorkspaceFileSystem(FileSystem):
     this integration failed.
 
     The approval wrapper rides the toolset the capability hands the
-    framework: writes pause for Sofia, reads and searches do not, and the
+    framework: writes pause for the user, reads and searches do not, and the
     gate is the framework's own (``ApprovalRequiredToolset``), so those
     calls land in the same ``DeferredToolRequests`` batch the chat
     approval cards and the auto-approve opt-in already speak — one HITL

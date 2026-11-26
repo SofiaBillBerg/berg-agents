@@ -1,14 +1,7 @@
 """Server-owned agent runs for the chat surface.
 
 The chat stream used to *be* the agent run: a POST opened an SSE response,
-the run lived inside it, and the response ending killed the run. That one
-fact caused three separate complaints:
-
-* the agent had to be rebuilt for every message (nothing held it),
-* a message typed while the agent worked had to abort the request to reach
-  it, so mid-run messages interrupted instead of steering,
-* nothing survived the browser, so a reload could leave a paused run
-  unreachable.
+the run lived inside it, and the response ending killed the run.
 
 Run ownership now belongs to the session. A session keeps one live ``Agent``
 (rebuilt only when its configuration actually changes) and at most one

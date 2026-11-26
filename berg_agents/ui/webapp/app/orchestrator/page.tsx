@@ -248,9 +248,7 @@ function OrchestratorConversation() {
         // Any state, not only `output-available`: a gated tool call passes
         // through input-streaming → approval-requested → approval-responded →
         // output-available, and a strip that waits for the LAST one renders
-        // nothing at all while the specialist is genuinely running (found in
-        // Sofia's own transcript, where the part sat at approval-responded and
-        // the session link never appeared). The agent name is known from the
+        // nothing at all while the specialist is genuinely running. The agent name is known from the
         // call's input the moment it is parsed, so the chip can show then; the
         // link needs the run id, which only the output carries.
         if (part.type !== "tool-start_specialist") {
@@ -514,9 +512,7 @@ function OrchestratorConversation() {
 
   return (
     <>
-      {/* The nav is rendered per page, not by the root layout (that is how
-                app/context/page.tsx and the others do it). Without it this route
-                was a bare screen with no way back — reported 2026-11-12. */}
+      {/* The nav is rendered per page, not by the root layout. */}
       <Navbar />
       <div className="min-h-0 flex-1 overflow-y-auto">
         {/* Matches the main chat page (app/App.tsx: `w-full
@@ -700,7 +696,7 @@ function OrchestratorConversation() {
                           ) : null}
                           {/* Delete, in two steps on purpose: the first click
                             asks, the second does it. Removing a conversation is
-                            Sofia's decision, and a single mis-click is not
+                            a user's decision, and a single mis-click is not
                             one. */}
                           {confirmDelete === run.runId ? (
                             <Button
@@ -1023,10 +1019,7 @@ function OrchestratorConversation() {
               {/* The real transcript, not a reimplementation: it is
                             what gives chat its Streamdown rendering (markdown,
                             mermaid, code highlighting), collapsible tool cards
-                            and reasoning traces. The orchestrator was showing
-                            raw text before — the same words with none of the
-                            reading (reported 2026-11-12 from a side-by-side
-                            screenshot with the chat page). */}
+                            and reasoning traces. */}
               <ChatTranscript
                 hitlRequest={undefined}
                 isAnimating={isStreaming}

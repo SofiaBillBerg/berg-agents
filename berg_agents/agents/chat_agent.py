@@ -477,7 +477,7 @@ def build_chat_agent(
         )])
     # Delegation, with task control: the implementer runs as a task the
     # parent can steer, ask, and stop. It sits beside the staged
-    # delegates on purpose (phase 1 of the migration): the hand-rolled
+    # delegates on purpose: the hand-rolled
     # implement_task is retired only once this path is verified live.
     agent_kwargs["capabilities"].extend(
         build_delegation_capabilities(

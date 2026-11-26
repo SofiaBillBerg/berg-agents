@@ -161,8 +161,7 @@ export default function SpecialistLiveFeed({
       try {
         // Straight at the backend when the env names one: the /api/*
         // rewrite proxies non-streaming calls fine but never delivers an
-        // SSE body to a fetch reader (verified: curl through the proxy
-        // gets the whole journal, `fetch` hangs with zero chunks), and
+        // SSE body to a fetch reader, and
         // envConfig's API_BASE is the same origin the chat page streams
         // from. Relative stays the fallback for the single-origin build.
         const streamUrl = API_BASE

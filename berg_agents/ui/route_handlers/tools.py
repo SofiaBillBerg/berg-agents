@@ -80,18 +80,18 @@ async def _run_task_tool(
 
 #: The MCP surfaces an agent may use DIRECTLY, without a specialist run.
 #
-# Sofia's decision (2026-11-16): an advisor that can only read the files is half
+#  an advisor that can only read the files is half
 # an advisor, so the orchestrator can also look things up — documentation, code
-# intelligence, her memory — without delegating. Two ways an MCP server can be
+# intelligence, memory — without delegating. Two ways an MCP server can be
 # listed here:
 #
 # - **autonomous** — every tool from this server may be called directly. That is
 #   berg's existing `READONLY_SERVERS` policy (`codegraph`, `context7`), which is
 #   already the "safe to run without asking" set, plus the two knowledge stores
-#   Sofia chose to open fully (`memory`, `mempalace-light`) — writing to her own
+#   that is chosen to open fully (`memory`, `mempalace-light`) — writing to
 #   memory is not a workspace write, and the file gate was never protecting it.
 # - **reads** — only the named tools may be called. Used for `github`, where
-#   Sofia chose reads-only: searching an issue is a lookup, opening one is not.
+#    searching an issue is a lookup, opening one is not.
 #
 # MCP schemas do not declare which of their tools mutate, so an explicit list is
 # the only honest mechanism — `READONLY_SERVERS` says as much about a whole
@@ -257,7 +257,7 @@ async def _execute_mcp_tool(
 
     The route that makes an MCP server reachable outside an agent run — the
     point being that the orchestrator can look things up (documentation, code,
-    her own memory) without starting a specialist for a read. The allowlist is
+    the user's own memory) without starting a specialist for a read. The allowlist is
     enforced HERE, in berg, rather than trusted from the caller: what may run
     unattended is berg's decision, not the client's.
 
