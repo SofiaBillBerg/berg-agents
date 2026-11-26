@@ -32,7 +32,6 @@
  * while it waits — and planning *with* the user mid-flight is the orchestrator's
  * whole job.
  *
- * Never npm here: `berg_agents/ui/webapp` is a bun project.
  */
 
 import { fetch as workflowFetch } from "workflow";

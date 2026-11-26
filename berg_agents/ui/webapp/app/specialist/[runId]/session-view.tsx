@@ -48,8 +48,8 @@ export default function SpecialistSessionView({
   // fallback.
   const fromRun = useSearchParams().get("from");
   const backHref = fromRun
-    ? `/orchestrator?run=${encodeURIComponent(fromRun)}`
-    : "/orchestrator";
+    ? `/chat?run=${encodeURIComponent(fromRun)}`
+    : "/chat";
 
   return (
     <>

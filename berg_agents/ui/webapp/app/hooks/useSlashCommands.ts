@@ -224,7 +224,7 @@ export function useSlashCommands(deps: UseSlashCommandsDeps): SlashCommands {
       // Plan / implement: these run inside a chat turn through the chat
       // agent's own plan_task / implement_task tools, so their mutating
       // steps flow through the SAME approval batch as every other tool
-      // call. One approval system, no separate orchestrator gate.
+      // call. One approval system.
       // -----------------------------------------------------------------
       if (cmdLower === "plan" || cmdLower === "implement") {
         const prompt =
@@ -271,7 +271,7 @@ export function useSlashCommands(deps: UseSlashCommandsDeps): SlashCommands {
         // Z3 unification: /plan and /implement run inside a chat turn
         // through the chat agent's own plan_task/implement_task tools,
         // so their mutating steps flow through the SAME approval batch
-        // as every other tool call. No second orchestrator gate.
+        // as every other tool call.
         const prompt =
           tool.name === "plan_task"
             ? `Plan this task and return a numbered step plan: ${args || tool.name}`
