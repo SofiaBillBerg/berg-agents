@@ -39,6 +39,9 @@
     ],
     "*.{png,jpg,jpeg,gif,svg}": [
       "imagemin-lint-staged"
+    ],
+    "*.{py,ipynb}": [
+      "ruff format"
     ]
   },
   "dependencies": {

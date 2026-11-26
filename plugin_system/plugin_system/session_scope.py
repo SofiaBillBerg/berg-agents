@@ -122,13 +122,11 @@ def _rebind_tool(tool: Any, parameter: str, directory: Path) -> Any:
     bound.__name__ = function.__name__
     bound.__qualname__ = function.__qualname__
     bound.__doc__ = function.__doc__
-    bound.__globals__.update(
-        {
-            k: v
-            for k, v in function.__globals__.items()
-            if k not in bound.__globals__
-        }
-    )
+    bound.__globals__.update({
+        k: v
+        for k, v in function.__globals__.items()
+        if k not in bound.__globals__
+    })
     bound.__annotations__ = {
         k: v for k, v in function.__annotations__.items() if k != parameter
     }

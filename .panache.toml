@@ -28,12 +28,12 @@ task-lists = true
 yaml-metadata-block = true
 
 [formatters]
-r = "air"
+r = "arity"
 python = "ruff"
 js = "prettier"
 ts = "prettier"
 [linters]
-r = "air"
+r = "arity"
 python = "ruff"
 sh = "shfmt"
 js = "eslint"

@@ -97,7 +97,7 @@ class EventStore:  # TODO: WRITE IMPLEMENTATION
         source: str | None = None,
         since: datetime | None = None,
         limit: int = 100,
-    ) -> list[Event]: # TODO: WRITE IMPLEMENTATION
+    ) -> list[Event]:  # TODO: WRITE IMPLEMENTATION
         """Query stored events."""
         # Filter events based on type, source, and time range. Return a list of events.
         event_type = event_type.lower() if event_type else None

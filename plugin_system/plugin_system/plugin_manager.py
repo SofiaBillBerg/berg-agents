@@ -731,7 +731,6 @@ class PluginManager:
                     # Register agent
                     logger.debug(f"Registering agent: {cap.agent_class}")
 
-
             except Exception as e:
                 logger.exception(
                     f"Failed to register capability {cap.type}: {e}"
