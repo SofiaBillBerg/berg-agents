@@ -55,15 +55,76 @@ def to_approval(answer: dict[str, Any]) -> Any:
 
 
 def approvals_for(deferred: Any, answer: dict[str, Any]) -> dict[str, Any]:
-    """One decision fanned out over every parked call id.
+    """The answer fanned out over every parked call id.
+
+    A per-call answer decides each call it names; any call it leaves out
+    takes the batch's own decision, because a resume must answer them all.
 
     :param deferred: The run's ``DeferredToolRequests`` output.
     :param answer: The signal payload.
     :return: ``{tool_call_id: approval}`` for ``DeferredToolResults``.
     """
+    calls = answer.get("calls")
+    if not calls:
+        return {
+            call["tool_call_id"]: to_approval(answer)
+            for call in pending_calls(deferred)
+        }
     return {
-        call["tool_call_id"]: to_approval(answer)
+        call["tool_call_id"]: to_approval(
+            calls.get(call["tool_call_id"], answer)
+        )
         for call in pending_calls(deferred)
+    }
+
+
+def decision(
+    *, approved: bool, reason: str | None = None, steer: str | None = None
+) -> dict[str, Any]:
+    """One decision on the batch a gate parked.
+
+    :param approved: Whether the user allowed the calls.
+    :param reason: Why not, when denied.
+    :param steer: A new instruction that supersedes the parked calls.
+    :return: The signal payload, exactly as ``to_approval`` reads it.
+    """
+    return {"approved": bool(approved), "reason": reason, "steer": steer}
+
+
+def user_message(text: str) -> dict[str, Any]:
+    """The user's next message, for a session parked on its input signal.
+
+    :param text: What the user said.
+    :return: The signal payload the session's next pass opens with.
+    """
+    return {"kind": "message", "text": text}
+
+
+def user_done() -> dict[str, Any]:
+    """The user closing the conversation.
+
+    :return: The signal payload that ends the session's loop.
+    """
+    return {"kind": "done"}
+
+
+def decisions(calls: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """One decision per parked call: what an answer per card carries.
+
+    The chat surface answers one card at a time, and a batch may hold
+    several calls. This keeps the per-call answers instead of collapsing
+    them to one verdict.
+
+    :param calls: ``{tool_call_id: {"approved": bool, "reason": str|None}}``.
+    :return: The signal payload, per call.
+    """
+    return {
+        "calls": {
+            call_id: {
+                "approved": bool(decision.get("approved")),
+                "reason": decision.get("reason")}
+            for call_id, decision in calls.items()
+        }
     }
 
 

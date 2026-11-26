@@ -106,8 +106,7 @@ def build_chat_agent(
 ) -> Any:
     """Build a pydantic_ai ``Agent`` for the streaming chat endpoint.
 
-    The agent receives a single
-    :class:`~berg_agents.tools.workspace_toolset.WorkspaceToolset`
+    The agent receives a single :class:`~berg_agents.tools.workspace_toolset.WorkspaceToolset`
     (id ``"workspace"``): file/shell tools plus staged ``plan_task``
     / ``implement_task`` subagent delegates, with per-tool approval
     flags and a usage guide carried by the toolset itself. Enabled
@@ -127,6 +126,15 @@ def build_chat_agent(
         are decided in one place.
     :param disabled_mcp: MCP server keys to withhold (disabled toggles).
     :param disabled_skills: Chat skill ids (``skill-<name>``) to withhold.
+    :param spec: Specification for a pydantic-ai agent; when present, the spec's own
+        capabilities are merged with the list below. When absent, a
+        default agent is built with the model, prompt, and capabilities below.
+    :param delegate_model: Model identifier for the staged implementer subagent; falls back to the
+    :param capabilities: Optional list of capabilities the agent should have.
+    :param instructions: Explicit instructions string to override the configured system prompt.
+    :param session_id: The session id for the current chat; used to persist runaway-tool-call counts.
+    :param active_agent_description: Optional description of the active agent, if any, to include in the system prompt.
+    :param active_agent:  The name of the active agent, if any, to include in the system prompt.
     :return: A configured ``Agent`` ready for ``VercelAIAdapter``.
     """
     from pathlib import Path
@@ -388,7 +396,7 @@ def build_chat_agent(
             # dropped. Compaction is registered before Memory because
             # compaction rewrites history persistently while Memory's
             # injected block is request-only.
-            *build_context_capabilities(root_dir),
+            *build_context_capabilities(Path(root_dir)),
             # Repo skills (SKILL.md manuals) as deferred capabilities:
             # one-line catalog entries until the model loads one.
             # Point BERG_AGENT_SKILLS at e.g. ".agents/skills".

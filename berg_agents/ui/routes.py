@@ -42,7 +42,6 @@ from berg_agents.ui.route_handlers.router_stats import (
 from berg_agents.ui.route_handlers.sessions import register_session_routes
 from berg_agents.ui.route_handlers.tools import register_tool_routes
 from berg_agents.ui.sessions import SessionManager
-from berg_agents.workflow.pgtask_routes import register_pgtask_routes
 from fastapi import APIRouter
 
 logger = logging.getLogger(__name__)
@@ -78,7 +77,4 @@ def create_router(
     register_tool_routes(router, harness=harness, sessions=sessions)
 
     register_provider_routes(router, sessions, providers)
-    # The durable turn host's surface: one route set keyed by the pgtask
-    # task id, which is the turn's only address.
-    register_pgtask_routes(router)
     return router

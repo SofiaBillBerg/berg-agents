@@ -28,7 +28,7 @@ import asyncio
 from functools import lru_cache
 import json
 import logging
-from typing import Any, cast
+from typing import Any
 
 from berg_agents.core.harness import Harness
 from berg_agents.ui.schemas import ToolExecuteRequest, ToolExecuteResponse

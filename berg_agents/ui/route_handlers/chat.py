@@ -733,6 +733,101 @@ def _follow_response(run: Any, session_id: str | None = None) -> Response:
     )
 
 
+async def _durable_step(
+    sessions: SessionManager,
+    *,
+    session_id: str | None,
+    body: bytes,
+    agent: str,
+    model_id: str,
+) -> tuple[Any, str | None]:
+    """Advance the session's durable run: answer, steer, or start.
+
+    Three request shapes share this one path, exactly as they did on the
+    in-memory engine:
+
+    * approval answers — delivered to the parked gate, one decision per
+      card the body carries;
+    * text while a run is live — steering, never an interruption;
+    * text with no run to join — a fresh durable session, whose task id is
+      the session's new address.
+
+    :param sessions: Session manager (active selection + workspace root).
+    :param session_id: The session's task id, or ``None`` for a fresh chat.
+    :param body: Raw request body (Vercel AI protocol).
+    :param agent: Registry name of the selected agent, or "" for the
+        default chat agent.
+    :param model_id: Model override for this turn.
+    :return: The run to follow and the minted task id when this step
+        started a fresh session, else ``None``.
+    :raises StaleAnswerError: When the body answers a gate that is no
+        longer open, or carries nothing to send.
+    """
+    from berg_agents.durable_layer.pgtask_host import (
+        enqueue_session,
+        turn_state,
+    )
+    from berg_agents.ui.durable_feed import DurableRun
+
+    deferred = _deferred_from_body(body)
+    state = await turn_state(session_id) if session_id else None
+    parked = (
+        state is not None
+        and state["state"] == "waiting"
+        and state["waiting_on"] == "gate"
+    )
+
+    if deferred is not None:
+        if not parked or session_id is None:
+            # Nothing is parked to answer: say so plainly instead of
+            # failing the request, so the client can expire the card.
+            raise StaleAnswerError("the run this answer belongs to has ended")
+        run = DurableRun(session_id)
+        await run.answer(_approvals_from_deferred(deferred))
+        return run, None
+
+    text = _latest_user_text(body)
+    if not text:
+        if state is not None and state["state"] in _LIVE_TASK_STATES:
+            # No text, no answers: follow the run that is already going.
+            return DurableRun(session_id or ""), None
+        raise StaleAnswerError("nothing to send")
+
+    if session_id is not None:
+        run = DurableRun(session_id)
+        if await run.steer(text) is not None:
+            return run, None
+
+    root_dir = str(sessions._harness_root_dir())
+    task_id = await enqueue_session(
+        agent=agent,
+        prompt=text,
+        model_id=model_id or None,
+        root_dir=root_dir or None,
+    )
+    return DurableRun(task_id), task_id
+
+
+def _approvals_from_deferred(deferred: Any) -> dict[str, dict[str, Any]]:
+    """The body's approval answers, per call id.
+
+    :param deferred: The parsed ``DeferredToolResults``.
+    :return: ``{tool_call_id: {"approved": bool, "reason": str|None}}`` —
+        the shape the durable gate's contract carries.
+    """
+    from pydantic_ai.tools import ToolDenied
+
+    calls: dict[str, dict[str, Any]] = {}
+    for call_id, decision in (
+        getattr(deferred, "approvals", None) or {}
+    ).items():
+        denied = isinstance(decision, ToolDenied)
+        calls[str(call_id)] = {
+            "approved": not denied,
+            "reason": getattr(decision, "message", None) if denied else None}
+    return calls
+
+
 def _latest_user_text(body: bytes) -> str:
     """Return the newest user text this request sends, or '' when it sends none."""
     content = _latest_user_content(body)
@@ -973,9 +1068,18 @@ def _deferred_from_body(body: bytes) -> DeferredToolResults | None:
 
 
 async def _track_chat_session(
-    request: Request, sessions: SessionManager, model_id: str
+    request: Request,
+    sessions: SessionManager,
+    model_id: str,
+    *,
+    mint: bool = True,
 ) -> tuple[str | None, Any]:
     """Track the server-side session for a chat turn.
+
+    With ``mint=False`` a client that sent no id gets none back: a durable
+    session's id is its task id, which does not exist until its run does.
+    The run's id is adopted through :func:`_adopt_session` the moment it
+    is minted.
 
     Failure-isolated: sessions must never break chat, so any error
     logs and returns ``(None, None)``.
@@ -987,13 +1091,40 @@ async def _track_chat_session(
 
         body = await request.json()
         raw_session = body.get("sessionId") if isinstance(body, dict) else None
+        if raw_session is None and not mint:
+            return None, None
         root_dir = sessions._harness_root_dir()
-        store = session_store.get_store(root_dir)
         # Mint against the resolved project so a new id names it; an id the
         # client already holds (including a legacy bare uuid) passes through.
         session_id = session_store.coerce_session_id(
             raw_session, resolve_project(root_dir).id
         )
+        await _adopt_session(request, sessions, session_id, model_id)
+        conversation = session_store.load_conversation(session_id)
+    except Exception as exc:
+        logger.warning("Session tracking skipped: %s", exc, exc_info=True)
+        session_id = None
+        conversation = None
+    return session_id, conversation
+
+
+async def _adopt_session(
+    request: Request, sessions: SessionManager, session_id: str, model_id: str
+) -> None:
+    """Adopt a known session id: its records, its title, as the active one.
+
+    One path for both kinds of id — one the client already holds and one a
+    durable run just minted as its task id — so a forked or switched-to
+    session is indistinguishable from a resumed one.
+
+    Failure-isolated: a session store problem must never break the turn.
+    """
+    try:
+        from berg_agents.ui import session_store
+
+        body = await request.json()
+        root_dir = sessions._harness_root_dir()
+        store = session_store.get_store(root_dir)
         await session_store.ensure_session(
             store,
             session_id,
@@ -1004,7 +1135,6 @@ async def _track_chat_session(
             model=model_id or sessions.active_model,
         )
         session_store.set_active_session(root_dir, session_id)
-        conversation = session_store.load_conversation(session_id)
         # Durable append-only transcript: create the project record and
         # the session header line (idempotent — created_at is never
         # rewritten, so it survives restarts and renames).
@@ -1026,10 +1156,7 @@ async def _track_chat_session(
             session_store.project_name(root_dir),
         )
     except Exception as exc:
-        logger.warning("Session tracking skipped: %s", exc, exc_info=True)
-        session_id = None
-        conversation = None
-    return session_id, conversation
+        logger.warning("Session adoption skipped: %s", exc, exc_info=True)
 
 
 def _spec_agent_source(harness: Any, active_agent: str | None) -> str | None:

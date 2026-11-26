@@ -154,7 +154,7 @@ async def specialist_state_async(run_id: str) -> dict[str, Any]:
     :return: ``{"state": "waiting" | "working" | "pending" | "done", ...}`` with
         the pending calls when it is waiting on a gate.
     """
-    from berg_agents.workflow.routes import _parked_pass
+    from berg_agents.durable_layer.routes import _parked_pass
 
     parked = _parked_pass(run_id)
     status = await _status_of(run_id)
@@ -241,8 +241,8 @@ async def steer_specialist_async(run_id: str, text: str) -> dict[str, Any]:
     if not text:
         raise ValueError("a steer needs text")
 
-    from berg_agents.workflow.routes import _turn_token
-    from berg_agents.workflow.steering import append_steer
+    from berg_agents.durable_layer.routes import _turn_token
+    from berg_agents.durable_layer.steering import append_steer
 
     state = await specialist_state_async(run_id)
     if state["state"] == "waiting":
@@ -481,7 +481,7 @@ async def _transcript_of(run_id: str) -> list[dict[str, Any]]:
     :param run_id: The run to read.
     :return: Its frames, empty when the stream cannot be read.
     """
-    from berg_agents.workflow.registry import Frame
+    from berg_agents.durable_layer.registry import Frame
     from vercel import workflow
 
     try:

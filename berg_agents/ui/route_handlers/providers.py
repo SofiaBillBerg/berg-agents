@@ -150,9 +150,8 @@ def register_provider_routes(
         :return: The resolved endpoint and wire.
         :raises HTTPException: 404 when the model is not declared anywhere.
         """
-        from fastapi import HTTPException
-
         from berg_agents.providers.registry import resolve_model
+        from fastapi import HTTPException
 
         try:
             resolved = resolve_model(model or None)

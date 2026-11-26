@@ -122,7 +122,7 @@ async def _lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # and the error is only logged, exactly like the plugin warmup above.
     worker = None
     try:
-        from berg_agents.workflow.pgtask_host import start_host, stop_host
+        from berg_agents.durable_layer.pgtask_host import start_host, stop_host
 
         worker = await start_host()
         logger.info("Durable turn host started")
@@ -141,7 +141,7 @@ async def _lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 await worker
         if worker is not None:
             try:
-                from berg_agents.workflow.pgtask_host import stop_host
+                from berg_agents.durable_layer.pgtask_host import stop_host
 
                 await stop_host(worker)
             except Exception as exc:  # ruff: ignore[blind-except] - logged

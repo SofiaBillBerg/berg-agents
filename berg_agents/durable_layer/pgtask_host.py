@@ -15,6 +15,8 @@ for the run that needs them.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 import os
 from typing import Any
 
@@ -54,6 +56,199 @@ async def stop_host(worker: asyncio.Task[None]) -> None:
     pool = _host.get("pool")
     if pool is not None:
         await pool.close()
+
+
+def host_pool() -> Any:
+    """The started host's pool, or ``None`` before the host starts.
+
+    Reads that serve a live UI go through the host's own pool; the host owns
+    it, so nothing else may create one against the same database.
+    """
+    return _host.get("pool")
+
+
+def _task_uuid(run_id: str) -> Any:
+    """The run id as the record's own uuid, or ``None`` when it is not one.
+
+    Task ids are uuids; a caller holding anything else is asking about a run
+    that does not exist, which the readers answer as ``unknown`` rather than
+    letting the database reject the bind.
+    """
+    from uuid import UUID
+
+    try:
+        return UUID(str(run_id))
+    except ValueError:
+        return None
+
+
+@asynccontextmanager
+async def read_pool() -> AsyncGenerator[Any]:
+    """A pool to read the step store through.
+
+    The host's own when the host runs; a short-lived one otherwise, so a
+    state or report read works from any process, not only the server's.
+    """
+    pool = _host.get("pool")
+    if pool is not None:
+        yield pool
+        return
+    pool = await asyncpg.create_pool(host_dsn())
+    try:
+        yield pool
+    finally:
+        await pool.close()
+
+
+@asynccontextmanager
+async def _record() -> AsyncGenerator[Any]:
+    """A connection to the durable record.
+
+    The host's pool when the host runs (the server case), a short-lived
+    connection otherwise (a script reading a settled task), so a state read
+    never depends on a worker being up.
+    """
+    pool = _host.get("pool")
+    if pool is not None:
+        async with pool.acquire() as conn:
+            yield conn
+        return
+    conn = await asyncpg.connect(host_dsn())
+    try:
+        yield conn
+    finally:
+        await conn.close()
+
+
+async def turn_state(run_id: str) -> dict[str, Any]:
+    """What a run is doing, read from its durable record.
+
+    One row answers it: the task's own state, its single unresolved wait
+    (``waiting_on``: ``gate`` for a parked tool decision, ``input`` for a
+    session waiting on the user's next word), and how many signals of that
+    name have been delivered — which is the occurrence the next answer must
+    carry. A parked gate also names the calls it holds open, read from the
+    durable frontier the step store captured.
+
+    :param run_id: The task id, which is the run's only address.
+    :return: ``run_id``, ``state``, ``waiting_on``, ``occurrence`` and the
+        ``pending`` calls while a gate is open.
+    """
+    task_uuid = _task_uuid(run_id)
+    if task_uuid is None:
+        return {
+            "run_id": run_id,
+            "state": "unknown",
+            "waiting_on": None,
+            "occurrence": 0,
+            "error": None,
+            "pending": []}
+    async with _record() as conn:
+        row = await conn.fetchrow(
+            """
+            SELECT t.state,
+                   t.error,
+                   w.step_name AS waiting_on,
+                   (SELECT count(*)
+                      FROM pgtask.signals s
+                     WHERE s.task_id = t.id
+                       AND s.signal_name = w.signal_name
+                   ) AS delivered
+              FROM pgtask.tasks t
+              LEFT JOIN pgtask.waits w
+                ON w.task_id = t.id AND w.resolved_at IS NULL
+             WHERE t.id = $1
+            """,
+            task_uuid,
+        )
+    state: dict[str, Any] = {
+        "run_id": run_id,
+        "state": str(row["state"]) if row else "unknown",
+        "waiting_on": str(row["waiting_on"]) if row else None,
+        "occurrence": int(row["delivered"] or 0) if row else 0,
+        "error": row["error"] if row else None,
+        "pending": []}
+    if state["waiting_on"] == "gate":
+        state["pending"] = await _pending_calls(run_id)
+    return state
+
+
+async def answer_wait(run_id: str, value: dict[str, Any]) -> dict[str, Any]:
+    """Answer a parked run's active wait with one decision.
+
+    The occurrence is the signal's delivery index — the count of that
+    signal's rows, because the next delivery is the next occurrence — read in
+    the same connection as the wait, so two answers can never race onto the
+    same occurrence.
+
+    :param run_id: The parked task's id.
+    :param value: The decision payload, built by ``gate``'s contract.
+    :return: Whether it was delivered, the signal it rode and its occurrence.
+    """
+    task_uuid = _task_uuid(run_id)
+    if task_uuid is None:
+        return {"answered": False, "why": "no such run"}
+    async with _record() as conn:
+        row = await conn.fetchrow(
+            """
+            SELECT w.signal_name,
+                   (SELECT count(*)
+                      FROM pgtask.signals s
+                     WHERE s.task_id = $1
+                       AND s.signal_name = w.signal_name
+                   ) AS delivered
+              FROM pgtask.waits w
+             WHERE w.task_id = $1 AND w.resolved_at IS NULL
+            """,
+            task_uuid,
+        )
+    if row is None:
+        return {"answered": False, "why": "the run is not parked"}
+    client = await Client.connect(host_dsn())
+    signal_name = str(row["signal_name"])
+    occurrence = int(row["delivered"] or 0)
+    await client.emit_signal(run_id, signal_name, value, occurrence)
+    return {"answered": True, "signal": signal_name, "occurrence": occurrence}
+
+
+async def _pending_calls(run_id: str) -> list[dict[str, Any]]:
+    """The tool calls a parked gate holds open, from the durable frontier.
+
+    The frontier capture keeps a parked gate's proposed calls in the record
+    even though no complete snapshot exists while the gate is open, so this
+    reads the newest snapshot and keeps the calls nothing has answered.
+
+    :param run_id: The parked task's id.
+    :return: One ``{"tool_call_id", "tool_name", "args"}`` per open call.
+    """
+    from pydantic_ai.messages import ToolCallPart, ToolReturnPart
+    from pydantic_ai_harness.step_persistence import PostgresStepStore
+
+    async with read_pool() as pool:
+        store = PostgresStepStore(pool)
+        runs = await store.list_runs(conversation_id=run_id)
+        if not runs:
+            return []
+        snapshot = await store.latest_snapshot(
+            run_id=runs[-1].run_id, include_interrupted=True
+        )
+        messages = list(getattr(snapshot, "messages", []) or [])
+        answered = {
+            part.tool_call_id
+            for message in messages
+            for part in getattr(message, "parts", [])
+            if isinstance(part, ToolReturnPart)
+        }
+        return [
+            {
+                "tool_call_id": part.tool_call_id,
+                "tool_name": part.tool_name,
+                "args": part.args_as_dict()}
+            for message in messages
+            for part in getattr(message, "parts", [])
+            if isinstance(part, ToolCallPart)
+            and part.tool_call_id not in answered
+        ]
 
 
 def _step_store() -> Any:
@@ -134,7 +329,11 @@ async def run_turn(task: Task, payload: dict[str, Any]) -> dict[str, Any]:
     :return: The agent's answer and which agent produced it.
     """
     from berg_agents.core.harness import Harness
-    from berg_agents.workflow.gate import approvals_for, turn_history, user_turn
+    from berg_agents.durable_layer.gate import (
+        approvals_for,
+        turn_history,
+        user_turn,
+    )
     from pydantic_ai.messages import DeferredToolRequests, DeferredToolResults
 
     agent_name = str(payload["agent"])
@@ -165,7 +364,10 @@ async def run_turn(task: Task, payload: dict[str, Any]) -> dict[str, Any]:
         # task's own step, so a replay delivers each one exactly once and
         # a live turn sees what arrived since the last pass.
         async def _read_steers() -> list[str]:
-            from berg_agents.workflow.steering import clear_steers, read_steers
+            from berg_agents.durable_layer.steering import (
+                clear_steers,
+                read_steers,
+            )
 
             texts = await asyncio.to_thread(read_steers, str(task.id))
             if texts:
@@ -228,7 +430,7 @@ async def run_session(task: Task, payload: dict[str, Any]) -> dict[str, Any]:
     """
     from berg_agents.a2a_surface.serve import _deps_for
     from berg_agents.core.harness import Harness
-    from berg_agents.workflow.gate import approvals_for, turn_history
+    from berg_agents.durable_layer.gate import approvals_for, turn_history
     from pydantic_ai.messages import DeferredToolRequests, DeferredToolResults
 
     agent_name = str(payload["agent"])
@@ -242,7 +444,7 @@ async def run_session(task: Task, payload: dict[str, Any]) -> dict[str, Any]:
     )
 
     async def _read_steers() -> list[str]:
-        from berg_agents.workflow.steering import clear_steers, read_steers
+        from berg_agents.durable_layer.steering import clear_steers, read_steers
 
         texts = await asyncio.to_thread(read_steers, str(task.id))
         if texts:

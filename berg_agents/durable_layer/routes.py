@@ -3,7 +3,7 @@
 What remains is the OLD run records: frozen history under
 ``.berg-agents/workflow-data``, the specialist sessions list, and the two
 readers the retiring in-process doors still use. Every live surface is on
-the durable pgtask host (``pgtask_routes``); nothing here starts, parks,
+the durable pgtask host (``pgtask_host``); nothing here starts, parks,
 answers or steers a turn.
 """
 
@@ -46,7 +46,7 @@ def _decode_payload(raw: Any) -> Any:
 
 def _workflow_data_dir() -> Any:
     """The retired host's data directory, via its registry helper."""
-    from berg_agents.workflow.registry import _workflow_data_dir as _dir
+    from berg_agents.durable_layer.registry import _workflow_data_dir as _dir
 
     return _dir()
 

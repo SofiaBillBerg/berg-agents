@@ -9,13 +9,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic_ai import Agent, RunContext, Tool
-
-from berg_agents.workflow import orchestration
+from berg_agents.durable_layer import orchestration
+from pydantic_ai import Agent, Tool
 
 #: How to work, in the agent's own words. Ported verbatim from the shape
 #: the TypeScript orchestrator carried, so the two agree while both exist.
-INSTRUCTIONS = f"""You are the orchestrator and advisor for Berg Agents.
+INSTRUCTIONS = """You are the orchestrator and advisor for Berg Agents.
 
 You plan work WITH the user. You do not do the work yourself: you have
 full-scale specialists, and each one runs as its own task with its own record.

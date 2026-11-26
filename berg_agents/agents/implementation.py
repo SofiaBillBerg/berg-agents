@@ -345,23 +345,26 @@ def build_implementation_agent(
     default (1), so malformed tool calls get retried before
     the harness falls back to plain text.
 
-    Args:
-        complexity: Task complexity driving tier selection.
-        model_id: Explicit model id override; when None the
+    :param complexity: Task complexity driving tier selection.
+    :param model_id: Explicit model id override; when None the
             tier's default model is used.
-        cfg: Optional plain configuration dictionary override.
-        instructions: Optional custom agent instructions override.
-        read_only: When True, mutating tools (``write_file``,
+    :param cfg: Optional plain configuration dictionary override.
+    :param instructions: Optional custom agent instructions override.
+    :param read_only: When True, mutating tools (``write_file``,
             ``edit_file``) are not registered, so the model
             cannot change files even if it tries - chat-mode
             runs use this; gated/approved runs keep full tools.
-        plugin_tools: Tools the ``implementer`` role may use,
+    :param root_dir: Optional workspace root for the file tools;
+            when None the configured root (``bergagents.jsonc`` /
+            ``BERG_AGENT_ROOT_DIR``) is used. Never a hardcoded path.
+    :param capabilities: Optional list of capabilities the agent should have.
+    :param plugin_tools: Tools the ``implementer`` role may use,
             already resolved and session-bound by the caller via
             :func:`plugin_system.get_plugin_tools_for`. This is how
             the implementer reads the same plan the planner wrote —
             it must be handed in rather than fetched here, so there
             is one place that decides a tool's binding.
-        extra_instructions: Appended to the instructions above instead
+    :param extra_instructions: Appended to the instructions above instead
             of replacing them, for the one thing a particular caller
             needs to add. ``instructions`` still replaces outright,
             because a caller that knows exactly what it wants should
@@ -370,8 +373,7 @@ def build_implementation_agent(
             the user a question) must not be forced to copy the whole
             default prompt to say so.
 
-    Returns:
-        Configured Pydantic AI agent named ``"implementation"``.
+    :return: Configured Pydantic AI agent named ``"implementation"``.
     """
     # Explicit model ids bypass routing; otherwise the complexity's
     # model is resolved. The id is then built into an explicit

@@ -1,16 +1,17 @@
 """The orchestrator's seven operations, over the durable host.
 
-The builds the orchestrator's tools and the HTTP routes on the same
-functions: a specialist is started, watched, answered, steered and stopped
-through one implementation, whether the caller is a tool inside the agent
-or a peer over the wire.
+One implementation serves every caller: the orchestrator's own tools, the
+chat surface a human drives, and a peer over the wire all start, watch,
+answer, steer and stop a specialist through these functions.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from berg_agents.workflow.pgtask_host import enqueue_session, host_dsn
+from berg_agents.durable_layer import gate
+from berg_agents.durable_layer import pgtask_host as host
+from berg_agents.durable_layer.pgtask_host import enqueue_session, host_dsn
 from pgtask import Client
 
 
@@ -49,12 +50,10 @@ async def specialist_state(run_id: str) -> dict[str, Any]:
     """What the specialist is doing, from its durable record.
 
     :param run_id: The specialist's run id.
-    :return: State, status, the pending calls while parked, and the gate a
-        decision must emit for.
+    :return: State, the wait it is parked on (``waiting_on``), the signal
+        occurrence the next answer must carry, and the calls a gate holds.
     """
-    from berg_agents.workflow.pgtask_routes import turn_state
-
-    return await turn_state(run_id)
+    return await host.turn_state(run_id)
 
 
 async def specialist_report(run_id: str) -> dict[str, Any]:
@@ -64,31 +63,31 @@ async def specialist_report(run_id: str) -> dict[str, Any]:
     :return: Its state, its own words (``said``) and the tool calls it made
         (``did``).
     """
-    from berg_agents.workflow.pgtask_routes import _host_pool, turn_state
     from pydantic_ai.messages import TextPart, ToolCallPart
     from pydantic_ai_harness.step_persistence import PostgresStepStore
 
-    store = PostgresStepStore(_host_pool())
-    runs = await store.list_runs(conversation_id=run_id)
     report: dict[str, Any] = {"run_id": run_id}
-    if runs:
-        snapshot = await store.latest_snapshot(
-            run_id=runs[-1].run_id, include_interrupted=True
-        )
-        messages = getattr(snapshot, "messages", []) or []
-        report["said"] = "\n".join(
-            part.content
-            for message in messages
-            for part in getattr(message, "parts", [])
-            if isinstance(part, TextPart)
-        ).strip()
-        report["did"] = [
-            {"tool_name": part.tool_name, "args": part.args}
-            for message in messages
-            for part in getattr(message, "parts", [])
-            if isinstance(part, ToolCallPart)
-        ]
-    return {**report, **await turn_state(run_id)}
+    async with host.read_pool() as pool:
+        store = PostgresStepStore(pool)
+        runs = await store.list_runs(conversation_id=run_id)
+        if runs:
+            snapshot = await store.latest_snapshot(
+                run_id=runs[-1].run_id, include_interrupted=True
+            )
+            messages = getattr(snapshot, "messages", []) or []
+            report["said"] = "\n".join(
+                part.content
+                for message in messages
+                for part in getattr(message, "parts", [])
+                if isinstance(part, TextPart)
+            ).strip()
+            report["did"] = [
+                {"tool_name": part.tool_name, "args": part.args}
+                for message in messages
+                for part in getattr(message, "parts", [])
+                if isinstance(part, ToolCallPart)
+            ]
+    return {**report, **await host.turn_state(run_id)}
 
 
 async def answer_specialist(
@@ -106,44 +105,37 @@ async def answer_specialist(
     :param steer: A new instruction that supersedes the pending ones.
     :return: The run id, answered.
     """
-    from berg_agents.workflow.pgtask_routes import answer_gate, turn_state
-
-    state = await turn_state(run_id)
-    if state["state"] == "waiting":
-        await answer_gate(
-            run_id,
-            {
-                "decision": "approved" if approved else "rejected",
-                "reason": reason,
-                "steer": steer,
-                "occurrence": state["occurrence"]},
+    state = await host.turn_state(run_id)
+    if state["state"] == "waiting" and state["waiting_on"] == "gate":
+        await host.answer_wait(
+            run_id, gate.decision(approved=approved, reason=reason, steer=steer)
         )
-    return {"run_id": run_id, "answered": approved}
+        return {"run_id": run_id, "answered": approved}
+    return {"run_id": run_id, "answered": False, "state": state["state"]}
 
 
 async def steer_specialist(run_id: str, text: str) -> dict[str, Any]:
     """Send the user's instruction to a specialist.
 
-    A parked specialist is answered, not steered: the instruction rides the
-    decision. A working one stores it for its next pass.
+    A parked specialist is answered, not steered: on a gate the instruction
+    rides the decision, on a session's input wait it IS the next message. A
+    working one stores it for its next pass.
 
     :param run_id: The specialist's run id.
     :param text: What the user wants instead.
     :return: Queued, with the state it was delivered into.
     """
-    from berg_agents.workflow.pgtask_routes import answer_gate, turn_state
-    from berg_agents.workflow.steering import append_steer
+    from berg_agents.durable_layer.steering import append_steer
 
-    state = await turn_state(run_id)
+    state = await host.turn_state(run_id)
     if state["state"] == "waiting":
-        await answer_gate(
-            run_id,
-            {
-                "decision": "approved",
-                "steer": text,
-                "occurrence": state["occurrence"]},
-        )
-        return {"run_id": run_id, "queued": True, "state": "waiting"}
+        if state["waiting_on"] == "input":
+            await host.answer_wait(run_id, gate.user_message(text))
+        else:
+            await host.answer_wait(
+                run_id, gate.decision(approved=True, steer=text)
+            )
+        return {"run_id": run_id, "queued": True, "state": state["state"]}
     append_steer(run_id, text)
     return {
         "run_id": run_id,
