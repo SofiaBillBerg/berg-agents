@@ -157,6 +157,15 @@ class Harness:
                 description="Routes tasks and advises on model/agent choice",
                 preferred_complexity="standard",
                 capabilities=["outcome_tracking", "routing_advice"],
+            ),
+            "orchestrator": _AgentCard(
+                name="orchestrator",
+                description=(
+                    "Plans work with the user and coordinates the "
+                    "specialists as their own durable sessions"
+                ),
+                preferred_complexity="standard",
+                capabilities=["planning", "delegation", "coordination"],
             )}
 
     def _chat_bypass_result(

@@ -140,7 +140,7 @@ async def run_turn(task: Task, payload: dict[str, Any]) -> dict[str, Any]:
     agent_name = str(payload["agent"])
     entry = Harness(enable_inference=False).get_agent(agent_name)
     # The deps this agent's tools read, built the one way berg builds them.
-    from berg_agents.a2a.serve import _deps_for
+    from berg_agents.a2a_surface.serve import _deps_for
 
     deps = _deps_for(agent_name, None)
 
@@ -226,7 +226,7 @@ async def run_session(task: Task, payload: dict[str, Any]) -> dict[str, Any]:
         ``root_dir``.
     :return: The last pass's answer and which agent produced it.
     """
-    from berg_agents.a2a.serve import _deps_for
+    from berg_agents.a2a_surface.serve import _deps_for
     from berg_agents.core.harness import Harness
     from berg_agents.workflow.gate import approvals_for, turn_history
     from pydantic_ai.messages import DeferredToolRequests, DeferredToolResults

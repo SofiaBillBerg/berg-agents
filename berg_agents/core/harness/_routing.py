@@ -99,6 +99,10 @@ class _AgentCard:
             from berg_agents.agents.planner import build_planner_agent
 
             return build_planner_agent(**kwargs)
+        if self.name == "orchestrator":
+            from berg_agents.agents.orchestrator import build_orchestrator_agent
+
+            return build_orchestrator_agent(**kwargs)
         if self.name in {"curator", "router_agent"}:
             # Chat-shaped agents today: a peer addresses the card and
             # the card answers through the same chat builder the spec

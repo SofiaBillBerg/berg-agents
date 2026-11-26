@@ -11,7 +11,7 @@
 
 Run from the repo root with the project environment:
 
-    .venv/bin/python -m berg_agents.a2a.verify
+    .venv/bin/python -m berg_agents.a2a_surface.verify
 
 It needs no backend, no database and no model: the harness is a small fake that
 exposes one spec-defined agent. What it proves:
@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import json
 
-from berg_agents.a2a.serve import serve_berg_agents
+from berg_agents.a2a_surface.serve import serve_berg_agents
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 

@@ -290,7 +290,7 @@ def create_app(
     # because the protocol is a second front door onto the same agent registry
     # — not a route handler inside the webapp's own API.
     try:
-        from berg_agents.a2a.serve import serve_berg_agents
+        from berg_agents.a2a_surface.serve import serve_berg_agents
 
         serve_berg_agents(
             app,
