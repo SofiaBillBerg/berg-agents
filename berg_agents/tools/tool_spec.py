@@ -228,7 +228,7 @@ def infer_risk_class(name: str) -> RiskClass:
     """Infer a tool's risk class from its name.
 
     Tools whose names contain read-only hints map to ``"low"``; everything
-    else defaults to ``"medium"``.  :func:tool_adapter._infer_risk_class # TODO: This function reference a file that is deleted.
+    else defaults to ``"medium"``.  :func:tool_spec.infer_risk_class
     builds on this by adding MCP-server-based classification (sensitive
     servers map to ``"high"``, read-only servers to ``"low"``).
 

@@ -117,17 +117,17 @@ async def _lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     registry = app.state.run_registry
     sweeper = asyncio.create_task(registry.sweep(SWEEP_INTERVAL_SECONDS))
-    # The workflow queue's worker. Failure-isolated by design: if the SDK or
-    # berg's broker cannot start, chat keeps working and the error is only
-    # logged, exactly like the plugin warmup above.
+    # The durable turn host: its worker and its pool. Failure-isolated by
+    # design: if pgtask or the step store cannot start, chat keeps working
+    # and the error is only logged, exactly like the plugin warmup above.
     worker = None
     try:
-        from berg_agents.workflow.registry import start_worker
+        from berg_agents.workflow.pgtask_host import start_host, stop_host
 
-        worker = start_worker()
-        logger.info("Workflow queue worker started")
+        worker = await start_host()
+        logger.info("Durable turn host started")
     except Exception as exc:
-        logger.warning("Workflow queue worker not started: %s", exc)
+        logger.warning("Durable turn host not started: %s", exc)
     try:
         yield
     finally:
@@ -139,6 +139,13 @@ async def _lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         if worker is not None:
             with contextlib.suppress(asyncio.CancelledError):
                 await worker
+        if worker is not None:
+            try:
+                from berg_agents.workflow.pgtask_host import stop_host
+
+                await stop_host(worker)
+            except Exception as exc:  # ruff: ignore[blind-except] - logged
+                logger.warning("Durable host shutdown: %s", exc)
 
 
 def create_app(

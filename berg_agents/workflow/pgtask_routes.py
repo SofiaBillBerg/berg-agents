@@ -91,6 +91,19 @@ async def turn_state(task_id: str) -> dict[str, Any]:
         ``pending`` calls while parked, the ``occurrence`` to answer, and
         the settled record's result and error once done.
     """
+    try:
+        return await _turn_state(task_id)
+    except ValueError:
+        # Not a task id pgtask can parse — a stale bookmark or a typo.
+        return {
+            "state": "unknown",
+            "status": "unknown",
+            "pending": [],
+            "occurrence": 0}
+
+
+async def _turn_state(task_id: str) -> dict[str, Any]:
+    """The worked state of one known turn."""
     record = await (await _client()).task_result(task_id)
     answered = await _count(task_id, "")
     if record is not None and record.state == "waiting":
