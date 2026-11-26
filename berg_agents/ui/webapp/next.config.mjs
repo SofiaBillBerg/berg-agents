@@ -33,8 +33,8 @@
 // explicit rather than relying on hoisting rules.
 import { resolve } from "node:path";
 await import("./workflow-data-dir.mjs");
-
-const { withWorkflow } = await import("workflow/next");
+//
+//const { withWorkflow } = await import("workflow/next");
 
 // Bundle analyzer for Phase 2 performance monitoring
 // Enable with: ANALYZE=true bun run build
@@ -142,4 +142,4 @@ const nextConfig = {
   // eslint config now in separate file
 };
 
-export default withWorkflow(withBundleAnalyzer(nextConfig));
+export default withBundleAnalyzer(nextConfig);
