@@ -86,45 +86,6 @@ def _turn_token(run_id: str) -> str | None:
     return None
 
 
-def _specialist_sessions() -> list[dict[str, Any]]:
-    """Every specialist run berg has a record of, newest first.
-
-    A specialist is a full-scale agent with its own run, so it is a
-    session that must be findable the way any launched subagent is: by
-    name, by what it was asked to do, and by how it is doing — not only
-    through the link in the conversation that launched it.
-
-    :return: One entry per specialist run: its id, agent, status, age,
-        and the task it was given.
-    """
-    runs_dir = _workflow_data_dir() / Path("runs")
-    sessions: list[dict[str, Any]] = []
-    for record_path in runs_dir.glob("*.json"):
-        record = _run_record(record_path.stem)
-        if record is None:
-            continue
-        started = _decode_payload(record.get("input"))
-        if (
-            isinstance(started, list)
-            and started
-            and isinstance(started[0], dict)
-        ):
-            started = started[0]
-        if not isinstance(started, dict):
-            continue
-        agent = str(started.get("active_agent") or "").strip()
-        if not agent:
-            continue
-        sessions.append({
-            "runId": record_path.stem,
-            "agent": agent,
-            "status": str(record.get("status") or ""),
-            "createdAt": record.get("createdAt"),
-            "task": str(started.get("prompt") or "")[:200]})
-    sessions.sort(key=lambda entry: str(entry["createdAt"] or ""), reverse=True)
-    return sessions[:50]
-
-
 def _parked_pass(run_id: str) -> dict[str, Any] | None:
     """What the run parked on, and the context to resume it with.
 
@@ -179,17 +140,3 @@ def _parked_pass(run_id: str) -> dict[str, Any] | None:
     if not isinstance(started, dict):
         return None
     return {"pending": pending, "history": history, **started}
-
-
-def register_workflow_diagnostics(router: Any) -> None:
-    """The retired host's read-only history surface, until the pgtask-backed
-    specialist list replaces it.
-
-    :param router: Router to attach endpoints to.
-    """
-    from fastapi.responses import JSONResponse
-
-    @router.get("/api/specialists")
-    def list_specialist_sessions() -> Any:
-        """The specialist sessions, newest first."""
-        return JSONResponse(_specialist_sessions())

@@ -43,7 +43,6 @@ from berg_agents.ui.route_handlers.sessions import register_session_routes
 from berg_agents.ui.route_handlers.tools import register_tool_routes
 from berg_agents.ui.sessions import SessionManager
 from berg_agents.workflow.pgtask_routes import register_pgtask_routes
-from berg_agents.workflow.routes import register_workflow_diagnostics
 from fastapi import APIRouter
 
 logger = logging.getLogger(__name__)
@@ -82,7 +81,4 @@ def create_router(
     # The durable turn host's surface: one route set keyed by the pgtask
     # task id, which is the turn's only address.
     register_pgtask_routes(router)
-    # The retired host's frozen history, until the pgtask-backed specialist
-    # list replaces it in the pgtask routes.
-    register_workflow_diagnostics(router)
     return router

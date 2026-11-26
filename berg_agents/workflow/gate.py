@@ -81,3 +81,14 @@ def turn_history(messages: Any) -> list[Any]:
         for message in (messages or [])
         if getattr(message, "role", "") != "system"
     ]
+
+
+def user_turn(text: str) -> Any:
+    """One user message in the model-facing shape.
+
+    :param text: What the user (or a steer) said.
+    :return: The request as the agent's history carries it.
+    """
+    from pydantic_ai.messages import ModelRequest, UserPromptPart
+
+    return ModelRequest(parts=[UserPromptPart(content=text)])

@@ -113,7 +113,7 @@ async def run_turn(task: Task, payload: dict[str, Any]) -> dict[str, Any]:
     :return: The agent's answer and which agent produced it.
     """
     from berg_agents.core.harness import Harness
-    from berg_agents.workflow.gate import approvals_for, turn_history
+    from berg_agents.workflow.gate import approvals_for, turn_history, user_turn
     from pydantic_ai.messages import DeferredToolRequests, DeferredToolResults
 
     agent_name = str(payload["agent"])
@@ -153,6 +153,20 @@ async def run_turn(task: Task, payload: dict[str, Any]) -> dict[str, Any]:
     decisions: dict[str, Any] | None = None
     park = 0
     while True:
+        # Steers are a DURABLE read: taken-and-cleared, recorded as this
+        # task's own step, so a replay delivers each one exactly once and
+        # a live turn sees what arrived since the last pass.
+        async def _read_steers() -> list[str]:
+            from berg_agents.workflow.steering import clear_steers, read_steers
+
+            texts = await asyncio.to_thread(read_steers, str(task.id))
+            if texts:
+                await asyncio.to_thread(clear_steers, str(task.id))
+            return texts
+
+        steers = await task.step("steers", _read_steers)
+        if steers:
+            history = [*history, user_turn("\n\n".join(steers))]
         kwargs: dict[str, Any] = {
             "conversation_id": str(task.id),
             # A gated tool ends the pass parked; the output types must
