@@ -1,4 +1,5 @@
-/**
+/*
+/!**
  * Point the Workflow runtime at berg's own durable store.
  *
  * The Workflow plugin defaults `WORKFLOW_LOCAL_DATA_DIR` to
@@ -18,15 +19,15 @@
  * the TS and Python sides agree on where berg's data lives:
  *   1) `BERG_AGENTS_CONFIG_DIR` override, else
  *   2) the checkout's `.berg-agents`.
- */
+ *!/
 
 import { fileURLToPath } from "node:url";
 
-/**
+/!**
  * Berg's workflow data directory, wherever the config dir resolves.
  *
  * @returns Absolute path of the workflow data directory.
- */
+ *!/
 function workflowDataDir() {
   // `BERG_AGENTS_CONFIG_DIR` is the documented override, honoured by Python's
   // `resolve_config_dir`; matching it keeps one location under an override.
@@ -53,7 +54,7 @@ if (!process.env.WORKFLOW_TARGET_WORLD) {
   process.env.WORKFLOW_TARGET_WORLD = "local";
 }
 
-/**
+/!**
  * Which world the orchestrator's durability runs on.
  *
  * `local` writes one FILE PER STREAMED PART — measured on 2026-11-12: 8,124
@@ -70,7 +71,7 @@ if (!process.env.WORKFLOW_TARGET_WORLD) {
  * Coupling berg's durability to another service's database would make that
  * service's migrations a berg outage. The connection string is overridable so
  * an existing deployment can point elsewhere.
- */
+ *!/
 if (
   !process.env.WORKFLOW_TARGET_WORLD ||
   process.env.WORKFLOW_TARGET_WORLD === "local"
@@ -81,3 +82,4 @@ if (
     process.env.DATABASE_URL ||
     "postgres://world:world@localhost:5434/world";
 }
+*/

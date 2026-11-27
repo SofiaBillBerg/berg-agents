@@ -52,7 +52,7 @@ async def _run_plugin_tool(
     plugin's domain.
 
     A plugin that declares ``session_scope`` has that argument bound per
-    session by :func:`plugin_system.get_plugin_tools_for`, so the call is
+    session by :func:`~plugin_system.get_plugin_tools_for`, so the call is
     made through the role's *bound* tools: the UI reads and writes the
     same store the chat agent does. Calling the raw registered function
     instead would use the manifest default and silently show the user a

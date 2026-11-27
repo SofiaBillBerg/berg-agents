@@ -32,7 +32,7 @@
 // which is exactly the bug this fixes. The dynamic import makes the order
 // explicit rather than relying on hoisting rules.
 import { resolve } from "node:path";
-await import("./workflow-data-dir.mjs");
+//await import("./workflow-data-dir.mjs");
 //
 //const { withWorkflow } = await import("workflow/next");
 

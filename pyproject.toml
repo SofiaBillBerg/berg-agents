@@ -62,9 +62,9 @@ agent-deps = [
     "pandas>=2.3.3",
     "pgtask>=0.4.0",
     "prompt-toolkit>=3.0.53",
-    "pydantic-ai-harness[pgtask,acp,anthropic,code-mode,coder,dynamic-workflow,researcher,skills]>=0.71.0",
-    "pydantic-ai-slim[duckduckgo,openai,web-fetch]>=2.71.0",
-    "pydantic-ai>=2.71.0",
+    "pydantic-ai-harness[acp,anthropic,code-mode,coder,dynamic-workflow,pgtask,researcher,skills]>=0.76.0",
+    "pydantic-ai-slim[duckduckgo,openai,web-fetch]>=2.76.0",
+    "pydantic-ai>=2.76.0",
     "pydantic-config>=0.4.0",
     "pydantic-settings>=2.15.0",
     "pydantic>=2.14.4",
@@ -75,7 +75,7 @@ agent-deps = [
     "typer>=0.28.0",
     "typesafe-sdk>=0.7.4",
     "uvicorn[standard]>=0.52.1",
-    'vercel-workflow>=0.13.1 ;  sys_platform == "linux"']
+#    'vercel-workflow>=0.13.1 ;  sys_platform == "linux"']
 docs = [
     "pydoctor>=25.10.1",
     "quarto>=0.1.0"]

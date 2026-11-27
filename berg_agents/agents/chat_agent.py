@@ -156,6 +156,7 @@ def build_chat_agent(
         StableWebFetch,
         StableWebSearch,
     )
+    from berg_agents.capabilities.tool_search import tool_search_capability
     from berg_agents.capabilities.turn_shape import build_turn_shape_capability
     from berg_agents.capabilities.wall_clock_guard import WallClockGuard
     from berg_agents.capabilities.web_backends import (
@@ -511,6 +512,10 @@ def build_chat_agent(
             plan_tools, model_id=delegate_model or None, durable=durable
         )
     )
+    # Tool search over the whole inventory: this agent holds the workspace
+    # tools, every skill, the MCP servers and the ask-user surface, and a
+    # keyword search tool keeps that list from riding every request whole.
+    agent_kwargs["capabilities"].append(tool_search_capability())
     # A delegated implementer's writes are ungated, so the gate is on the
     # delegation itself - the one the staged implement_task carried.
     agent_kwargs["capabilities"].append(

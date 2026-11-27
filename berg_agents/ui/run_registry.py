@@ -1015,7 +1015,7 @@ def _delegation_owner() -> Any:
     :return: The owner, or ``None``.
     """
     try:
-        from pydantic_ai_harness.subagents import DelegationTasks
+        from pydantic_ai_harness.sub_agents import DelegationTasks
     except ImportError:  # pragma: no cover - older harness
         return None
     return DelegationTasks.current()

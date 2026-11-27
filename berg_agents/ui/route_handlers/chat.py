@@ -1783,7 +1783,14 @@ def register_chat_routes(
             from berg_agents.ui.durable_feed import DurableRun
 
             state = await turn_state(session_id)
-            if state["state"] in LIVE_TASK_STATES:
+            # A pass in flight, or one parked on a gate whose decision is
+            # still part of this turn, is followed. A session waiting on
+            # the user's next word is NOT: the pass is over and the
+            # transcript is the record, so following it would replay a
+            # finished turn on every reconnect.
+            if state["state"] in ("pending", "running") or (
+                state["state"] == "waiting" and state["waiting_on"] == "gate"
+            ):
                 return _follow_response(DurableRun(session_id), session_id)
         return FastAPIResponse(status_code=204)
 

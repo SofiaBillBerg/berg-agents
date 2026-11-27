@@ -165,6 +165,13 @@ class _Replay:
                     continue
                 if not isinstance(part, (TextPart, ThinkingPart, ToolCallPart)):
                     continue
+                # A live stream closes a part before the next one opens;
+                # the record's parts are already whole, so each one closes
+                # as soon as the following part starts. Emitting both open
+                # and closing afterwards breaks the wire's part
+                # bookkeeping ("streaming end for a missing streaming
+                # part").
+                events.extend(self.close_events(messages, except_key=key))
                 index = self._index_for(key, m_index)
                 if isinstance(part, (TextPart, ThinkingPart)):
                     content = str(getattr(part, "content", "") or "")
@@ -195,7 +202,11 @@ class _Replay:
         return events
 
     def close_events(
-        self, messages: list[Any], *, only_call: str | None = None
+        self,
+        messages: list[Any],
+        *,
+        only_call: str | None = None,
+        except_key: tuple[int, int] | None = None,
     ) -> list[Any]:
         """Close open parts, optionally only the one a call id names.
 
@@ -203,6 +214,8 @@ class _Replay:
             each part's final form for its ``PartEndEvent``.
         :param only_call: When set, close only the tool-call part with this
             call id; otherwise close every open part (message settled).
+        :param except_key: A part to leave open — the one about to start or
+            still growing, which a live stream would keep open.
         :return: The ``PartEndEvent``s, in reverse open order.
         """
         from pydantic_ai.messages import (
@@ -213,6 +226,8 @@ class _Replay:
 
         events: list[Any] = []
         for key in reversed(self._open):
+            if key == except_key:
+                continue
             m_index, p_index = key
             part = self._part_at(messages, m_index, p_index)
             if part is None:
@@ -456,7 +471,7 @@ class DurableRun:
             await answer_wait(
                 self.task_id, gate.decision(approved=True, steer=text)
             )
-        elif task_state in LIVE_TASK_STATES:
+        elif task_state in {"pending", "running"}:
             append_steer(self.task_id, text)
         else:
             return None
@@ -501,9 +516,19 @@ class DurableRun:
 
         state = await host.turn_state(self.task_id)
         task_state = str(state.get("state") or "")
-        live = task_state in LIVE_TASK_STATES
+        waiting_on = state.get("waiting_on")
+        # The client's liveness model matches the follow rule: a pass in
+        # flight, or one parked on a gate whose decision belongs to this
+        # turn, is live. A session waiting on the user's next word has
+        # answered — reporting it live would keep the browser following a
+        # finished turn forever.
+        live = task_state in {"pending", "running"} or (
+            task_state == "waiting" and waiting_on == "gate"
+        )
         outcome = None
-        if task_state == "succeeded":
+        if task_state == "succeeded" or (
+            task_state == "waiting" and waiting_on == "input"
+        ):
             outcome = "completed"
         elif task_state in _DEAD_STATES:
             outcome = task_state

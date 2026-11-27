@@ -572,27 +572,23 @@ def build_persistence_capabilities(root_dir: Path) -> list[Any]:
         from berg_agents.capabilities.stable_toolsets import (
             StableConversationSearch,
         )
+        from berg_agents.durable_layer.pgtask_host import step_store
         from pydantic_ai_harness.conversation_search import (
             SnapshotHistorySource,
         )
-        from pydantic_ai_harness.step_persistence import (
-            SqliteStepStore,
-            StepPersistence,
-        )
 
-        database = step_database(root_dir)
-        database.parent.mkdir(parents=True, exist_ok=True)
-        store = SqliteStepStore(database=database)
-        capabilities.extend((
-            StepPersistence(
-                store=store, agent_name="chat", id="chat-step_persistence"
-            ),
+        # Conversation search reads the SAME store the durable host records
+        # into — berg's own Postgres — so a search answers from the turns
+        # that actually ran. The recording side is the host's own
+        # StepPersistence; this half only reads.
+        store = step_store()
+        capabilities.append(
             StableConversationSearch(
                 SnapshotHistorySource(store),
                 scope="conversation",
                 id="chat-conversation_search",
-            ),
-        ))
+            )
+        )
     except Exception as exc:
         logger.warning("Persistence capabilities unavailable: %s", exc)
     return capabilities

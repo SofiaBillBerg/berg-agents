@@ -56,6 +56,9 @@ async def stop_host(worker: asyncio.Task[None]) -> None:
     pool = _host.get("pool")
     if pool is not None:
         await pool.close()
+    # The step store holds the pool it was built over, so a restart must
+    # not serve the store bound to the closed one.
+    _host.pop("step_store", None)
 
 
 def host_pool() -> Any:
@@ -280,19 +283,34 @@ async def _pending_calls(run_id: str) -> list[dict[str, Any]]:
         ]
 
 
-def _step_store() -> Any:
-    """The step-persistence store over the host's pool.
+#: The one step store, shared by the recording capability and every reader.
+_step_store_instance: Any = None
+
+
+def step_store() -> Any:
+    """The one step-persistence store over the host's pool.
 
     Snapshots are bounded: each settled tool-call step writes a full-history
     snapshot, so an unbound run keeps growing storage. The retained set is
     always the newest snapshot plus the newest complete one, which is what
     the read path serves.
-    """
-    from pydantic_ai_harness.step_persistence import PostgresStepStore
 
+    One instance on purpose: the durable host records through it and
+    conversation search reads it, so a search answers from the same tables
+    the turn wrote, with no second store to drift.
+
+    Held in ``_host`` like the pool itself, so a restart mints a fresh one
+    against the new pool instead of serving a store bound to a dead one.
+    """
     pool = _host.get("pool")
     assert pool is not None, "the host is not started"
-    return PostgresStepStore(pool, max_snapshots_per_run=16)
+    store = _host.get("step_store")
+    if store is None:
+        from pydantic_ai_harness.step_persistence import PostgresStepStore
+
+        store = PostgresStepStore(pool, max_snapshots_per_run=16)
+        _host["step_store"] = store
+    return store
 
 
 async def _plugin_tools(payload: dict[str, Any], task_id: str) -> list[Any]:
@@ -361,7 +379,7 @@ def _capabilities(agent_name: str) -> list[Any]:
         # name its durable record is filed under.
         PGTaskDurability(name=agent_name or "chat"),
         StepPersistence(
-            store=_step_store(),
+            store=step_store(),
             agent_name=agent_name or "chat",
             capture_frontier=True,
         )]
@@ -652,6 +670,19 @@ async def run_session(task: Task, payload: dict[str, Any]) -> dict[str, Any]:
                 decisions = approvals_for(deferred, answer)
                 continue
             outcome = deferred
+            # Persisted per pass, not only when the task finally closes: a
+            # live session's transcript and store row exist between passes,
+            # so a reload mid-conversation shows every turn that already
+            # finished.
+            from berg_agents.ui.durable_persist import persist_durable_turn
+
+            await persist_durable_turn(
+                str(task.id),
+                history,
+                kind="completed",
+                root_dir=str(payload.get("root_dir") or "") or None,
+                model_id=str(payload.get("model_id") or ""),
+            )
             # Pass complete: wait for the user's next word, unless the session
             # is closing on its bound.
             if turn == MAX_SESSION_TURNS - 1:
@@ -672,18 +703,20 @@ async def run_session(task: Task, payload: dict[str, Any]) -> dict[str, Any]:
         detail = str(exc) or type(exc).__name__
         raise
     finally:
-        # Persisted from inside the task: a session with no browser attached
-        # still lands in its transcript, pass after pass.
-        from berg_agents.ui.durable_persist import persist_durable_turn
+        # The happy path persists per pass above; this covers a pass that
+        # died mid-flight (or a task cancelled while one ran) — the
+        # transcript still lands, with why it stopped as the closing note.
+        if detail:
+            from berg_agents.ui.durable_persist import persist_durable_turn
 
-        await persist_durable_turn(
-            str(task.id),
-            history,
-            kind="completed" if outcome is not None else "failed",
-            detail=detail,
-            root_dir=str(payload.get("root_dir") or "") or None,
-            model_id=str(payload.get("model_id") or ""),
-        )
+            await persist_durable_turn(
+                str(task.id),
+                history,
+                kind="failed",
+                detail=detail,
+                root_dir=str(payload.get("root_dir") or "") or None,
+                model_id=str(payload.get("model_id") or ""),
+            )
     return {
         "agent": agent_name,
         "output": str(getattr(outcome, "output", outcome))}

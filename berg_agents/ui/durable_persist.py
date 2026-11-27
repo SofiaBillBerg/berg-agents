@@ -67,7 +67,7 @@ async def persist_durable_turn(
     """
     try:
         from berg_agents.ui import session_store
-        from berg_agents.ui.transcripts import ensure_transcript
+        from berg_agents.ui.transcripts import append_new_messages
         from pydantic_ai.messages import ModelResponse, TextPart
 
         root = str(root_dir or "") or None
@@ -82,7 +82,12 @@ async def persist_durable_turn(
             saved = [*saved, ModelResponse(parts=[TextPart(content=note)])]
         # Replace-semantics: the record's full list IS the conversation.
         await session_store.record_turn(store, task_id, saved)
-        ensure_transcript(task_id, _project(root))
+        # The autosaved JSONL is append-only: each pass re-sends the whole
+        # conversation, and append_new_messages dedupes on a stable
+        # signature, so passing the full list costs only this turn's new
+        # rows. Without this the durable path left a header and no
+        # conversation, which is the autosave the chat surface depends on.
+        append_new_messages(task_id, _project(root), saved)
     except Exception as exc:
         logger.warning("Durable transcript save skipped: %s", exc)
 
