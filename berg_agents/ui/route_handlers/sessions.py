@@ -24,7 +24,7 @@ chat sessions: list, create, current, get (restore), rename, delete.
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, Literal
 
 from berg_agents.ui import context_usage, projects, transcripts
 from berg_agents.ui.schemas import SessionCreateRequest, SessionRenameRequest
@@ -34,7 +34,9 @@ from fastapi import APIRouter, HTTPException
 logger = logging.getLogger(__name__)
 
 
-def _unique_ui_message_id(msg: Any, role: str, index: int) -> str:
+def _unique_ui_message_id(
+    msg: Any, role: Literal["system", "user", "assistant"], index: int
+) -> str:
     """Message ids for restored sessions (React keys + SDK identity).
 
     The adapter default restores the original client id per ModelMessage —
@@ -50,6 +52,116 @@ def _unique_ui_message_id(msg: Any, role: str, index: int) -> str:
     return f"{_generate_message_id(msg, role, index)}-{role}-{index}"
 
 
+def prepare_new_chat(
+    sessions: SessionManager, request: SessionCreateRequest | None
+) -> dict[str, Any]:
+    """Prepare a new chat: its title, and nothing else.
+
+    A durable session's id is its task id, which does not exist until its
+    run does. Minting one here created a second id — and, when the client
+    sent it back on its first message, a second transcript header — that
+    the first turn then orphaned: one conversation, two files. The session
+    itself is created the moment its run is adopted, and the id the client
+    holds from then on is the task's.
+
+    :param sessions: Session manager (workspace root + active model).
+    :param request: Optional explicit title.
+    :return: The new chat's title, with no session to name yet.
+    """
+    from berg_agents.ui import session_store
+
+    root = sessions._harness_root_dir()
+    workspace = session_store.project_name(root)
+    if request and request.title and request.title.strip():
+        title = request.title.strip()[:80]
+    else:
+        title = session_store.fresh_title(workspace)
+    # A fresh chat is not the old session: clear the convergence pointer
+    # so another window adopting "current" - and this tab's own
+    # resume-on-mount - do not reopen the previous conversation.
+    session_store.set_active_session(root, None)
+    return {"title": title}
+
+
+def context_usage_for(
+    sessions: SessionManager, session_id: str | None
+) -> dict[str, Any]:
+    """Live context-window usage for one session.
+
+    Answers "how full is my context, and is compaction coming?" — which
+    the user otherwise only discovers when their history is suddenly
+    shorter.
+
+    :param sessions: Session manager (active model names the gauge).
+    :param session_id: Session to report on; the active one when omitted.
+    :return: The reading, or null usage when this session has made no
+        model request yet.
+    """
+    from berg_agents.ui import context_usage, session_store
+
+    target = session_id or session_store.get_active_session(
+        sessions._harness_root_dir()
+    )
+    usage = context_usage.latest(target)
+    return {
+        "session_id": target,
+        "usage": {
+            **usage,
+            # A session id alone is not usage: report the session's model
+            # so the gauge can name what it is measuring.
+            "model": sessions.active_model}
+        if usage
+        else None}
+
+
+async def list_sessions_for(
+    sessions: SessionManager, *, q: str, limit: int
+) -> dict[str, Any]:
+    """List server-side chat sessions (newest first, searchable).
+
+    The authoritative session list for every browser: unlike the
+    localStorage snapshots, these survive profile switches.
+
+    :param sessions: Session manager (workspace root).
+    :param q: Full-text filter over titles and transcripts.
+    :param limit: Max sessions returned.
+    :return: Dict with ``sessions`` summaries.
+    """
+    from berg_agents.ui import session_store
+
+    store = session_store.get_store(sessions._harness_root_dir())
+    found = await store.listing(query=q or "", limit=max(1, min(limit, 200)))
+    return {"sessions": [session_store.summary_to_dict(s) for s in found]}
+
+
+async def adopt_current_session(
+    sessions: SessionManager, request: dict[str, Any]
+) -> dict[str, Any]:
+    """Point the project at one session (restore / new chat / send).
+
+    :param sessions: Session manager (workspace root).
+    :param request: Mapping with the session ``id``.
+    :return: Dict with the adopted ``id``.
+    :raises HTTPException: 404 for unknown session ids.
+    """
+    from berg_agents.ui import session_store
+
+    raw = request.get("id") if isinstance(request, dict) else None
+    session_id = session_store.coerce_session_id(raw)
+    if raw != session_id:
+        raise HTTPException(status_code=404, detail=f"Unknown session '{raw}'.")
+    root = sessions._harness_root_dir()
+    store = session_store.get_store(root)
+    try:
+        await store.get(conversation_id=session_id)
+    except LookupError:
+        raise HTTPException(
+            status_code=404, detail=f"Unknown session '{session_id}'."
+        ) from None
+    session_store.set_active_session(root, session_id)
+    return {"id": session_id}
+
+
 def register_session_routes(
     router: APIRouter, *, sessions: SessionManager
 ) -> None:
@@ -63,20 +175,11 @@ def register_session_routes(
     async def list_sessions(q: str = "", limit: int = 100) -> dict[str, Any]:
         """List server-side chat sessions (newest first, searchable).
 
-        The authoritative session list for every browser: unlike the
-        localStorage snapshots, these survive profile switches.
-
         :param q: Full-text filter over titles and transcripts.
         :param limit: Max sessions returned.
         :return: Dict with ``sessions`` summaries.
         """
-        from berg_agents.ui import session_store
-
-        store = session_store.get_store(sessions._harness_root_dir())
-        found = await store.listing(
-            query=q or "", limit=max(1, min(limit, 200))
-        )
-        return {"sessions": [session_store.summary_to_dict(s) for s in found]}
+        return await list_sessions_for(sessions, q=q, limit=limit)
 
     @router.get("/api/sessions/current")
     async def get_current_session() -> dict[str, Any]:
@@ -133,60 +236,20 @@ def register_session_routes(
         :return: Dict with the adopted ``id``.
         :raises HTTPException: 404 for unknown session ids.
         """
-        from berg_agents.ui import session_store
-
-        raw = request.get("id") if isinstance(request, dict) else None
-        session_id = session_store.coerce_session_id(raw)
-        if raw != session_id:
-            raise HTTPException(
-                status_code=404, detail=f"Unknown session '{raw}'."
-            )
-        root = sessions._harness_root_dir()
-        store = session_store.get_store(root)
-        try:
-            await store.get(conversation_id=session_id)
-        except LookupError:
-            raise HTTPException(
-                status_code=404, detail=f"Unknown session '{session_id}'."
-            ) from None
-        session_store.set_active_session(root, session_id)
-        return {"id": session_id}
+        return await adopt_current_session(sessions, request)
 
     @router.post("/api/sessions")
     async def create_session(
         request: SessionCreateRequest | None = None,
     ) -> dict[str, Any]:
-        """Create a server-side chat session.
+        """Prepare a new chat: its title, and no session until its run.
 
-        Titles default to ``<project> #<seq> · <date>`` (never the first
-        "hello"); pass an explicit title or rename later.
+        See :func:`prepare_new_chat` for why no id is minted here.
 
         :param request: Optional explicit title.
-        :return: The created session summary.
+        :return: The new chat's title.
         """
-        from berg_agents.ui import session_store
-        from berg_agents.ui.projects import resolve_project
-
-        root = sessions._harness_root_dir()
-        store = session_store.get_store(root)
-        # New sessions name their project in the id, so it stays readable
-        # wherever the id appears without its folder.
-        session_id = session_store.coerce_session_id(
-            None, resolve_project(root).id
-        )
-        summary = await session_store.ensure_session(
-            store,
-            session_id,
-            workspace=session_store.project_name(root),
-            model=sessions.active_model,
-        )
-        if request and request.title and request.title.strip():
-            await store.name(
-                source=summary, title=request.title.strip()[:80], manual=True
-            )
-            summary = (await store.get(conversation_id=session_id)).summary
-        session_store.set_active_session(root, session_id)
-        return session_store.summary_to_dict(summary)
+        return prepare_new_chat(sessions, request)
 
     @router.get("/api/sessions/{session_id}")
     async def get_session(session_id: str) -> dict[str, Any]:

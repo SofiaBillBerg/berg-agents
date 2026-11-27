@@ -50,7 +50,7 @@ from berg_agents.ui.sessions import SessionManager
 from berg_agents.ui.transcripts import append_new_messages, ensure_transcript
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
-from pydantic_ai import DeferredToolRequests, DeferredToolResults
+from pydantic_ai import DeferredToolRequests, DeferredToolResults, ToolReturn
 from pydantic_ai.messages import (
     ModelRequest,
     ModelResponse,
@@ -101,7 +101,7 @@ class BergVercelAIAdapter(VercelAIAdapter):
     Approvals: the stock adapter maps each answered approval to a bare
     ``True`` or ``False``, discarding the arguments the user edited in the
     UI before approving. This subclass instead maps an *approved* call to
-    :class:`pydantic_ai.ToolApproved` carrying the part's ``input`` as
+    :class:`pydantic_ai.tools.ToolApproved` carrying the part's ``input`` as
     ``override_args``: the part's input is the original call's args
     when untouched (a no-op override) and the user's edited args when
     they revised them, so edits reach the actual tool execution.
@@ -117,7 +117,7 @@ class BergVercelAIAdapter(VercelAIAdapter):
 
     @cached_property
     def deferred_tool_results(self) -> DeferredToolResults | None:
-        """Build the resume payload from the answered approval parts or question answers.
+        """Build the "resume" payload from the answered approval parts or question answers.
 
         :return: Deferred results for every answered approval or question in the
             incoming request, or ``None`` when it carries no answers.
@@ -181,7 +181,7 @@ _ASK_USER_CUSTOM_ANSWER_MAX_CHARS = 2000
 
 def _ask_user_answer_from_output(
     output: Any, question_args: Any, tool_call_id: str
-) -> dict[str, list[str]] | str | None:
+) -> None | ToolReturn[dict[str, list[str]]] | dict[str, list[str]] | str:
     """Render a client-submitted answer for one ``ask_user_question`` part.
 
     The card submits a canonical answer payload in the part's output:
@@ -1788,7 +1788,7 @@ def register_chat_routes(
             # the user's next word is NOT: the pass is over and the
             # transcript is the record, so following it would replay a
             # finished turn on every reconnect.
-            if state["state"] in ("pending", "running") or (
+            if state["state"] in {"pending", "running"} or (
                 state["state"] == "waiting" and state["waiting_on"] == "gate"
             ):
                 return _follow_response(DurableRun(session_id), session_id)

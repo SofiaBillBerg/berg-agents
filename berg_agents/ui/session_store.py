@@ -121,22 +121,38 @@ def get_active_session(root_dir: str | Path) -> str | None:
     return text or None
 
 
-def set_active_session(root_dir: str | Path, session_id: str) -> None:
+def set_active_session(root_dir: str | Path, session_id: str | None) -> None:
     """Point the project at the most recently used session.
+
+    ``None`` clears the pointer, which is what a fresh chat does: no
+    session is active until its run is adopted, and another window
+    converging on "current" must not reopen the previous conversation.
 
     Best-effort: a lost pointer only costs convergence, never chat.
 
     :param root_dir: Project root.
-    :param session_id: Session identifier to mark active.
+    :param session_id: Session identifier to mark active, or ``None``.
     """
     try:
         target = _active_file(root_dir)
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(session_id, encoding="utf-8")
+        target.write_text(session_id or "", encoding="utf-8")
     except OSError as exc:
         logger.warning(
             "Active session pointer unwritable: %s", exc, exc_info=True
         )
+
+
+def fresh_title(workspace: str) -> str:
+    """The title a session carries before any message exists.
+
+    One definition, shared by the route that prepares a new chat and the
+    store that adopts a durable run's task id, so both name the same shape.
+
+    :param workspace: Project display name recorded on the session.
+    :return: ``"<workspace> · <date>"``.
+    """
+    return f"{workspace} · {datetime.now().date().isoformat()}"
 
 
 def available() -> bool:
@@ -615,7 +631,6 @@ async def ensure_session(
         pass
     # No sequence number: it counted within the workspace only because the
     # database is global, and it told the user nothing they could act on.
-    date = datetime.now().date().isoformat()
     summary = ConversationSummary(
         id=session_id,
         workspace=workspace,
@@ -625,7 +640,7 @@ async def ensure_session(
         # literal front of a request about packaging). The topic lives in the
         # subtitle, set by refine_session_title from the message itself, and a
         # title the user renames always wins.
-        title=f"{workspace} · {date}",
+        title=fresh_title(workspace),
         subtitle=subtitle,
         model=model,
     )

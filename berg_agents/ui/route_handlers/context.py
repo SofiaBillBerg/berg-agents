@@ -25,6 +25,7 @@ Shared Context API that backs the in-app editor.
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from typing import Any
 
 from berg_agents.ui.sessions import SessionManager
@@ -100,7 +101,7 @@ def register_context_routes(
         """
         from berg_agents.core.shared_context import SECTIONS, SharedContext
 
-        ctx = SharedContext.resolve(sessions._harness_root_dir())
+        ctx = SharedContext.resolve(Path(sessions._harness_root_dir()))
         return {
             "scopes": ctx.scopes(),
             "sections": [
@@ -130,7 +131,7 @@ def register_context_routes(
                 status_code=404,
                 detail=f"Unknown section '{section}'. Valid: {', '.join(SECTIONS)}.",
             )
-        ctx = SharedContext.resolve(sessions._harness_root_dir())
+        ctx = SharedContext.resolve(Path(sessions._harness_root_dir()))
         return {
             "section": section,
             "content": ctx.read(section),
@@ -168,7 +169,7 @@ def register_context_routes(
         mode = str(body.get("mode") or "write")
         scope = str(body.get("scope") or "project")
         why = str(body.get("why") or "")
-        ctx = SharedContext.resolve(sessions._harness_root_dir())
+        ctx = SharedContext.resolve(Path(sessions._harness_root_dir()))
         if mode == "append":
             changed = ctx.append(
                 section, content, author="human:ui", why=why, scope=scope

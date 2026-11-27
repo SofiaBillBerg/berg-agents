@@ -277,15 +277,6 @@ def memory_database(root_dir: Path) -> Path:
     return _config_dir(root_dir) / "memory.db"
 
 
-def step_database(root_dir: Path) -> Path:
-    """Path of the step/run persistence database.
-
-    :param root_dir: Explicit project root.
-    :return: Path to ``runs.db`` inside the config directory.
-    """
-    return _config_dir(root_dir) / "runs.db"
-
-
 #: Overrides the harness default guidance, which tells the model to
 #: "read a listed file with read_memory" without ever saying the main
 #: notebook is ALREADY in its context. Observed live: the agent called
