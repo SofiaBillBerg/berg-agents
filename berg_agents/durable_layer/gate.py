@@ -30,15 +30,17 @@ def pending_calls(deferred: Any) -> list[dict[str, Any]]:
     ]
 
 
-def to_approval(answer: dict[str, Any]) -> Any:
+def to_approval(answer: Any) -> Any:
     """One decision for one call id, in the shape pydantic-ai resumes with.
 
-    :param answer: ``{"approved", "reason", "steer"}`` from the signal.
+    :param answer: ``{"approved", "reason", "steer"}`` — a mapping in every
+        shape this contract delivers; anything else denies.
     :return: ``ToolApproved``, or ``ToolDenied`` for a rejection or a steer.
     """
     from pydantic_ai.tools import ToolApproved, ToolDenied
 
-    steer = str(answer.get("steer") or "").strip()
+    payload = answer if isinstance(answer, dict) else {}
+    steer = str(payload.get("steer") or "").strip()
     if steer:
         return ToolDenied(
             message=(
@@ -47,32 +49,34 @@ def to_approval(answer: dict[str, Any]) -> Any:
                 "instruction instead of the arguments you had chosen."
             )
         )
-    if answer.get("approved"):
+    if payload.get("approved"):
         return ToolApproved()
     return ToolDenied(
-        message=answer.get("reason") or "The user rejected this call."
+        message=payload.get("reason") or "The user rejected this call."
     )
 
 
-def approvals_for(deferred: Any, answer: dict[str, Any]) -> dict[str, Any]:
+def approvals_for(deferred: Any, answer: Any) -> dict[str, Any]:
     """The answer fanned out over every parked call id.
 
     A per-call answer decides each call it names; any call it leaves out
     takes the batch's own decision, because a resume must answer them all.
 
     :param deferred: The run's ``DeferredToolRequests`` output.
-    :param answer: The signal payload.
+    :param answer: The signal payload — a mapping in every shape this
+        contract delivers; anything else is an empty decision.
     :return: ``{tool_call_id: approval}`` for ``DeferredToolResults``.
     """
-    calls = answer.get("calls")
+    payload = answer if isinstance(answer, dict) else {}
+    calls = payload.get("calls")
     if not calls:
         return {
-            call["tool_call_id"]: to_approval(answer)
+            call["tool_call_id"]: to_approval(payload)
             for call in pending_calls(deferred)
         }
     return {
         call["tool_call_id"]: to_approval(
-            calls.get(call["tool_call_id"], answer)
+            calls.get(call["tool_call_id"], payload)
         )
         for call in pending_calls(deferred)
     }

@@ -62,12 +62,17 @@ class WallClockGuard(AbstractCapability[Any]):
         guard.
     """
 
-    def __init__(self, *, limit_seconds: float) -> None:
+    def __init__(
+        self,
+        *,
+        limit_seconds: float,
+        id: str | None = None,  # ruff: ignore[builtin-argument-shadowing] - the API's name
+    ) -> None:
         """Store the limit and start with no deadline armed.
 
         :param limit_seconds: Wall-clock ceiling for one stretch of work.
         """
-        super().__init__()
+        self.id = id
         self.limit_seconds = float(limit_seconds)
         #: Monotonic time the current stretch began. ``None`` until the run
         #: starts (and again after the user has answered a pause).

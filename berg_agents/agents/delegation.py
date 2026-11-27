@@ -36,7 +36,10 @@ DELEGATE_NAME = "implementation"
 
 
 def build_delegation_capabilities(
-    plan_tools: dict[str, Any] | None = None, model_id: str | None = None
+    plan_tools: dict[str, Any] | None = None,
+    model_id: str | None = None,
+    *,
+    durable: bool = False,
 ) -> list[Any]:
     """Build the delegation capabilities for the chat agent.
 
@@ -64,7 +67,7 @@ def build_delegation_capabilities(
         from pydantic_ai.capabilities import HandleDeferredToolCalls
         from pydantic_ai.usage import UsageLimits
         from pydantic_ai_harness import SubAgent, SubAgents
-        from pydantic_ai_harness.subagents import TaskControl
+        from pydantic_ai_harness.sub_agents import TaskControl
     except ImportError as exc:  # pragma: no cover - older harness
         logger.warning(
             "delegation unavailable (%s); the staged delegates carry the turn",
@@ -124,7 +127,11 @@ def build_delegation_capabilities(
                     can_ask_questions=True,
                 )
             ],
-            task_control=TaskControl(forward_events=True),
+            # Under durable execution the pair is refused: a durable
+            # turn's record replays its own events, and a delegated child
+            # is addressed through the orchestrator's own ops rather than
+            # steered from inside the parent's run.
+            task_control=None if durable else TaskControl(forward_events=True),
             # The resolver for the implementer's gated writes. Registered
             # here rather than on the implementer itself because a
             # delegated child does not run with its agent's own capability

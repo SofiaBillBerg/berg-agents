@@ -130,15 +130,24 @@ class _Replay:
         A text or thinking part streams as start/delta/end; a tool call as
         one start (the record carries it whole, per settled step); a tool
         RESULT travels as its own event, never as a part start, because
-        that is the shape the encoder's dispatch reads it in — and a user
-        prompt is the model's input, which a live stream never emits.
+        that is the shape the encoder's dispatch reads it in.
+
+        Every other part kind is skipped deliberately: a user prompt and
+        the system prompt are the model's input, which a live stream never
+        emits, and the encoder reads fields on a part it emits that the
+        input kinds do not carry. An unknown kind therefore stays off the
+        wire rather than reaching it wrong.
         """
         from pydantic_ai.messages import (
             FunctionToolResultEvent,
             PartDeltaEvent,
             PartStartEvent,
+            TextPart,
             TextPartDelta,
+            ThinkingPart,
             ThinkingPartDelta,
+            ToolCallPart,
+            ToolReturnPart,
         )
 
         events: list[Any] = []
@@ -146,16 +155,18 @@ class _Replay:
             parts = list(getattr(message, "parts", []) or [])
             for p_index, part in enumerate(parts):
                 key = (m_index, p_index)
-                kind = type(part).__name__
-                if kind == "UserPromptPart":
-                    continue
-                if kind == "ToolReturnPart":
+                # Classified by base class, never by name: the harness's
+                # file tools arrive as ``WriteFileCallPart`` and friends,
+                # subclasses the base kinds cover.
+                if isinstance(part, ToolReturnPart):
                     if key not in self._emitted:
                         self._emitted[key] = -1
                         events.append(FunctionToolResultEvent(part=part))
                     continue
+                if not isinstance(part, (TextPart, ThinkingPart, ToolCallPart)):
+                    continue
                 index = self._index_for(key, m_index)
-                if kind in {"TextPart", "ThinkingPart"}:
+                if isinstance(part, (TextPart, ThinkingPart)):
                     content = str(getattr(part, "content", "") or "")
                     if key not in self._emitted:
                         self._emitted[key] = len(content)
@@ -166,7 +177,7 @@ class _Replay:
                         self._emitted[key] = len(content)
                         delta_cls = (
                             TextPartDelta
-                            if kind == "TextPart"
+                            if isinstance(part, TextPart)
                             else ThinkingPartDelta
                         )
                         events.append(
@@ -245,9 +256,11 @@ async def record_events(  # ruff: ignore[complex-structure] - one state machine
 
     Walks the record until the turn ends: parts start and grow from the
     snapshots, close on the store's own events (a settled tool call, a
-    completed model request), and the turn closes on completion, on
-    failure, on cancellation, or when a session parks on its input signal
-    — the pass has answered, and control is back with the user.
+    completed model request), and the turn closes on the TASK's own terms —
+    settled, failed, cancelled, or parked on its input signal with the pass
+    answered and control back with the user. A pass that parks on a gate is
+    not the end of the turn: the gate's decision cards are announced once
+    and the feed waits for the decision.
 
     :param run_id: The durable task id.
     :param poll_interval: Seconds between record reads.
@@ -270,6 +283,18 @@ async def record_events(  # ruff: ignore[complex-structure] - one state machine
     seen_events = 0
     announced_gate = False
     finished = False
+
+    def _readable_error(error: Any) -> str:
+        """The task's error as a sentence, not a payload dump.
+
+        pgtask stores ``{"type", "message", "retryable"}``; a user reading a
+        failure card needs the message, never the JSON around it.
+        """
+        if isinstance(error, dict):
+            return str(
+                error.get("message") or error.get("type") or "the run failed"
+            )
+        return str(error or "the run failed")
 
     def _failure(detail: str) -> list[Any]:
         """The turn's closing note as one synthetic assistant message."""
@@ -321,15 +346,17 @@ async def record_events(  # ruff: ignore[complex-structure] - one state machine
                 for close in replay.close_events(messages):
                     yield close
             elif kind == "run_completed":
+                # The PASS ended — not necessarily the turn: a pass that
+                # ends at a gate parks the task, and the turn continues
+                # when the decision arrives. The TASK state decides when
+                # the turn is over, below.
                 for close in replay.close_events(messages):
                     yield close
-                yield FinalResultEvent(tool_name=None, tool_call_id=None)
-                finished = True
             elif kind == "run_failed":
                 for close in replay.close_events(messages):
                     yield close
                 for note in _failure(
-                    str(getattr(event, "error", "") or "the run failed")
+                    _readable_error(getattr(event, "error", ""))
                 ):
                     yield note
                 yield FinalResultEvent(tool_name=None, tool_call_id=None)
@@ -346,14 +373,14 @@ async def record_events(  # ruff: ignore[complex-structure] - one state machine
             detail = (
                 "stopped by user"
                 if task_state == "cancelled"
-                else str(state.get("error") or "the run failed")
+                else _readable_error(state.get("error"))
             )
             for note in _failure(detail):
                 yield note
             yield FinalResultEvent(tool_name=None, tool_call_id=None)
             break
-        if task_state == "succeeded" and not events:
-            # A single-turn task that settled: its record already holds the
+        if task_state == "succeeded":
+            # A single-turn task has settled: its record already holds the
             # answer, so close on the record rather than waiting for an
             # event a one-step run may not have written.
             for close in replay.close_events(messages):

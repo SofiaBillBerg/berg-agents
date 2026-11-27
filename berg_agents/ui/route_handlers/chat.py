@@ -783,7 +783,17 @@ async def _durable_step(
             # failing the request, so the client can expire the card.
             raise StaleAnswerError("the run this answer belongs to has ended")
         run = DurableRun(session_id)
-        await run.answer(_approvals_from_deferred(deferred))
+        calls = _approvals_from_deferred(deferred)
+        # The client answers one card at a time and re-sends the answers it
+        # has so far, so the gate waits for the LAST card: a partial batch
+        # must not resume the pass and deny the calls still on screen.
+        pending_ids = {
+            str(call.get("tool_call_id") or "")
+            for call in (state["pending"] if state else [])
+        }
+        if pending_ids and not pending_ids <= set(calls):
+            return run, None
+        await run.answer(calls)
         return run, None
 
     text = _latest_user_text(body)
@@ -1155,8 +1165,38 @@ async def _adopt_session(
             session_store.first_user_text(raw_messages),
             session_store.project_name(root_dir),
         )
+        await _restore_session_selection(sessions, session_id)
     except Exception as exc:
         logger.warning("Session adoption skipped: %s", exc, exc_info=True)
+
+
+async def _restore_session_selection(
+    sessions: SessionManager, session_id: str
+) -> None:
+    """Select the agent and model this session's durable run names.
+
+    A durable session runs what its record was started with, so opening one
+    — from history, a link, a fork — selects the same pair again rather than
+    whatever the last chat happened to use. A session whose record names
+    neither leaves the current selection alone.
+
+    :param sessions: Session manager holding the active selection.
+    :param session_id: The session's task id.
+    """
+    try:
+        from berg_agents.durable_layer.pgtask_host import session_selection
+        from berg_agents.ui.selection import write_selection
+
+        selection = await session_selection(session_id)
+        if selection["agent"] or selection["model"]:
+            sessions.active_agent = selection["agent"] or None
+            if selection["model"]:
+                sessions.active_model = selection["model"]
+            write_selection(
+                agent=selection["agent"] or None, model=selection["model"]
+            )
+    except Exception as exc:
+        logger.warning("Session selection restore skipped: %s", exc)
 
 
 def _spec_agent_source(harness: Any, active_agent: str | None) -> str | None:

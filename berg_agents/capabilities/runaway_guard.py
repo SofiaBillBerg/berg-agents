@@ -75,9 +75,17 @@ class RunawayGuard(AbstractCapability[Any]):
         capability for this run (there is nowhere to persist the count).
     """
 
-    def __init__(self, *, limit: int, session_id: str | None) -> None:
+    def __init__(
+        self,
+        *,
+        limit: int,
+        session_id: str | None,
+        id: str | None = None,  # ruff: ignore[builtin-argument-shadowing] - the API's name
+    ) -> None:
         """Store the configured limit and the session to track."""
-        super().__init__()
+        # The durable identity is a plain field on the capability dataclass,
+        # which has no constructor of its own to forward it through.
+        self.id = id
         self.limit = max(1, int(limit))
         self.session_id = session_id
 

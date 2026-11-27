@@ -302,6 +302,17 @@ class AskUserRepair(AbstractCapability):
     rejects, and a rejected header should not cost the user the turn.
     """
 
+    def __init__(  # ruff: ignore[builtin-argument-shadowing] - the capability API's name
+        self, *, id: str | None = None
+    ) -> None:
+        """Store the durable identity this capability binds under.
+
+        :param id: The stable id its durable operations bind under. The
+            in-memory path needs none; a durable run binds at construction,
+            so an unnamed capability cannot be recorded.
+        """
+        self.id = id
+
     @staticmethod
     async def wrap_tool_validate(
         ctx: Any, *, call: Any, tool_def: Any, args: Any, handler: Any

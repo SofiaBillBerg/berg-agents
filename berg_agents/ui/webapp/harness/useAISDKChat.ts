@@ -303,10 +303,15 @@ export function useAISDKChat(): UseAISDKChatReturn {
   // A session opened by URL — the standalone door. Every agent's session
   // is addressable by its id (the durable run's task id), so a link, a
   // fork or another surface hands the browser straight into one
-  // conversation, and the run watcher below follows a live one. Read on
-  // navigation, not only mount, so switching sessions is a URL change.
+  // conversation, and the run watcher below follows a live one. The param
+  // is honored when the URL's session CHANGES, tracked in a ref: a session
+  // switched in-app must not be snapped back to the param the browser
+  // still carries.
+  const sessionParamRef = useRef<string | null | undefined>(undefined);
   useEffect(() => {
     const opened = new URLSearchParams(window.location.search).get("session");
+    if (opened === sessionParamRef.current) return;
+    sessionParamRef.current = opened;
     if (opened && opened !== sessionId) {
       void openSession(opened);
     }

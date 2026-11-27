@@ -96,12 +96,14 @@ class DelegationApprovalGate(AbstractCapability[Any]):
         gating off) runs without a card.
     """
 
-    def __init__(self, *, enabled: bool = True) -> None:
+    def __init__(  # ruff: ignore[builtin-argument-shadowing] - the capability API's name
+        self, *, enabled: bool = True, id: str | None = None
+    ) -> None:
         """Store whether the gate asks.
 
         :param enabled: Whether delegations pause for approval.
         """
-        super().__init__()
+        self.id = id
         self.enabled = enabled
 
     async def before_tool_execute(

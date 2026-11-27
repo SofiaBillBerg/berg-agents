@@ -39,7 +39,6 @@ import { cn } from "@/lib/utils";
 const NAV_ITEMS = [
   { href: "/", label: "Chat", icon: "💬" },
   { href: "/agents", label: "Agents", icon: "🤖" },
-  { href: "/specialists", label: "Specialists", icon: "🧬" },
   { href: "/context", label: "Context", icon: "📚" },
   { href: "/history", label: "History", icon: "🕘" },
   { href: "/dev/plugins", label: "Dev", icon: "🧩" }];

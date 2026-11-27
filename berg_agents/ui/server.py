@@ -148,6 +148,40 @@ async def _lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 logger.warning("Durable host shutdown: %s", exc)
 
 
+def _boot_selection(
+    resolved_providers: list[dict[str, Any]], resolved_model: str
+) -> tuple[str, str | None]:
+    """The agent and model this process starts with.
+
+    The user's persisted choice wins over the configuration's default, so a
+    restart does not reset the chat surface's pickers. A model the
+    configuration no longer lists is dropped rather than honored, and an
+    agent the registry no longer has likewise — a stale choice must never
+    make the first turn fail.
+
+    :param resolved_providers: The provider/model pairs this app serves.
+    :param resolved_model: The configuration's default model.
+    :return: ``(model, agent)`` — the agent is ``None`` for the default
+        chat agent.
+    """
+    from berg_agents.ui.selection import read_selection
+
+    selection = read_selection()
+    known_models = {str(item.get("model") or "") for item in resolved_providers}
+    model = resolved_model
+    if selection["model"] and (
+        not known_models or selection["model"] in known_models
+    ):
+        model = selection["model"]
+    agent = selection["agent"]
+    if agent is not None:
+        try:
+            Harness(enable_inference=False).get_agent(agent)
+        except KeyError:
+            agent = None
+    return (model, agent)
+
+
 def create_app(
     harness: Harness | None = None,
     *,
@@ -217,9 +251,15 @@ def create_app(
             if pairs
             else [{"name": resolved_provider, "model": resolved_model}]
         )
+    # The user's last agent and model outlive the process: a restart, a reload
+    # or a fresh window starts from the choice rather than from defaults.
+    active_model, active_agent = _boot_selection(
+        resolved_providers, resolved_model
+    )
     sessions = SessionManager(
         active_provider=resolved_provider,
-        active_model=resolved_model,
+        active_model=active_model,
+        active_agent=active_agent,
         root_dir=settings.root_dir,
     )
 

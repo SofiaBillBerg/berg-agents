@@ -35,6 +35,7 @@ from berg_agents.ui.schemas import (
     SpecialistModels,
     TierListResponse,
 )
+from berg_agents.ui.selection import write_selection
 from berg_agents.ui.sessions import SessionManager
 from fastapi import APIRouter
 
@@ -197,6 +198,8 @@ def register_provider_routes(
         """
         sessions.active_provider = selection.provider
         sessions.active_model = selection.model
+        # Persisted: the choice belongs to the user, not to this process.
+        write_selection(model=selection.model)
         return selection
 
     @router.get("/api/providers/delegate")

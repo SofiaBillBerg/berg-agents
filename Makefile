@@ -199,7 +199,7 @@ run-berg-agents-web: ## Start the WHOLE app: PostgreSQL + Python backend + Next 
 # so either can be started alone when debugging one side.
 run-backend: ## Start only the Python backend (API, sessions, specialists)
 	@echo "Starting the Berg-Agents backend on port $(BERG_BACKEND_PORT)"
-	@.venv/bin/uv run berg_agents --web --hot-reload --debug --log-level=info --port $(BERG_BACKEND_PORT)
+	@.venv/bin/uv run berg_agents --web --reload --include-dirs=[berg_agents, plugin_system, berg_plugins/shared-todo] --debug --log-level=info --port $(BERG_BACKEND_PORT)
 
 run-ui: ## Start only the Next UI (expects the backend already running)
 	@echo "Starting the Berg-Agents UI on port $(BERG_UI_PORT)"
@@ -225,7 +225,7 @@ run-ui-dev: ## Start only the Next UI in dev mode (hot reload)
 
 make-social-cheatsheet-app-dev: ## Add social-cheatsheet-app as root-dir to run berg-agents in that project
 	@BERG_AGENT_ROOT_DIR=/home/sofiabillberg/code-projects/social-cheatsheet-app/
-	@.venv/bin/uv run berg_agents --web --hot-reload  --debug --log-level=info --port 8007
+	@.venv/bin/uv  run berg_agents --web --reload --include-dirs=[berg_agents, plugin_system, berg_plugins/shared-todo] --debug --log-level=info --port 8007
 
 run-social-cheatsheet-app-dev: ## Start dev environment with custom backend target
 	@echo "Starting Berg Agents Development Environment, open http://localhost:3000 in your browser to access the dev web-ui"
@@ -234,7 +234,7 @@ run-social-cheatsheet-app-dev: ## Start dev environment with custom backend targ
 
 run-backend-dev: ## Start the Python backend on a different port (8007) for side-by-side dev
 	@echo "Running the Berg-Agents backend on port 8007"
-	@.venv/bin/uv run berg_agents --web --hot-reload  --debug --log-level=info --port 8007
+	@.venv/bin/uv  run berg_agents --web --reload --include-dirs=[berg_agents, plugin_system, berg_plugins/shared-todo] --debug --log-level=info --port 8007
 
 run-frontend-dev: ## Start the Next UI in dev mode, proxying to the :8007 backend
 	@echo "Starting Berg Agents UI dev server on port $(BERG_UI_PORT), backend on :8007"

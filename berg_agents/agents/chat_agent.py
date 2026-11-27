@@ -103,6 +103,7 @@ def build_chat_agent(
     instructions: str | None = None,
     spec: Any | None = None,
     capabilities: list[Any] | None = None,
+    durable: bool = False,
 ) -> Any:
     """Build a pydantic_ai ``Agent`` for the streaming chat endpoint.
 
@@ -131,6 +132,8 @@ def build_chat_agent(
         default agent is built with the model, prompt, and capabilities below.
     :param delegate_model: Model identifier for the staged implementer subagent; falls back to the
     :param capabilities: Optional list of capabilities the agent should have.
+    :param durable: Whether this agent runs on the durable host, where the
+        delegation task control's live event forwarding is refused.
     :param instructions: Explicit instructions string to override the configured system prompt.
     :param session_id: The session id for the current chat; used to persist runaway-tool-call counts.
     :param active_agent_description: Optional description of the active agent, if any, to include in the system prompt.
@@ -147,6 +150,12 @@ def build_chat_agent(
     from berg_agents.capabilities.delegation_gate import DelegationApprovalGate
     from berg_agents.capabilities.runaway_guard import RunawayGuard
     from berg_agents.capabilities.skills import load_skill_capabilities
+    from berg_agents.capabilities.stable_toolsets import (
+        StableAskUser,
+        StableCapabilityCreation,
+        StableWebFetch,
+        StableWebSearch,
+    )
     from berg_agents.capabilities.turn_shape import build_turn_shape_capability
     from berg_agents.capabilities.wall_clock_guard import WallClockGuard
     from berg_agents.capabilities.web_backends import (
@@ -166,9 +175,7 @@ def build_chat_agent(
         WorkspaceToolset,
     )
     from pydantic_ai import Agent
-    from pydantic_ai.capabilities import LocalWorkspace, WebFetch, WebSearch
-    from pydantic_ai_harness.ask_user import AskUser
-    from pydantic_ai_harness.capability_creation import CapabilityCreation
+    from pydantic_ai.capabilities import LocalWorkspace
     from pydantic_ai_harness.guardrails import GuardrailResult, ToolGuardrail
 
     # Resolve the model from .berg-agents - resolve_model_instance reads
@@ -381,8 +388,14 @@ def build_chat_agent(
             # The local side tries the configured web backends in
             # order (settings.web_search_backends, default
             # ollama → duckduckgo → direct).
-            WebSearch(local=make_web_search(settings.web_search_backends)),
-            WebFetch(local=make_web_fetch(settings.web_search_backends)),
+            StableWebSearch(
+                local=make_web_search(settings.web_search_backends),
+                id="chat-web_search",
+            ),
+            StableWebFetch(
+                local=make_web_fetch(settings.web_search_backends),
+                id="chat-web_fetch",
+            ),
             # NOTE: There is deliberately no ``Planning`` capability here.
             # The plan is owned by shared-todo, whose tools arrive in
             # ``plugin_tools`` and whose list the user can edit. A
@@ -414,20 +427,22 @@ def build_chat_agent(
             # DeferredToolRequests and the answer comes back through the
             # same approval batch as every other user decision - one
             # HITL surface, not a second one.
-            AskUser(answerer=None),
+            StableAskUser(answerer=None, id="chat-ask_user"),
             # A local model writes headers the harness's 25-character
             # limit rejects, and pydantic-ai's three retries all carry
             # the same over-long header - so the turn dies as a tool
             # retry error while the question itself was fine. This
             # brings such a call inside the harness's own limits instead.
-            AskUserRepair(),
+            AskUserRepair(id="chat-ask_user_repair"),
             # Two-stage check-in so a run cannot go on indefinitely
             # without the user having a say: an advisory reminder at the
             # configured limit, and a forced approval pause at twice it.
             # The count is persisted per session (the agent is rebuilt per
             # request) and is reset only when the agent yields control.
             RunawayGuard(
-                limit=settings.runaway_tool_call_limit, session_id=session_id
+                limit=settings.runaway_tool_call_limit,
+                session_id=session_id,
+                id="chat-runaway_guard",
             ),
             # Wall-clock ceiling: a run that has been executing past the
             # configured duration pauses on the next tool call, through the
@@ -436,7 +451,8 @@ def build_chat_agent(
             # (a slow provider, a tool that waits). Approving restarts the
             # clock, so a long session continues one stretch at a time.
             WallClockGuard(
-                limit_seconds=settings.run_max_duration_minutes * 60
+                limit_seconds=settings.run_max_duration_minutes * 60,
+                id="chat-wall_clock_guard",
             )]}
     # Runtime capability authoring. Three pieces, in this order:
     #   1. a writable LocalWorkspace, without which the harness refuses to
@@ -475,13 +491,16 @@ def build_chat_agent(
         # (see WorkspaceFileSystem), landing in the same approval batch
         # as every other user decision.
         files,
-        CapabilityCreation(directory=authored_capabilities_dir()),
+        StableCapabilityCreation(
+            directory=authored_capabilities_dir(), id="chat-capability_creation"
+        ),
         ToolGuardrail(
             guard=lambda _call: GuardrailResult.approve(),
             tools=[
                 "author_capability",
                 "list_authored_capabilities",
                 "disable_authored_capability"],
+            id="chat-tool_guardrail",
         )])
     # Delegation, with task control: the implementer runs as a task the
     # parent can steer, ask, and stop. It sits beside the staged
@@ -489,13 +508,16 @@ def build_chat_agent(
     # implement_task is retired only once this path is verified live.
     agent_kwargs["capabilities"].extend(
         build_delegation_capabilities(
-            plan_tools, model_id=delegate_model or None
+            plan_tools, model_id=delegate_model or None, durable=durable
         )
     )
     # A delegated implementer's writes are ungated, so the gate is on the
     # delegation itself - the one the staged implement_task carried.
     agent_kwargs["capabilities"].append(
-        DelegationApprovalGate(enabled=_delegation_gate_enabled())
+        DelegationApprovalGate(
+            enabled=_delegation_gate_enabled(),
+            id="chat-delegation_approval_gate",
+        )
     )
     # from_spec takes the spec first and merges the spec's own
     # capabilities with berg's list above; the model is always berg's

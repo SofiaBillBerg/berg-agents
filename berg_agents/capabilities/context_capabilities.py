@@ -379,10 +379,12 @@ def build_compaction_capabilities() -> list[Any]:
     """
     capabilities: list[Any] = []
     try:
+        from berg_agents.capabilities.stable_toolsets import (
+            StableCompactOnRequest,
+        )
         from pydantic_ai_harness.compaction import (
             ClampOversizedMessages,
             ClearToolResults,
-            CompactOnRequest,
             DeduplicateFileReads,
             FallbackCompaction,
             ReportContextUsage,
@@ -398,6 +400,7 @@ def build_compaction_capabilities() -> list[Any]:
         # FallbackModel is exhausted), the deterministic no-LLM
         # SlidingWindowCompaction trims instead of failing the request.
         compaction = FallbackCompaction(
+            id="chat-fallback_compaction",
             fallback_chain=[
                 TieredCompaction(
                     tiers=[
@@ -448,13 +451,19 @@ def build_compaction_capabilities() -> list[Any]:
         # double-compact with the strategy above.
         capabilities.extend([
             compaction,
-            CompactOnRequest(
+            StableCompactOnRequest(
                 compaction,
+                id="chat-compact_on_request",
                 min_tokens=_COMPACT_MIN_TOKENS,
                 max_per_run=_COMPACT_MAX_PER_RUN,
             ),
-            ReportContextUsage(fallback_context_window=_configured_fallback()),
-            WarnNearLimits(max_context_fraction=0.9)])
+            ReportContextUsage(
+                fallback_context_window=_configured_fallback(),
+                id="chat-report_context_usage",
+            ),
+            WarnNearLimits(
+                max_context_fraction=0.9, id="chat-warn_near_limits"
+            )])
     except Exception as exc:
         logger.warning("Compaction capabilities unavailable: %s", exc)
     return capabilities
@@ -560,8 +569,10 @@ def build_persistence_capabilities(root_dir: Path) -> list[Any]:
     """
     capabilities: list[Any] = []
     try:
+        from berg_agents.capabilities.stable_toolsets import (
+            StableConversationSearch,
+        )
         from pydantic_ai_harness.conversation_search import (
-            ConversationSearch,
             SnapshotHistorySource,
         )
         from pydantic_ai_harness.step_persistence import (
@@ -573,9 +584,13 @@ def build_persistence_capabilities(root_dir: Path) -> list[Any]:
         database.parent.mkdir(parents=True, exist_ok=True)
         store = SqliteStepStore(database=database)
         capabilities.extend((
-            StepPersistence(store=store, agent_name="chat"),
-            ConversationSearch(
-                SnapshotHistorySource(store), scope="conversation"
+            StepPersistence(
+                store=store, agent_name="chat", id="chat-step_persistence"
+            ),
+            StableConversationSearch(
+                SnapshotHistorySource(store),
+                scope="conversation",
+                id="chat-conversation_search",
             ),
         ))
     except Exception as exc:

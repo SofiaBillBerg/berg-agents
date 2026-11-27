@@ -20,16 +20,14 @@ Tests:
 """
 
 import asyncio
-import logging
-import sys
-
 from dataclasses import dataclass
+import logging
 from pathlib import Path
-
-import pytest
+import sys
 
 from plugin_system import PluginManager
 
+import pytest
 
 # Add parent directory to path for imports
 sys.path.insert(0, str(Path(__file__).parent))

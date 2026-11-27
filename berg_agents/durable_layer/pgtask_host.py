@@ -173,6 +173,35 @@ async def turn_state(run_id: str) -> dict[str, Any]:
     return state
 
 
+async def session_selection(run_id: str) -> dict[str, Any]:
+    """The agent and model a session's durable run was started with.
+
+    The selection is a property of the session — its task's own payload —
+    so opening that session anywhere restores exactly what it runs with,
+    rather than the last global choice.
+
+    :param run_id: The session's task id.
+    :return: ``{"agent": str, "model": str|None}``, both empty for a run
+        that does not exist or a one-off turn without an agent.
+    """
+    task_uuid = _task_uuid(run_id)
+    if task_uuid is None:
+        return {"agent": "", "model": None}
+    async with _record() as conn:
+        row = await conn.fetchrow(
+            "SELECT payload FROM pgtask.tasks WHERE id = $1", task_uuid
+        )
+    if row is None:
+        return {"agent": "", "model": None}
+    import json as _json
+
+    raw = row["payload"]
+    payload = _json.loads(raw) if isinstance(raw, str) else (raw or {})
+    return {
+        "agent": str(payload.get("agent") or ""),
+        "model": str(payload.get("model_id") or "") or None}
+
+
 async def answer_wait(run_id: str, value: dict[str, Any]) -> dict[str, Any]:
     """Answer a parked run's active wait with one decision.
 
@@ -274,8 +303,15 @@ async def _plugin_tools(payload: dict[str, Any], task_id: str) -> list[Any]:
     descriptors over the session store.
     """
     try:
-        from plugin_system import get_plugin_tools_for
+        from plugin_system import (
+            ensure_plugin_system_ready,
+            get_plugin_tools_for,
+        )
 
+        # Warm first: the durable task may build its agent before anything
+        # else has touched the plugin manager, and an unwarmed one answers
+        # with no tools at all.
+        await ensure_plugin_system_ready()
         return list(
             await get_plugin_tools_for(
                 "chat",
@@ -288,7 +324,7 @@ async def _plugin_tools(payload: dict[str, Any], task_id: str) -> list[Any]:
 
 
 def _capabilities(agent_name: str) -> list[Any]:
-    """The two capabilities a durable turn runs with.
+    """The capabilities a durable turn runs with.
 
     ``capture_frontier=True`` keeps a parked gate's proposed calls in the
     durable record — the state surface reads a parked turn from the step
@@ -296,17 +332,83 @@ def _capabilities(agent_name: str) -> list[Any]:
 
     :param agent_name: The registry agent's name, which names the step
         store's run records.
-    :return: The checkpointing capability and the step-persistence
-        capability over the shared pool.
+    :return: The named infrastructure capability, the checkpointing
+        capability and the step-persistence capability over the shared pool.
     """
+    # Private module: the public ``capabilities`` package does not export the
+    # infrastructure capability pydantic-ai auto-injects with no id, and an
+    # id-less durable capability cannot be recorded. The auto-injection only
+    # fills a type the agent does not already hold, so a named instance
+    # here is what keeps a durable run bindable.
+    from pydantic_ai.capabilities._pending_messages import (  # ruff: ignore[import-private-name]
+        PendingMessageDrainCapability,
+    )
     from pydantic_ai_harness.pgtask import PGTaskDurability
     from pydantic_ai_harness.step_persistence import StepPersistence
 
+    # The drain capability is a plain dataclass with no constructor, so its
+    # durable id is set on the instance before the agent binds with it.
+    drain = PendingMessageDrainCapability()
+    drain.id = f"{agent_name or 'chat'}-pending_message_drain"
     return [
-        PGTaskDurability(),
+        # pydantic-ai auto-injects this infrastructure capability with no
+        # id, and an id-less durable capability cannot be recorded. A named
+        # instance here takes its place — the injection only fills a type
+        # the agent does not already hold.
+        drain,
+        # The durable steps are keyed on the agent's identity, so the
+        # default chat agent — which no registry entry names — carries the
+        # name its durable record is filed under.
+        PGTaskDurability(name=agent_name or "chat"),
         StepPersistence(
-            store=_step_store(), agent_name=agent_name, capture_frontier=True
+            store=_step_store(),
+            agent_name=agent_name or "chat",
+            capture_frontier=True,
         )]
+
+
+def _snake(name: str) -> str:
+    """A capability class name as its durable id's stem."""
+    return "".join(f"_{c.lower()}" if c.isupper() else c for c in name).lstrip(
+        "_"
+    )
+
+
+def _assign_durable_ids(agent: Any, prefix: str) -> None:
+    """Give every durable-contributing capability a stable id.
+
+    PGTaskDurability persists operation identity per capability, so a
+    capability that contributes durable operations with no explicit id
+    cannot be recorded. The registry's builders name theirs; berg's chat
+    agent assembles a capability list built for in-memory runs, where an id
+    is meaningless. This walks the built agent's capability tree once and
+    names the unnamed ones, derived from the class and the agent — a replay
+    after a restart must match the same operations.
+
+    :param agent: The built agent.
+    :param prefix: The run's agent name, which scopes the derived ids.
+    """
+    used: set[str] = set()
+
+    def _visit(capability: Any) -> None:
+        capability_id = getattr(capability, "id", None)
+        if capability_id is None and getattr(
+            capability, "_durable_operations_need_id", False
+        ):
+            stem = _snake(type(capability).__name__)
+            candidate = f"{prefix}-{stem}" if prefix else stem
+            while candidate in used:
+                candidate = f"{candidate}-2"
+            capability.id = candidate
+            capability_id = candidate
+        if capability_id:
+            used.add(str(capability_id))
+        for child in getattr(capability, "capabilities", []) or []:
+            _visit(child)
+
+    root = getattr(agent, "root_capability", None)
+    if root is not None:
+        _visit(root)
 
 
 async def _build_agent(
@@ -352,6 +454,7 @@ async def _build_agent(
             plugin_tools=plugin_tools,
             session_id=task_id,
             capabilities=_capabilities("chat"),
+            durable=True,
         )
     if agent_name:
         deps = _deps_for(agent_name, None)
@@ -364,6 +467,7 @@ async def _build_agent(
         deps = AgentDeps(
             workspace_root=root_dir or str(get_settings().root_dir)
         )
+    _assign_durable_ids(agent, agent_name or "chat")
     return agent, deps
 
 
@@ -556,9 +660,12 @@ async def run_session(task: Task, payload: dict[str, Any]) -> dict[str, Any]:
                 step_name="input", signal_name="input", occurrence=input_park
             )
             input_park += 1
-            if spoke.get("kind") == "done":
+            # The input signal carries a mapping — the session's contract
+            # — and the JSON union is narrowed once, here.
+            spoke_payload = spoke if isinstance(spoke, dict) else {}
+            if spoke_payload.get("kind") == "done":
                 break
-            current_input = str(spoke.get("text") or "")
+            current_input = str(spoke_payload.get("text") or "")
     except BaseException as exc:  # ruff: ignore[blind-except] - recorded, then re-raised
         # The task's record takes the failure; the transcript takes the note
         # the wire journaled, so a reload shows it rather than a hanging one.

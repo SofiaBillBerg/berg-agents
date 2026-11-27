@@ -292,7 +292,7 @@ def build_turn_shape_capability() -> Any | None:
     :return: A ready ``ProcessHistory`` capability, or ``None``.
     """
     try:
-        return ProcessHistory(coalesce_user_turns)
+        return ProcessHistory(coalesce_user_turns, id="chat-process_history")
     except Exception as exc:  # pragma: no cover - import-time failure only
         logger.warning("Turn-shape normalizer unavailable: %s", exc)
         return None
