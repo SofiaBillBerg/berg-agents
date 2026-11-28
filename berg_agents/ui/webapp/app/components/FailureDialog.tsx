@@ -47,7 +47,6 @@ import {
   Dialog,
   DialogFooter,
   DialogHeader,
-  DialogOverlay,
   DialogTitle} from "@/components/ui/dialog";
 
 export function FailureDialog({
@@ -70,7 +69,8 @@ export function FailureDialog({
   };
 
   return (
-    <DialogOverlay
+    <Dialog
+      aria-label="Failure details"
       isOpen={failure != null}
       onOpenChange={(open) => {
         if (!open) onDismiss();
@@ -111,7 +111,7 @@ export function FailureDialog({
           <Button onPress={onDismiss}>Got it</Button>
         </DialogFooter>
       </Dialog>
-    </DialogOverlay>
+    </Dialog>
   );
 }
 

@@ -200,6 +200,11 @@ export function useServerSessions(deps: UseServerSessionsDeps): ServerSessions {
     setSessionTitle(typeof data.title === "string" ? data.title : null);
     if (typeof data.id === "string") {
       storeSessionId(data.id);
+    } else {
+      // No session exists until the first message mints one: drop the
+      // stored id, or a reload reopens the conversation this chat
+      // replaced.
+      forgetStoredSessionId();
     }
   }, [apiBase, setUIMessages, adoptSession, setSessionTitle]);
 
