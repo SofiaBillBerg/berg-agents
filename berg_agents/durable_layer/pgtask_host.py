@@ -21,7 +21,7 @@ import os
 from typing import Any
 
 import asyncpg
-from pgtask import Client, Task, TaskRegistry, Worker
+from pgtask import Client, Task, TaskRegistry, TaskSuspended, Worker
 
 
 def host_dsn() -> str:
@@ -493,7 +493,13 @@ async def _build_agent(
 TURNS = TaskRegistry(queue_name="agents")
 
 
-@TURNS.task("turn")
+# Retries are OFF for both tasks on purpose: a durable task replays from
+# its record, so retrying a DETERMINISTIC failure (a model that will not
+# produce valid output, a bug) re-runs the same doomed model call at 1s
+# intervals — the failure storm observed live, five replays of one
+# UnexpectedModelBehavior. A killed worker is recovered by pgtask's lease
+# machinery, not by this policy, and a transient failure costs one re-send.
+@TURNS.task("turn", retry_delay=None)
 async def run_turn(task: Task, payload: dict[str, Any]) -> dict[str, Any]:
     """Run one agent turn durably: checkpointed, recorded, gate-resumable.
 
@@ -569,6 +575,11 @@ async def run_turn(task: Task, payload: dict[str, Any]) -> dict[str, Any]:
             )
             park += 1
             decisions = approvals_for(deferred, answer)
+    except TaskSuspended:
+        # A park is the task holding its gate open, not a failure - see
+        # run_session. A single-turn task parked on its gate writes
+        # nothing: the pass is unfinished and the durable record holds it.
+        raise
     except BaseException as exc:  # ruff: ignore[blind-except] - recorded, then re-raised
         # The task's own record takes the failure; the transcript takes the
         # same note the in-memory engine journaled, so a reload shows why
@@ -577,17 +588,20 @@ async def run_turn(task: Task, payload: dict[str, Any]) -> dict[str, Any]:
         raise
     finally:
         # Persisted from inside the task: a durable turn with no browser
-        # attached still lands in its session's transcript.
-        from berg_agents.ui.durable_persist import persist_durable_turn
+        # attached still lands in its session's transcript. A gate park
+        # writes nothing - the pass is unfinished and the durable record
+        # holds it - so only a finished pass or a real failure lands.
+        if detail or outcome is not None:
+            from berg_agents.ui.durable_persist import persist_durable_turn
 
-        await persist_durable_turn(
-            str(task.id),
-            history,
-            kind="completed" if outcome is not None else "failed",
-            detail=detail,
-            root_dir=str(payload.get("root_dir") or "") or None,
-            model_id=str(payload.get("model_id") or ""),
-        )
+            await persist_durable_turn(
+                str(task.id),
+                history,
+                kind="completed" if outcome is not None else "failed",
+                detail=detail,
+                root_dir=str(payload.get("root_dir") or "") or None,
+                model_id=str(payload.get("model_id") or ""),
+            )
     return {
         "agent": agent_name,
         "output": str(getattr(outcome, "output", outcome))}
@@ -597,7 +611,7 @@ async def run_turn(task: Task, payload: dict[str, Any]) -> dict[str, Any]:
 MAX_SESSION_TURNS = 100
 
 
-@TURNS.task("session")
+@TURNS.task("session", retry_delay=None)
 async def run_session(task: Task, payload: dict[str, Any]) -> dict[str, Any]:
     """One conversation on the durable host: passes until it is closed.
 
@@ -697,6 +711,12 @@ async def run_session(task: Task, payload: dict[str, Any]) -> dict[str, Any]:
             if spoke_payload.get("kind") == "done":
                 break
             current_input = str(spoke_payload.get("text") or "")
+    except TaskSuspended:
+        # A park is the task holding its signals open - the gate or the
+        # input wait - not a failure: the worker resumes it when the
+        # answer arrives. Recording it as a failed turn would brand every
+        # healthy session parked between passes.
+        raise
     except BaseException as exc:  # ruff: ignore[blind-except] - recorded, then re-raised
         # The task's record takes the failure; the transcript takes the note
         # the wire journaled, so a reload shows it rather than a hanging one.

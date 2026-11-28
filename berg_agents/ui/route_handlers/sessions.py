@@ -315,7 +315,9 @@ def register_session_routes(
                 status_code=404, detail=f"Unknown session '{session_id}'."
             ) from None
         await store.name(
-            source=saved.summary, title=request.title.strip()[:80], manual=True
+            source=saved.summary,
+            title=request.title.strip()[:80],
+            subtitle=saved.summary.subtitle,
         )
         updated = await store.get(conversation_id=session_id)
         return session_store.summary_to_dict(updated.summary)
@@ -330,7 +332,7 @@ def register_session_routes(
         """
         from berg_agents.ui import session_store
         from pydantic_ai_harness.step_persistence.conversations import (
-            ConversationConflict,
+            SessionConflict,
         )
 
         store = session_store.get_store(sessions._harness_root_dir())
@@ -342,7 +344,7 @@ def register_session_routes(
             ) from None
         try:
             await store.delete(source=saved.summary)
-        except ConversationConflict as exc:
+        except SessionConflict as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         # The durable JSONL transcript goes with the session: deleting
         # one and leaving the other would be a two-copies problem.

@@ -24,7 +24,6 @@ for native Vercel AI SSE protocol.
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from functools import cached_property
@@ -181,7 +180,7 @@ _ASK_USER_CUSTOM_ANSWER_MAX_CHARS = 2000
 
 def _ask_user_answer_from_output(
     output: Any, question_args: Any, tool_call_id: str
-) -> None | ToolReturn[dict[str, list[str]]] | dict[str, list[str]] | str:
+) -> ToolReturn[dict[str, list[str]]] | dict[str, list[str]] | str | None:
     """Render a client-submitted answer for one ``ask_user_question`` part.
 
     The card submits a canonical answer payload in the part's output:
@@ -407,7 +406,6 @@ async def _persist_turn(
         return
     try:
         from berg_agents.ui import session_store
-        from pydantic_ai import ConversationTypeAdapter
 
         root = sessions._harness_root_dir()
         store = session_store.get_store(root)
@@ -464,12 +462,12 @@ async def _persist_turn(
         run_result = agent_run.result
         if run_result is not None:
             conversation_obj = run_result.conversation
-            payload = ConversationTypeAdapter.dump_json(conversation_obj)
-            await asyncio.to_thread(
-                session_store.save_conversation,
-                session_id,
-                payload.decode("utf-8"),
-            )
+            # The conversation's usage and deferred requests ride the
+            # record itself, so the next turn's budget carries over from
+            # the same write that stored its messages.
+            await (
+                session_store.get_store(sessions._harness_root_dir())
+            ).save_conversation_state(session_id, conversation_obj)
     except Exception as exc:
         logger.warning("Session save skipped: %s", exc)
 
@@ -1110,7 +1108,12 @@ async def _track_chat_session(
             raw_session, resolve_project(root_dir).id
         )
         await _adopt_session(request, sessions, session_id, model_id)
-        conversation = session_store.load_conversation(session_id)
+        # The record carries the running usage and deferred requests, so
+        # the session's state comes back from the same store as its
+        # messages — no second table to drift from the first.
+        conversation = await (session_store.get_store(root_dir)).conversation(
+            session_id
+        )
     except Exception as exc:
         logger.warning("Session tracking skipped: %s", exc, exc_info=True)
         session_id = None

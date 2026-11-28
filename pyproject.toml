@@ -75,7 +75,7 @@ agent-deps = [
     "typer>=0.28.0",
     "typesafe-sdk>=0.7.4",
     "uvicorn[standard]>=0.52.1",
-#    'vercel-workflow>=0.13.1 ;  sys_platform == "linux"']
+    #    'vercel-workflow>=0.13.1 ;  sys_platform == "linux"']
 docs = [
     "pydoctor>=25.10.1",
     "quarto>=0.1.0"]
