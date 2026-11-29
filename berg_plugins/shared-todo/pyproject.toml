@@ -9,6 +9,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 
 dependencies = [
+    "hatch-build-scripts>=1.0.0",
     "pydantic-ai>=2.71.0"]
 
 #  berg-agents==0.1.0 (from file:///home/sofiabillberg/code-projects/berg-agents)
@@ -33,9 +34,10 @@ plugin-deps = [
     "pydantic-settings>=2.15.0"]
 # "berg-agents"]
 
+
 [build-system]
-requires = ["uv-build>=0.11.26,<0.22"]
-build-backend = "uv_build"
+requires = ["hatchling", "hatch-build-scripts"]
+build-backend = "hatchling.build"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -51,28 +53,26 @@ package = true
 
 preview = true  # ["format-command", "audit-command", "check-command", "index-by-name", "tool-install-locks"]
 
-[tool.uv.build-backend]
-module-root = ""
-module-name = ["shared_todo"]
-namespace = true
-source-exclude = [
-    "**/*.bin",
-    ".*/*",
-    "**/dist",
-    "**/build",
-    "**/_build",
-    ".venv",
-    "**/node_modules",
-    "**/archive",
-    "**/*cache*",
-    "**/support-libs",
-    "**/.next/**",
-    "**/.ipynb_checkpoints/**",
-    "tmp/**",
-    "feat_dev/**",
-    "berg_plugins/**",
-    "suggestions/**",
-    "_site/**"]
+# The UI bundle is compiled at BUILD time and shipped INSIDE the package, so
+# an installed (non-editable) plugin carries its own frontend. uv_build ships
+# a module's .py only, which is why the manifest and the bundle used to be
+# missing from the wheel — hatchling maps both in.
+[[tool.hatch.build.hooks.build-scripts.scripts]]
+work_dir = "."
+commands = ["bun run build:ui"]
+artifacts = ["ui/dist/todo-surface.js", "ui/dist/todo-surface.js.map"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["shared_todo"]
+
+# force-include maps a source to its exact distribution path, so the manifest
+# and the whole built bundle land beside shared_todo/__init__.py and the host
+# resolves them the same way for a checkout and an install. Directory sources
+# are included recursively, so a file the UI build starts emitting later ships
+# without touching this file.
+[tool.hatch.build.targets.wheel.force-include]
+"plugin.yaml" = "shared_todo/plugin.yaml"
+"ui/dist" = "shared_todo/ui/dist"
 
 [tool.uv.sources]
 berg-agents = { path = "/home/sofiabillberg/code-projects/berg-agents" }

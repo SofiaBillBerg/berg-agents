@@ -29,7 +29,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 from pathlib import Path
 from typing import TYPE_CHECKING as __TYPE_CHECKING
 from typing import Any
@@ -408,26 +407,18 @@ def _resolve_ui_declaration(
     if not isinstance(entry, str) or not entry:
         return None
     descriptor = dict(ui)
+    # The host serves each plugin's own folder under its plugin id, so
+    # the URL needs nothing but the id — no mounted root to be relative
+    # to, which is what made an installed plugin (whose folder is in
+    # site-packages, not under a search path) fall back to a URL that
+    # could never resolve.
+    descriptor["entry_url"] = f"/berg-plugins/{plugin_id}/{entry}"
     if plugin_path is None:
-        return None
-    package_dir = Path(plugin_path).resolve()
-    built = package_dir / entry
-    # NOTE: the built bundle may not exist yet (plugin never ran its
-    # UI build) — still report the URL so the host can explain why
-    # the surface failed to load instead of silently hiding it.
-    # URL is relative to the mounted berg_plugins/ root, so it is
-    # <plugin-dir>/<entry> (NOT the absolute package dir name).
-    try:
-        roots = _plugin_search_paths()
-        if not roots:
-            raise ValueError("no plugin root configured")
-        url_suffix = package_dir.relative_to(roots[0]).as_posix()
-    except ValueError:
-        # Plugin lives outside the mounted root: fall back to the dir
-        # name so the URL is still well-formed and the host can say
-        # "not served" instead of crashing.
-        url_suffix = package_dir.name
-    descriptor["entry_url"] = f"/berg-plugins/{url_suffix}/{entry}"
+        return descriptor
+    built = Path(plugin_path).resolve() / entry
+    # NOTE: the built bundle may not exist yet (the plugin never ran its
+    # UI build) — the URL is still reported so the host can say why the
+    # surface failed instead of silently hiding it.
     descriptor["entry_built"] = built.is_file()
     return descriptor
 
