@@ -149,7 +149,6 @@ def build_chat_agent(
     )
     from berg_agents.capabilities.delegation_gate import DelegationApprovalGate
     from berg_agents.capabilities.runaway_guard import RunawayGuard
-    from berg_agents.capabilities.skills import load_skill_capabilities
     from berg_agents.capabilities.stable_toolsets import (
         StableAskUser,
         StableCapabilityCreation,
@@ -163,6 +162,7 @@ def build_chat_agent(
         make_web_fetch,
         make_web_search,
     )
+    from berg_agents.config.paths import skills_dirs
     from berg_agents.config.settings import get_settings
     from berg_agents.core.shared_context import SECTIONS, SharedContext
     from berg_agents.providers.models import (
@@ -178,6 +178,7 @@ def build_chat_agent(
     from pydantic_ai import Agent
     from pydantic_ai.capabilities import LocalWorkspace
     from pydantic_ai_harness.guardrails import GuardrailResult, ToolGuardrail
+    from pydantic_ai_harness.skills import Skills
 
     # Resolve the model from .berg-agents - resolve_model_instance reads
     # bergagents.jsonc and returns a fully-configured OpenAIChatModel.
@@ -404,18 +405,15 @@ def build_chat_agent(
             # compaction rewrites history persistently while Memory's
             # injected block is request-only.
             *build_context_capabilities(Path(root_dir)),
-            # Repo skills (SKILL.md manuals) as deferred capabilities:
-            # one-line catalog entries until the model loads one.
-            # Point BERG_AGENT_SKILLS at e.g. ".agents/skills".
-            # Disabled skill plugins are withheld here so the toggle
-            # is honest end to end.
-            *[
-                cap
-                for cap in load_skill_capabilities(
-                    settings.skills, root_dir=root_dir
-                )
-                if getattr(cap, "id", "") not in disabled_skills
-            ],
+            # Skill libraries as deferred capabilities: the harness's own
+            # Skills capability reads the search paths (global install
+            # first, project after) and offers each SKILL.md to the model
+            # until it loads one. A disabled skill is excluded by name.
+            Skills(
+                directories=skills_dirs(),
+                exclude=sorted(disabled_skills),
+                missing_directories="skip",
+            ),
             # Let the model ask the user a question mid-run. With no
             # answerer the call defers, so the run pauses as a
             # DeferredToolRequests and the answer comes back through the

@@ -26,10 +26,44 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+import re
 from typing import Any
 
 from berg_agents.ui.sessions import SessionManager
 from fastapi import APIRouter, HTTPException
+
+#: ``---\nname: x\ndescription: y\n---`` frontmatter block.
+_FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*\n?", re.DOTALL)
+
+
+def _list_skill_frontmatter() -> list[dict[str, Any]]:
+    """Name + description per ``SKILL.md`` in the skill search paths.
+
+    A listing for the Context tab, not a loader: the harness's own Skills
+    capability discovers and offers the skills to the model. Earlier skill
+    directories shadow a later one of the same name.
+    """
+    from berg_agents.config.paths import skills_dirs
+    import yaml
+
+    found: dict[str, dict[str, Any]] = {}
+    for directory in skills_dirs():
+        if not directory.is_dir():
+            continue
+        for skill_dir in sorted(directory.iterdir()):
+            path = skill_dir / "SKILL.md"
+            if not path.is_file():
+                continue
+            match = _FRONTMATTER_RE.match(path.read_text(encoding="utf-8"))
+            meta: dict[str, Any] = {}
+            if match:
+                meta = yaml.safe_load(match.group(1)) or {}
+            name = str(meta.get("name") or skill_dir.name)
+            found[name] = {
+                "name": name,
+                "description": str(meta.get("description") or ""),
+                "path": str(path)}
+    return list(found.values())
 
 
 def register_context_routes(
@@ -55,7 +89,6 @@ def register_context_routes(
         """
         from pathlib import Path
 
-        from berg_agents.capabilities.skills import list_skills
         from berg_agents.config.settings import get_settings
         from berg_agents.tools.mcp_toolsets import list_servers
 
@@ -84,9 +117,7 @@ def register_context_routes(
                 {"path": str(m), "exists": _exists(m)}
                 for m in (settings.memory or [])
             ],
-            "skills": list_skills(
-                settings.skills, root_dir=sessions._harness_root_dir()
-            ),
+            "skills": _list_skill_frontmatter(),
             "mcp_servers": list_servers(),
             "active": {
                 "provider": sessions.active_provider,

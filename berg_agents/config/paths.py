@@ -51,25 +51,20 @@ _PROJECT_DIR_NAMES = (".berg-config", ".berg-agents")
 #: Name used when creating a fresh global directory.
 _GLOBAL_DIR_NAME = ".berg-agents"
 
+
 #: Environment variable that names the plugin checkout directory. Set it when
 #: the plugins live anywhere other than ``<project_root>/berg_plugins``.
-PLUGINS_DIR_ENV = "BERG_AGENT_PLUGINS_DIR"
-
-
 def plugins_dir() -> Path:
-    """The directory the plugin loader scans for ``berg_plugins/``.
+    """The plugins directory to MOUNT statically.
 
-    Never derived from ``__file__``: an installed wheel has no checkout
-    around it, so a path relative to this module would resolve inside
-    ``site-packages``. The environment variable wins; otherwise the
-    conventional checkout location next to the project root.
-
-    :return: Absolute path to the plugins directory (may not exist).
+    The first of :func:`plugins_dirs` that exists, so a static mount and
+    the loader's scan agree on which one is primary. Never derived from
+    ``__file__``: an installed wheel has no checkout around it.
     """
-    override = os.environ.get(PLUGINS_DIR_ENV)
-    if override:
-        return Path(override).expanduser().resolve()
-    return project_root() / "berg_plugins"
+    for directory in plugins_dirs():
+        if directory.is_dir():
+            return directory
+    return plugins_dirs()[0].resolve()
 
 
 def project_root() -> Path:
@@ -189,12 +184,6 @@ def project_name(raw: str | Path | None) -> str:
     return resolve_root(raw).name or "project"
 
 
-def builtin_plugins_dir() -> Path:
-    """The shipped plugins directory - where shared-todo lives."""
-    return plugins_dir()
-
-
-
 def resolve_against_cwd(path: Path) -> Path:
     """A relative path resolved against the process CWD."""
     return path if path.is_absolute() else (Path.cwd() / path).resolve()
@@ -213,3 +202,50 @@ def project_dir(project_id: str) -> Path:
 def transcripts_dir(project_dir: Path) -> Path:
     """A project's transcripts folder."""
     return project_dir / "transcripts"
+
+
+def _env_list(name: str) -> list[str]:
+    """A path-list setting from the environment, in precedence order.
+
+    Accepts a JSON array or a comma-separated list, so ``BERG_AGENT_SKILLS_DIR``
+    works the same in a shell and in a file.
+    """
+    import json
+
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
+        return []
+    if raw.startswith("["):
+        try:
+            parsed = json.loads(raw)
+            return [str(item) for item in parsed if str(item).strip()]
+        except ValueError:
+            pass
+    return [part.strip() for part in raw.split(",") if part.strip()]
+
+
+def search_path(name: str, defaults: list[str]) -> list[Path]:
+    """Every directory a search-path setting names, in precedence order.
+
+    A LIST of directories, not first-hit: a global install and a project
+    install both load, and a name found in an earlier directory shadows
+    the same name in a later one.
+    """
+    entries = _env_list(name) or list(defaults)
+    return [Path(entry).expanduser().resolve() for entry in entries]
+
+
+def skills_dirs() -> list[Path]:
+    """The skill libraries, global first, project after."""
+    return search_path(
+        "BERG_AGENT_SKILLS_DIR",
+        ["~/.berg-agents/skills", ".agents/skills", ".berg-agents/skills"],
+    )
+
+
+def plugins_dirs() -> list[Path]:
+    """The plugin directories, global first, project after."""
+    return search_path(
+        "BERG_AGENT_PLUGINS_DIR",
+        ["~/.berg-agents/plugins", ".berg-agents/plugins"],
+    )
