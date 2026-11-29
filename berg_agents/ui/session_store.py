@@ -286,6 +286,34 @@ class SessionView:
     messages: list[Any]
 
 
+#: How many of the newest records a message-text search walks. Bounded:
+# a history search must not read the whole database to answer.
+_TEXT_SCAN_RECORDS = 25
+
+
+def _message_text(message: Any) -> str:
+    """One message's text, lowercased, for the history search.
+
+    Tool calls and returns are part of the conversation, so their names
+    and arguments count too — searching for a tool the model ran, or a
+    path it wrote, finds the turn that did it.
+
+    :param message: A ``ModelMessage``.
+    :return: Its searchable text.
+    """
+    parts: list[str] = []
+    for part in getattr(message, "parts", []) or []:
+        for attribute in ("content", "tool_name", "args"):
+            value = getattr(part, attribute, None)
+            if isinstance(value, str):
+                parts.append(value)
+            elif isinstance(value, dict):
+                import json
+
+                parts.append(json.dumps(value, default=str))
+    return " ".join(parts).lower()
+
+
 def _summary_from_record(record: Any) -> SessionSummary:
     """A record as berg's summary."""
     state = _conversation_state(record)
@@ -327,8 +355,8 @@ class SessionStore:
         The sqlite store full-text searched the transcripts too; the
         protocol store returns records only, so the search is over the
         details berg itself wrote. A query that matches nothing in the
-        details falls back to the newest records' text, bounded, so a
-        history search still finds the conversation it names.
+        details falls back to the newest records' message text, bounded,
+        so a history search still finds the conversation it names.
         """
         found = list(await self._store.read_records(limit=max(limit * 3, 60)))
         found.sort(key=lambda record: record.updated_at, reverse=True)
@@ -343,7 +371,37 @@ class SessionStore:
         ]
         if titled:
             return titled[:limit]
-        return summaries[:limit]
+        return await self._text_matches(needle, found, limit)
+
+    async def _text_matches(
+        self, needle: str, found: list[Any], limit: int
+    ) -> list[SessionSummary]:
+        """The newest records whose MESSAGES carry the text.
+
+        Bounded on purpose: walking every record's history would make a
+        history search read the whole database, so the scan takes the
+        newest records only and stops at the first page of matches.
+
+        :param needle: Lowercased search text.
+        :param found: The records, newest first.
+        :param limit: Max sessions to return.
+        :return: The matching summaries, newest first.
+        """
+        for record in found[:_TEXT_SCAN_RECORDS]:
+            if not record.head_id:
+                continue
+            try:
+                entries = await self._store.read_history(record.head_id)
+            except (
+                Exception
+            ) as exc:  # one unreadable history must not fail the search
+                logger.warning(
+                    "History scan skipped %s: %s", record.conversation_id, exc
+                )
+                continue
+            if any(needle in _message_text(entry.message) for entry in entries):
+                return [_summary_from_record(record)]
+        return []
 
     async def get(self, *, conversation_id: str) -> SessionView:
         """One session's messages and summary.

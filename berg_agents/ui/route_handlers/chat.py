@@ -80,18 +80,19 @@ logger = logging.getLogger(__name__)
 
 _MAX_EMPTY_STREAM_ATTEMPTS = 2
 
-#: Usage limits for a chat run - no model-request cap.
+#: Usage limits for one chat pass.
 #:
-#: pydantic-ai defaults to ``UsageLimits(request_limit=50)``, capping the
-#: model responses committed by a single run. A chat session is not a single
-#: run: it is a long-running, resumable conversation, and
-#: :mod:`berg_agents.ui.session_store` carries the conversation's accumulated
-#: usage back into every turn. The default therefore bounds the whole
-#: *conversation* at 50 model requests.
+#: A pass is one user turn, not the whole conversation: the session
+#: resumes as a NEW pass under the same task id, so this cap bounds one
+#: pass's model requests and never the session. The unbounded setting it
+#: replaces is how a model that re-plans identically each tool cycle ran
+#: until the user hit Stop — the loop was the model's, the missing bound
+#: was ours.
 #:
-#: Runaway protection is a HITL request through the approval batch, not a
-#: hard error mid-turn, so the request cap is disabled here.
-_CHAT_USAGE_LIMITS = UsageLimits(request_limit=None)
+#: HITL approval complements this and does not replace it: an approval
+#: card only appears when the model proposes a gated call, and a looping
+#: model that never proposes one has nothing for the user to approve.
+_CHAT_USAGE_LIMITS = UsageLimits(request_limit=25)
 
 
 class BergVercelAIAdapter(VercelAIAdapter):

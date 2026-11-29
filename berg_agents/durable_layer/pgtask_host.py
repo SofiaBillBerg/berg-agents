@@ -38,6 +38,17 @@ def host_dsn() -> str:
 _host: dict[str, Any] = {}
 
 
+#: How long a task's lease lasts. The default (30s) lapses mid-unit on
+#: this workload: one model request against a local model, or one MCP
+#: handshake (a stdio spawn plus protocol init), can outrun it — and a
+#: lapsed lease mid-unit fails the unit with "task lease is no longer
+#: active", which the resilient MCP wrapper then swallows into a hidden
+#: server whose tools the model was already promised. Five minutes
+#: bounds a dead worker's detection at a delay we can accept; a lapsed
+#: lease on healthy work is a correctness bug.
+TASK_LEASE_SECONDS = 300.0
+
+
 async def start_host() -> asyncio.Task[None]:
     """Start the host: its connection pool and its worker on berg's loop.
 
@@ -45,7 +56,12 @@ async def start_host() -> asyncio.Task[None]:
     """
     _host["pool"] = await asyncpg.create_pool(host_dsn())
     return asyncio.create_task(
-        Worker(host_dsn(), TURNS, retention_enabled=False).run(),
+        Worker(
+            host_dsn(),
+            TURNS,
+            retention_enabled=False,
+            lease_duration=TASK_LEASE_SECONDS,
+        ).run(),
         name="pgtask.worker",
     )
 
@@ -213,10 +229,19 @@ async def answer_wait(run_id: str, value: dict[str, Any]) -> dict[str, Any]:
     the same connection as the wait, so two answers can never race onto the
     same occurrence.
 
+    A re-send of the answer this wait has ALREADY taken is dropped. The
+    chat client re-POSTs its body on every stream reconnect, and without
+    this the same decision was delivered once per reconnect: eight
+    deliveries of one message ran eight passes against one signal's worth
+    of intent. An answer is identified by its payload, which is what the
+    client re-sends verbatim.
+
     :param run_id: The parked task's id.
     :param value: The decision payload, built by ``gate``'s contract.
     :return: Whether it was delivered, the signal it rode and its occurrence.
     """
+    import json
+
     task_uuid = _task_uuid(run_id)
     if task_uuid is None:
         return {"answered": False, "why": "no such run"}
@@ -228,7 +253,14 @@ async def answer_wait(run_id: str, value: dict[str, Any]) -> dict[str, Any]:
                       FROM pgtask.signals s
                      WHERE s.task_id = $1
                        AND s.signal_name = w.signal_name
-                   ) AS delivered
+                   ) AS delivered,
+                   (SELECT s.value
+                      FROM pgtask.signals s
+                     WHERE s.task_id = $1
+                       AND s.signal_name = w.signal_name
+                     ORDER BY s.occurrence DESC
+                     LIMIT 1
+                   ) AS last_value
               FROM pgtask.waits w
              WHERE w.task_id = $1 AND w.resolved_at IS NULL
             """,
@@ -236,9 +268,22 @@ async def answer_wait(run_id: str, value: dict[str, Any]) -> dict[str, Any]:
         )
     if row is None:
         return {"answered": False, "why": "the run is not parked"}
-    client = await Client.connect(host_dsn())
     signal_name = str(row["signal_name"])
     occurrence = int(row["delivered"] or 0)
+    if occurrence and row["last_value"] is not None:
+        last = row["last_value"]
+        if isinstance(last, str):
+            try:
+                last = json.loads(last)
+            except ValueError:
+                last = None
+        if last == value:
+            return {
+                "answered": False,
+                "why": "already delivered",
+                "signal": signal_name,
+                "occurrence": occurrence - 1}
+    client = await Client.connect(host_dsn())
     await client.emit_signal(run_id, signal_name, value, occurrence)
     return {"answered": True, "signal": signal_name, "occurrence": occurrence}
 
