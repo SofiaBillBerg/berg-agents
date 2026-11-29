@@ -194,7 +194,9 @@ Without `OLLAMA_API_KEY` the Ollama index is skipped and search falls through --
 ## 9. Skills and plugins
 
 - `BERG_AGENT_SKILLS` --- JSON array of `SKILL.md` directories (or `[path, label]` pairs).
-  Skills load as deferred toolsets and surface as `berg-plugin-skill-*`.
+  Skills load as deferred toolsets through the harness `Skills` capability.
+- `BERG_AGENT_DISABLED_SKILLS` --- JSON array of skill names to withhold from the model,
+  named as the catalog names them (`lat-md`, not `skill-lat-md`).
 - `BERG_AGENT_PLUGINS` --- JSON array of plugin package paths (for example `["./.shared_todo/"]`).
 - Per-plugin settings resolve to `{config}/.{slug}/config.yaml` (shared-todo: `{config}/.shared_todo/config.yaml`), loaded with manifest schema defaults; invalid config degrades to defaults and never fails discovery.
   Adapter identity fields persist with `persist=True` so they survive restarts.

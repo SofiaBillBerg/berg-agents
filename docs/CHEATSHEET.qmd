@@ -142,7 +142,7 @@ identity fields persist with `persist=True` so they survive restarts.
   | Plugin id                 | Package                             | Tools                                       | UI                           |
   | ---                       | ---                                 | ---                                         | ---                          |
   | `berg-plugin-shared-todo` | `berg_plugins/shared-todo`          | 10 (including the `list_todo_items` helper) | side panel, label "📋 Todos" |
-  | `berg-plugin-skill-*`     | skill dirs from `BERG_AGENT_SKILLS` | deferred (guidance only)                    | none                         |
+  | *(skills)*                 | skill dirs from `BERG_AGENT_SKILLS_DIR` | deferred (guidance only) via the harness `Skills` capability | none |
   | `berg-plugin-mcp-*`       | servers from `mcp.json`             | contributed by the MCP server               | none (status badge)          |
 
 Plugin bundles are served at `/berg-plugins/<plugin-dir>/...` with

@@ -95,7 +95,7 @@ capabilities:
 - `type: tool` registers each named function as a `ToolCapability`.
   Names must match the plugin's tool functions; dispatch additionally accepts each function's `__name__`, so non-model-facing helpers (like shared-todo's `list_todo_items`, registered as a UI capability rather than listed here) stay callable through the generic endpoint.
 - `risk_level` seeds the HITL default for the capability's tools.
-- Skill and MCP adapters produce `SkillCapability` and `MCPCapability` descriptors instead; they are created by the host adapters, not hand-written.
+- The MCP adapter produces `MCPCapability` descriptors instead; they are created by the host adapter, not hand-written. Skills are NOT plugins: the harness's own `Skills` capability loads them from `BERG_AGENT_SKILLS_DIR`, so a skill declares no manifest and registers no adapter.
 
 Capabilities only attach while the plugin is enabled.
 Toggling off withholds them from the next chat turn; toggling on re-registers (a past double-registration bug on enable→disable→enable is fixed via `clear_capabilities`).
@@ -123,7 +123,7 @@ Rules for authors:
 
 - Every setting the entry point reads must be declared here with a working `default`.
 - Mark credentials `secret: true` so they resolve from `${env:VAR}` and are never written to disk.
-- Adapter plugins must persist identity fields (`skill_file`, `server_name`) with `persist=True`, or every fresh process loads them with empty settings and zero capabilities.
+- Adapter plugins must persist identity fields (`server_name`) with `persist=True`, or every fresh process loads them with empty settings and zero capabilities.
 
 ## 7. Permissions (optional)
 

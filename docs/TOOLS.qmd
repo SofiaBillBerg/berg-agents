@@ -27,7 +27,7 @@ arrives in chat as an `error`-status message --- never as a traceback.
   | Memory (notebook)            | `../berg_agents/capabilities/context_capabilities.py`   | When the `Memory` capability is available                                           | Degrades to SQLite if `FileStore` fails                                   |
   | Step persistence / recall    | Same as above                                           | When both `StepPersistence` and `ConversationSearch` load                           | Requires runs DB write access                                             |
   | MCP toolsets                 | `{config}/mcp.json` (configurable)                      | At startup, per server                                                              | Kill-switch (`enabled: false`), runtime enable/disable, sensitive gate    |
-  | Skills                       | `BERG_AGENT_SKILLS`                                     | As deferred toolsets; body not attached to every call                               | Progressively loaded; tool metadata exposed as `berg-plugin-skill-*`      |
+  | Skills                       | `BERG_AGENT_SKILLS`                                     | As deferred toolsets; body not attached to every call                               | Progressively loaded by the harness `Skills` capability                |
   | Plugin tools                 | Enabled plugins that register `ToolCapability`          | Each turn (live state)                                                              | "Plugin OFF" removes them next turn; `POST /api/plugins/{id}/disable`     |
 
 On a given machine, confirm the exact tools by running
@@ -167,9 +167,9 @@ its transport + approval flag.
 
 `BERG_AGENT_SKILLS` is a JSON array of paths pointing at `SKILL.md`
 directories.
-Each skill is wrapped as a plugin (`berg-plugin-skill-*`) and
-exposed as a **deferred toolset** --- a guidance text telling the model how
-to load the body, without attaching it to every turn.
+Each skill is exposed as a **deferred toolset** by the harness's own
+`Skills` capability --- a guidance text telling the model how to load the
+body, without attaching it to every turn. A skill is not a plugin.
 This reduces token
 pressure while still giving access to heavy specialized prompts.
 They are
