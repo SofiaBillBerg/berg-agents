@@ -17,32 +17,16 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://gnu.org/licenses/agpl-3.0.html>.
 
-"""Server-side chat sessions, in the one durable database.
+"""Server-side chat sessions: the ``SessionStore`` adapter.
 
-Sessions are conversations, and a conversation is a chained, content-
-addressed list of messages with a record beside it — which is exactly
-what the harness's ``PostgresConversationStore`` keeps in berg's own
-Postgres (the ``agents`` database on :5434, the same one the durable
-run record and the step store live in). So there is one store and no
-second copy: the messages, the record's title and metadata, and the
-running usage and deferred tool requests all ride the same tables.
+One store — the harness's ``PostgresConversationStore`` on berg's own
+Postgres — behind berg's session API (``listing``/``get``/``save``/
+``name``/``delete``); this module is the only place that knows both
+shapes. A save walks the recorded chain's longest common prefix and
+writes the tail, so a replayed pass appends nothing.
 
-**The adapter is this module's job.** The protocol store is records and
-entries; the routes want berg's session API — ``listing``, ``get``,
-``save``, ``name``, ``delete``. :class:`SessionStore` is that
-translation, and it is the only place that knows both shapes. A save
-walks the recorded chain to its longest prefix the new list still
-begins with and writes only the tail after it, which is what makes a
-replayed pass (the same full conversation again) cost nothing.
-
-**Global, not per-project.** Sessions are user-owned, not repo-owned: a
-conversation started while working on one project must still open
-after the user switches projects.
-
-Session identity is a stable id that never changes — a session resumed
-days later keeps its id. Only the *title* evolves: ``project · date``
-at creation, with the first user text as its subtitle. Renames are
-explicit user titles and always win.
+Sessions are global, not per-project. Identity is stable; only the
+title evolves.
 """
 
 from __future__ import annotations

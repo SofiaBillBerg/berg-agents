@@ -69,18 +69,9 @@ logger = logging.getLogger(__name__)
 
 _MAX_EMPTY_STREAM_ATTEMPTS = 2
 
-#: Usage limits for one chat pass.
-#:
-#: A pass is one user turn, not the whole conversation: the session
-#: resumes as a NEW pass under the same task id, so this cap bounds one
-#: pass's model requests and never the session. The unbounded setting it
-#: replaces is how a model that re-plans identically each tool cycle ran
-#: until the user hit Stop — the loop was the model's, the missing bound
-#: was ours.
-#:
-#: HITL approval complements this and does not replace it: an approval
-#: card only appears when the model proposes a gated call, and a looping
-#: model that never proposes one has nothing for the user to approve.
+#: Usage limits for one chat pass — one user turn, not the session, which
+#: resumes as a new pass. Unbounded, a model that re-plans each tool
+#: cycle runs until the user hits Stop.
 _CHAT_USAGE_LIMITS = UsageLimits(request_limit=25)
 
 

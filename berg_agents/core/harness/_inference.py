@@ -51,7 +51,7 @@ import logging
 import re
 from typing import Any
 
-from berg_agents.agents.deps import AgentDeps
+from berg_agents.agent_utilities.deps import AgentDeps
 from berg_agents.core.interface import TaskComplexity
 
 logger = logging.getLogger(__name__)

@@ -71,7 +71,7 @@ def _deps_for(name: str, harness: Any) -> Any:
 
         return GuardianDeps()
     if name in {"implementation", "planner"}:
-        from berg_agents.agents.deps import AgentDeps
+        from berg_agents.agent_utilities.deps import AgentDeps
         from berg_agents.config.settings import get_settings
 
         return AgentDeps(workspace_root=get_settings().root_dir)

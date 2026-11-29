@@ -32,7 +32,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from berg_agents.agents.deps import AgentDeps
+from berg_agents.agent_utilities.deps import AgentDeps
 from berg_agents.tools.tool_spec import fill_tool_inventory
 
 logger = logging.getLogger(__name__)

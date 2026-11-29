@@ -15,25 +15,12 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://gnu.org/licenses/agpl-3.0.html>.
 
-"""The durable run's record, replayed as a chat turn's native event stream.
+"""The durable run's record, replayed as a chat turn's event stream.
 
-The chat surface's wire contract is pydantic-ai's own: the encoder in
-``delegation_stream`` turns a run's native events into the Vercel AI frames
-the browser reads. A durable run emits no live event stream — its record is
-snapshots and step events in Postgres — so this module rebuilds the stream
-from that record. Each poll diffs the newest snapshot against what has
-already been emitted and yields the same ``PartStartEvent`` /
-``PartDeltaEvent`` / ``PartEndEvent`` sequence a live run would have
-produced, closed by the turn's own outcome. Replay is then free: a second
-reader walks the same record from the start.
-
-``DurableRun`` is the facade the chat routes drive — subscribe, steer,
-answer, cancel, status — and it is the one engine behind the browser: there
-is no in-memory run to fall back to, and a reload, a second tab or a crash
-all rejoin through the record.
-
-Granularity is a property of the record, not a limit of this module: a
-snapshot is written per settled step, so a turn streams at step pace.
+The wire contract is pydantic-ai's native events; this module rebuilds
+them from the record (snapshots and step events in Postgres), so a
+reload or a second tab rejoins the same run. ``DurableRun`` is the
+facade the routes drive.
 """
 
 from __future__ import annotations
@@ -476,6 +463,64 @@ class DurableRun:
         else:
             return None
         return self.task_id
+
+    # ruff: ignore[no-self-use] - called on the parent session's facade,
+    # addressing the child task's own wait.
+    async def answer_delegated_question(
+        self, task_id: str, answer: str
+    ) -> bool:
+        """Answer the question a delegated peer is waiting on.
+
+        A delegated child is its own task, so its question is a wait on
+        its record; the answer rides the same delivery a gate decision
+        does. A child no longer parked takes no answer.
+
+        :param task_id: The delegated child's task id.
+        :param answer: The user's answer, verbatim.
+        :return: Whether the child was parked and took the answer.
+        """
+        from berg_agents.durable_layer import gate
+        from berg_agents.durable_layer.pgtask_host import (
+            answer_wait,
+            turn_state,
+        )
+
+        state = await turn_state(task_id)
+        if state["state"] != "waiting":
+            return False
+        await answer_wait(task_id, gate.user_message(answer))
+        return True
+
+    # ruff: ignore[no-self-use] - a method because the routes call it on
+    # the parent session's facade; it addresses the child task, not self.
+    async def message_delegated_task(self, task_id: str, message: str) -> bool:
+        """Steer a delegated peer with a message from the user.
+
+        :param task_id: The delegated child's task id.
+        :param message: What to tell it.
+        :return: Whether the child is running and took the message.
+        """
+        return await DurableRun(task_id).steer(message) is not None
+
+    # ruff: ignore[no-self-use] - same shape: called on the parent facade,
+    # addressing the child task.
+    async def cancel_delegated_task(
+        self, task_id: str, *, force: bool = False
+    ) -> bool:
+        """Stop a delegated peer.
+
+        :param task_id: The delegated child's task id.
+        :param force: Interrupt the current step instead of letting it
+            finish; kept for the wire's shape, a cancel is a cancel.
+        :return: Whether there was a live child to stop.
+        """
+        from berg_agents.durable_layer.pgtask_host import turn_state
+
+        state = await turn_state(task_id)
+        if state["state"] not in LIVE_TASK_STATES:
+            return False
+        await DurableRun(task_id).cancel("stopped by user")
+        return True
 
     async def answer(self, calls: dict[str, dict[str, Any]]) -> bool:
         """Answer the gate's parked calls, one decision per card.

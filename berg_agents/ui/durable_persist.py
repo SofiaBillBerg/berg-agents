@@ -15,23 +15,11 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://gnu.org/licenses/agpl-3.0.html>.
 
-"""Save a durable turn where the session machinery can find it.
+"""Persist a durable turn into its session's record and transcript.
 
-The in-memory engine persisted from the route's finish hook; the durable
-engine has no hook a reader watches — the task itself is the only thing
-guaranteed to run to the end, so persistence belongs to it. A turn with no
-browser attached still lands in the session's transcript, which is the
-property the process-local engine could never offer.
-
-The task id IS the session id — the chat surface adopts it from the run's
-response header — so the durable record and the transcript store name the
-same session, and a reload reads what the task already wrote.
-
-Known gap, deliberately not papered over: the JSONL audit log that the
-in-memory engine appended per turn needs a delta (the messages this turn
-produced), and a durable turn's snapshots carry the whole conversation.
-The transcript row below carries the full list, which is what the UI
-reloads; the Postgres durable record remains the audit trail.
+The task itself persists, because it is the only thing guaranteed to run
+to the end: a turn with no browser attached still lands. The task id IS
+the session id, so the record and the transcript name one session.
 """
 
 from __future__ import annotations

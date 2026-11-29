@@ -1,15 +1,9 @@
-"""Berg's durable turn host on pgtask.
+"""Berg's durable turn host on pgtask: one task per turn.
 
-One task per turn. The agent runs inside a pgtask task, so every model
-request and tool call is checkpointed in Postgres and a crashed worker
-resumes from the last step instead of paying for the same work twice.
-Step Persistence rides alongside, so every turn also leaves a continuable
-snapshot, an append-only step trail and a tool-effect ledger: a run can be
-continued or forked later, in this process or another one.
-
-The host is one path: the agent is the registry's own agent, built through
-the same builders every other caller uses, with the two capabilities added
-for the run that needs them.
+The agent runs inside a pgtask task, so a crashed worker resumes from
+the last checkpointed step. Step Persistence rides alongside, leaving a
+continuable snapshot, step trail and tool-effect ledger per run. The
+agent is the registry's own, built through the shared builders.
 """
 
 from __future__ import annotations
@@ -38,14 +32,9 @@ def host_dsn() -> str:
 _host: dict[str, Any] = {}
 
 
-#: How long a task's lease lasts. The default (30s) lapses mid-unit on
-#: this workload: one model request against a local model, or one MCP
-#: handshake (a stdio spawn plus protocol init), can outrun it — and a
-#: lapsed lease mid-unit fails the unit with "task lease is no longer
-#: active", which the resilient MCP wrapper then swallows into a hidden
-#: server whose tools the model was already promised. Five minutes
-#: bounds a dead worker's detection at a delay we can accept; a lapsed
-#: lease on healthy work is a correctness bug.
+#: Task lease. The 30s default lapses mid-unit here — a local model
+#: request or an MCP handshake outruns it — and a lapsed lease fails the
+#: unit it was keeping alive.
 TASK_LEASE_SECONDS = 300.0
 
 
@@ -507,8 +496,8 @@ async def _build_agent(
             plugin_tools=plugin_tools,
         )
     else:
+        from berg_agents.agent_utilities.deps import AgentDeps
         from berg_agents.agents.chat_agent import build_chat_agent
-        from berg_agents.agents.deps import AgentDeps
         from berg_agents.config.settings import get_settings
 
         agent = build_chat_agent(
@@ -524,7 +513,7 @@ async def _build_agent(
     else:
         # The chat agent's tools read the workspace root from their deps,
         # so it is always supplied here, exactly as the chat route did.
-        from berg_agents.agents.deps import AgentDeps
+        from berg_agents.agent_utilities.deps import AgentDeps
         from berg_agents.config.settings import get_settings
 
         deps = AgentDeps(

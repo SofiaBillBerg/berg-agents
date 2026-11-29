@@ -27,6 +27,9 @@ import bites at module load time.
 
 from __future__ import annotations
 
+# Order: factory first (pre-loads core.interface via core.__init__),
+# then guardian, implementation, planner, curator.
+from berg_agents.agent_utilities.factory import DEFAULT_SYSTEM_PROMPT
 from berg_agents.agents.curator import (
     build_update_plan,
     curate_task,
@@ -34,10 +37,6 @@ from berg_agents.agents.curator import (
     determine_actions,
     should_run_curator,
 )
-
-# Order: factory first (pre-loads core.interface via core.__init__),
-# then guardian, implementation, planner, curator.
-from berg_agents.agents.factory import DEFAULT_SYSTEM_PROMPT
 from berg_agents.agents.guardian import (
     GuardianDecision,
     GuardianDeps,

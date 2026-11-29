@@ -17,12 +17,8 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://gnu.org/licenses/agpl-3.0.html>.
 
-"""Harness package - re-exports.
+"""Harness package - re-exports :class:`Harness` from ``harness.py``."""
 
-The public surface is :class:`Harness` from the orchestrator module.
-API schema types live in :mod:`berg_agents.ui.schemas`.
-"""
-
-from berg_agents.core.harness.orchestrator import Harness
+from berg_agents.core.harness.harness import Harness
 
 __all__ = ["Harness"]

@@ -38,7 +38,7 @@ from pathlib import Path
 import threading
 from typing import Any, Literal, cast
 
-from berg_agents.agents.deps import AgentDeps, FileChange
+from berg_agents.agent_utilities.deps import AgentDeps, FileChange
 from berg_agents.capabilities.registry import ToolCatalog
 from berg_agents.capabilities.turn_shape import build_turn_shape_capability
 from berg_agents.config.settings import TOOL_SELECTION_BLOCK, get_settings

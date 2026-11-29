@@ -18,11 +18,8 @@ from typing import Any
 class StaleAnswerError(Exception):
     """A request answered something that is no longer waiting for it.
 
-    The chat client re-sends its body on every stream reconnect, so an
-    answer can arrive for a gate that has already taken its decision —
-    or a send can arrive with nothing in it. Both are the client racing
-    a run that moved on, not errors: the routes answer 409 with
-    ``stale: true`` and the client expires the card and stops.
+    The client re-sends its body on every stream reconnect, so an answer
+    can race a run that moved on. The routes answer 409 ``stale``.
     """
 
 

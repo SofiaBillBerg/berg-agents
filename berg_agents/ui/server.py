@@ -95,7 +95,7 @@ async def _lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         # registry so /api/agents lists them and /api/agents/active selects
         # them. Failure-isolated by design: a malformed spec is logged and
         # skipped, never allowed to stop the server.
-        from berg_agents.agents.specs import register_spec_agents
+        from berg_agents.agent_utilities.specs import register_spec_agents
 
         register_spec_agents(app.state.harness)
         # Runtime capability authoring: the chat endpoint needs the live
