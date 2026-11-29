@@ -302,8 +302,11 @@ class AskUserRepair(AbstractCapability):
     rejects, and a rejected header should not cost the user the turn.
     """
 
-    def __init__(  # ruff: ignore[builtin-argument-shadowing] - the capability API's name
-        self, *, id: str | None = None
+    def __init__(
+        self,
+        *,
+        # ruff: ignore[builtin-argument-shadowing] - the capability API's name
+        id: str | None = None,
     ) -> None:
         """Store the durable identity this capability binds under.
 

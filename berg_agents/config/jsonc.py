@@ -38,6 +38,34 @@ from pathlib import Path
 from typing import Any
 
 
+def _skip_trivia(text: str, start: int) -> int:
+    """Skip whitespace and comments from *start*; return the next real char.
+
+    A trailing comma is only trailing when nothing but whitespace and
+    comments stands between it and the closing bracket, so the JSONC
+    convenience has to survive commented-out lines in between.
+    """
+    n = len(text)
+    j = start
+    while j < n:
+        if text[j] in " \t\r\n":
+            j += 1
+            continue
+        if text[j] == "/" and j + 1 < n and text[j + 1] == "/":
+            j += 2
+            while j < n and text[j] not in "\r\n":
+                j += 1
+            continue
+        if text[j] == "/" and j + 1 < n and text[j + 1] == "*":
+            j += 2
+            while j + 1 < n and not (text[j] == "*" and text[j + 1] == "/"):
+                j += 1
+            j += 2
+            continue
+        break
+    return j
+
+
 def strip_comments(text: str) -> str:
     """Remove ``//`` line comments and ``/* ... */`` block comments.
 
@@ -85,29 +113,8 @@ def strip_comments(text: str) -> str:
             i += 2  # consume the closing "*/"
             continue
 
-        if (
-            ch == ","
-        ):  # trailing comma before } or ] -> drop it (skip whitespace + comments)
-            j = i + 1
-            # Skip whitespace and comments (// line, /* block) before checking for } / ]
-            while j < n:
-                if text[j] in " \t\r\n":
-                    j += 1
-                    continue
-                if text[j] == "/" and j + 1 < n and text[j + 1] == "/":
-                    j += 2
-                    while j < n and text[j] not in "\r\n":
-                        j += 1
-                    continue
-                if text[j] == "/" and j + 1 < n and text[j + 1] == "*":
-                    j += 2
-                    while j + 1 < n and not (
-                        text[j] == "*" and text[j + 1] == "/"
-                    ):
-                        j += 1
-                    j += 2
-                    continue
-                break
+        if ch == ",":  # trailing comma before } or ] -> drop it
+            j = _skip_trivia(text, i + 1)
             if j < n and text[j] in "}]":
                 i += 1
                 continue

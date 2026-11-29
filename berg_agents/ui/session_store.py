@@ -41,32 +41,17 @@ from uuid import uuid4
 
 from berg_agents.config.paths import project_name as paths_project_name
 from berg_agents.config.paths import resolve_config_dir, session_db
+from pydantic_ai.conversation_store import (
+    ConversationConflict,
+    ConversationEntry,
+    ConversationRecord,
+)
+from pydantic_ai_harness.conversation_store import PostgresConversationStore
 
 logger = logging.getLogger(__name__)
 
 #: The one session database, under the **global** config dir.
 SESSION_DB_NAME = session_db().name
-
-try:
-    # The conversation store is Postgres — berg's own database on :5434,
-    # the same one the durable run record and the step store live in. The
-    # harness store is the protocol level (records + chained entries), so
-    # the adapter below translates berg's session API onto it: the six
-    # methods the routes call, the entry-chain append, and the metadata
-    # that carries title, subtitle, workspace, model and outcome.
-    from pydantic_ai.conversation_store import (
-        ConversationConflict,
-        ConversationDetails,
-        ConversationEntry,
-        ConversationRecord,
-    )
-    from pydantic_ai_harness.conversation_store import PostgresConversationStore
-except ImportError:  # pragma: no cover - harness optional at import time
-    ConversationConflict = None  # type: ignore[assignment,misc]
-    ConversationDetails = None  # type: ignore[assignment,misc]
-    ConversationEntry = None  # type: ignore[assignment,misc]
-    ConversationRecord = None  # type: ignore[assignment,misc]
-    PostgresConversationStore = None  # type: ignore[assignment,misc]
 
 #: Session ids must stay narrow (they become filenames/keys). The cap is
 #: sized for a id that names its project: a 32-character unique part, the

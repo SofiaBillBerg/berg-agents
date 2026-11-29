@@ -49,7 +49,6 @@ from pydantic_ai.capabilities import AbstractCapability
 
 if TYPE_CHECKING:
     from pydantic_ai import ModelRequestContext, RunContext
-    from pydantic_ai.models import ModelRequestContext
     from pydantic_ai.tools import ToolDefinition
 
 logger = logging.getLogger(__name__)

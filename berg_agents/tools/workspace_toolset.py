@@ -317,9 +317,12 @@ class WorkspaceToolset(WrapperToolset[None]):
     constructor to take its fields. Tool population therefore happens in
     :meth:`staged`, not in ``__post_init__`` — a re-construction must not
     add berg's tools twice.
+
+    ``wrapped`` is inherited, not redeclared: the parent types it as
+    ``AbstractToolset`` because its own ``for_run`` may swap in a
+    different toolset, and narrowing the field would refuse that write.
     """
 
-    wrapped: FunctionToolset[None]
     root_dir: str = "."
     read_only: bool = False
     allow_shell: bool = True
@@ -391,7 +394,6 @@ class WorkspaceToolset(WrapperToolset[None]):
             write a plan would otherwise hand back prose that the
             implementer has to guess at, which is the seam this replaced.
         """
-        extra: FunctionToolset[None] = FunctionToolset(id=STAGED_TOOLSET_ID)
         if allow_shell and not read_only:
             extra.add_function(
                 run_command_tool(root_dir),

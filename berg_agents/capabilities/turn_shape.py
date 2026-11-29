@@ -60,6 +60,9 @@ from pydantic_ai.messages import ToolReturnPart
 
 logger = logging.getLogger(__name__)
 
+#: Adjacent user-prompt requests that must exist before folding is worth it.
+_MIN_FOLD_REQUESTS = 2
+
 #: A request needs at least this many user prompt parts before a merge is
 #: worth doing — one part is already the shape providers want.
 _MIN_USER_PARTS = 2
@@ -211,8 +214,8 @@ def _merge_adjacent(messages: list[ModelMessage]) -> list[ModelMessage]:
             carried.extend(texts)
             lookahead += 1
 
-        # Fewer than 2 adjacent user-prompt requests -> nothing to fold
-        if lookahead - index < 2:
+        # Fewer than two adjacent user-prompt requests -> nothing to fold
+        if lookahead - index < _MIN_FOLD_REQUESTS:
             out.append(current)
             index += 1
             continue

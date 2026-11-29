@@ -26,7 +26,6 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
-from functools import cached_property
 import logging
 from typing import Any
 
@@ -95,17 +94,25 @@ class BergVercelAIAdapter(VercelAIAdapter):
     same channel approvals use, so one resume answers both kinds.
     """
 
-    @cached_property
-    def deferred_tool_results(self) -> DeferredToolResults | None:
-        """Build the "resume" payload from the answered approval parts or question answers.
+    @staticmethod
+    def deferred_tool_results_from(
+        run_input: Any,
+    ) -> DeferredToolResults | None:
+        """Build the "resume" payload from a parsed run input's answered parts.
 
-        :return: Deferred results for every answered approval or question in the
-            incoming request, or ``None`` when it carries no answers.
+        Split off the cached property so a caller holding only the parsed
+        body — no agent, never running one — can read the answers without
+        constructing an adapter whose ``agent`` field is required by type
+        and unused by this parse.
+
+        :param run_input: The parsed Vercel AI request body.
+        :return: Deferred results for every answered approval or question
+            in it, or ``None`` when it carries no answers.
         """
         approvals: dict[str, ToolApproved | ToolDenied | bool] = {}
         calls: dict[str, Any] = {}
 
-        for msg in self.run_input.messages:
+        for msg in run_input.messages:
             if msg.role != "assistant":
                 continue
             for part in msg.parts:
@@ -615,7 +622,7 @@ def _history_from_body(body: bytes, announce: bool = False) -> list[Any] | None:
     """
     try:
         adapter = BergVercelAIAdapter.build_run_input(body)
-        messages = BergVercelAIAdapter(agent=None, run_input=adapter).messages
+        messages = BergVercelAIAdapter.load_messages(adapter.messages)
     except Exception as exc:
         logger.warning("resume history skipped: %s", exc)
         return None
@@ -643,7 +650,7 @@ def _has_pending_tool_call(body: bytes) -> bool:
     """
     try:
         adapter = BergVercelAIAdapter.build_run_input(body)
-        messages = BergVercelAIAdapter(agent=None, run_input=adapter).messages
+        messages = BergVercelAIAdapter.load_messages(adapter.messages)
     except Exception:
         # Unreadable body: let the run decide, its error is the honest one.
         return True
@@ -713,8 +720,7 @@ def _deferred_from_body(body: bytes) -> DeferredToolResults | None:
     """
     try:
         adapter = BergVercelAIAdapter.build_run_input(body)
-        answered = BergVercelAIAdapter(agent=None, run_input=adapter)
-        return answered.deferred_tool_results
+        return BergVercelAIAdapter.deferred_tool_results_from(adapter)
     except Exception as exc:
         logger.warning("deferred parse skipped: %s", exc)
         return None
@@ -1064,7 +1070,7 @@ async def _answer_delegated_question(request: Request) -> Response:
     :return: Success dict, or a JSON error response.
     """
     session_id = request.query_params.get("session")
-    run = _live_delegation_run(session_id)
+    run = await _live_delegation_run(session_id)
     try:
         body = await request.json()
     except Exception:
@@ -1085,7 +1091,7 @@ async def _answer_delegated_question(request: Request) -> Response:
                 "detail": "No live run is holding that question",
                 "stale": True},
         )
-    if not run.answer_delegated_question(task_id, answer):
+    if not await run.answer_delegated_question(task_id, answer):
         return JSONResponse(
             status_code=409,
             content={
@@ -1116,7 +1122,7 @@ async def _delegated_task_action(request: Request, action: str) -> Response:
     :return: Success or a JSON error response.
     """
     session_id = request.query_params.get("session")
-    run = _live_delegation_run(session_id)
+    run = await _live_delegation_run(session_id)
     try:
         body = await request.json()
     except Exception:
@@ -1142,7 +1148,7 @@ async def _delegated_task_action(request: Request, action: str) -> Response:
             return JSONResponse(
                 status_code=400, content={"detail": "message is required"}
             )
-        if not run.message_delegated_task(task_id, message):
+        if not await run.message_delegated_task(task_id, message):
             return JSONResponse(
                 status_code=409,
                 content={

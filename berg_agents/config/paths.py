@@ -41,19 +41,22 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-#: Checkout root of the berg_agents package (this file is
-#: berg_agents/config/paths.py → up two).
-_PROJECT_ROOT = Path(__file__).resolve().parents[2]
-
 #: Directory names, in precedence order, that may hold project config.
 _PROJECT_DIR_NAMES = (".berg-config", ".berg-agents")
 
 #: Name used when creating a fresh global directory.
 _GLOBAL_DIR_NAME = ".berg-agents"
 
+#: Environment variable that names the project root. NEVER derived from
+#: ``__file__``: an installed wheel has no checkout around it, so a path
+#: relative to this module would resolve inside site-packages and describe
+#: a project that is not the one running.
+ROOT_DIR_ENV = "BERG_AGENT_ROOT_DIR"
 
-#: Environment variable that names the plugin checkout directory. Set it when
-#: the plugins live anywhere other than ``<project_root>/berg_plugins``.
+
+#: Environment variable that names the plugin directories as a LIST, in
+#: precedence order. Every entry is scanned (``berg_plugins`` first), so a
+#: global install and a project install both load.
 def plugins_dir() -> Path:
     """The plugins directory to MOUNT statically.
 
@@ -68,26 +71,68 @@ def plugins_dir() -> Path:
 
 
 def project_root() -> Path:
-    """The checkout root (parent of the ``berg_agents`` package)."""
-    return _PROJECT_ROOT
+    """The project root: ``BERG_AGENT_ROOT_DIR``, else this process's CWD.
+
+    The CWD is the answer, not ``Path(__file__).parents[2]``: berg runs
+    from the project it is working on (``make`` targets, ``uv run``), so
+    the CWD names that project and a wheel install names site-packages.
+    A configured root always wins.
+    """
+    override = (os.environ.get(ROOT_DIR_ENV) or "").strip()
+    if override:
+        return resolve_against_cwd(Path(override).expanduser())
+    configured = _configured_root_dir()
+    if configured:
+        return resolve_against_cwd(Path(configured).expanduser())
+    return resolve_root(None)
+
+
+def _configured_root_dir() -> str | None:
+    """A literal ``BERG_AGENT_ROOT_DIR`` from the project's own config.
+
+    The config file is searched for by walking up from the CWD — never
+    from this module — so berg reads the config of the project it runs
+    in. An ``${env:...}`` reference is skipped: it forwards to the
+    environment, which :func:`project_root` already consulted.
+    """
+    for directory in [Path.cwd().resolve(), *Path.cwd().resolve().parents]:
+        for name in _PROJECT_DIR_NAMES:
+            candidate = directory / name / "bergagents.jsonc"
+            if not candidate.is_file():
+                continue
+            try:
+                from berg_agents.config.jsonc import loads
+
+                value = str(
+                    loads(candidate.read_text(encoding="utf-8")).get(
+                        ROOT_DIR_ENV
+                    )
+                    or ""
+                )
+            except Exception as exc:  # ruff: ignore[blind-except] - unreadable config
+                logger.debug("Config %s unreadable: %s", candidate, exc)
+                continue
+            value = value.strip()
+            if value and not value.startswith("${"):
+                return value
+    return None
 
 
 def global_config_dir() -> Path:
-    """The config dir for process-global state.
+    """The global shared config dir (``~/.berg-agents``).
 
     NOT :func:`resolve_config_dir`: resolving would pick a project's
     ``.berg-agents/`` when one exists, which copies global state
     (sessions) inside each repo and hides it from every other project.
-    ``BERG_AGENTS_CONFIG_DIR`` still overrides.
-    """
-    """The global shared config dir (``~/.berg-agents``).
-
-    The project overlay (:func:`resolve_config_dir`) shadows this per
-    section; the Shared Context layer reads both, so this is the one
-    place the global location is defined.
+    The project overlay shadows this per section, and the Shared Context
+    layer reads both, so this is the one place the global location is
+    defined. ``BERG_AGENTS_CONFIG_DIR`` still overrides.
 
     :return: Absolute path to the global config dir.
     """
+    override = (os.environ.get("BERG_AGENTS_CONFIG_DIR") or "").strip()
+    if override:
+        return resolve_against_cwd(Path(override).expanduser())
     return Path.home() / _GLOBAL_DIR_NAME
 
 
@@ -105,7 +150,7 @@ def resolve_config_dir(root: str | Path | None = None) -> Path:
     if override:
         return resolve_against_cwd(Path(override).expanduser())
 
-    base = _PROJECT_ROOT if root is None else Path(root).expanduser().resolve()
+    base = project_root() if root is None else Path(root).expanduser().resolve()
 
     # 2-3. Existing project layout, in precedence order.
     for name in _PROJECT_DIR_NAMES:
@@ -244,7 +289,15 @@ def skills_dirs() -> list[Path]:
 
 
 def plugins_dirs() -> list[Path]:
-    """The plugin directories, global first, project after."""
+    """The directories a USER installs plugins into, global first.
+
+    Deliberately NOT a checkout-relative path: a plugin is an installed
+    package that depends on berg-agents, never the reverse. berg names no
+    plugin's location — a plugin declares its ``berg_plugins`` entry point
+    and lands here only when someone installs it (see the ``dev-usage``
+    extra). Naming a plugin's source tree here would make berg depend on
+    a package that depends on berg.
+    """
     return search_path(
         "BERG_AGENT_PLUGINS_DIR",
         ["~/.berg-agents/plugins", ".berg-agents/plugins"],

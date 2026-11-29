@@ -96,8 +96,12 @@ class DelegationApprovalGate(AbstractCapability[Any]):
         gating off) runs without a card.
     """
 
-    def __init__(  # ruff: ignore[builtin-argument-shadowing] - the capability API's name
-        self, *, enabled: bool = True, id: str | None = None
+    def __init__(
+        self,
+        *,
+        enabled: bool = True,
+        # ruff: ignore[builtin-argument-shadowing] - the capability API's name
+        id: str | None = None,
     ) -> None:
         """Store whether the gate asks.
 

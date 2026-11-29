@@ -94,8 +94,11 @@ def _load_config() -> dict[str, Any]:
     return servers if isinstance(servers, dict) else {}
 
 
-_CACHE: dict[str, Any] = {}
-_LAST_NAMES: list[str] = []
+#: Module-level cache holders, kept in one dict so no global statement
+#: is needed to rebind them.
+_CACHE_KEY = "cache"
+_NAMES_KEY = "names"
+_STATE: dict[str, Any] = {_CACHE_KEY: {}, _NAMES_KEY: []}
 
 
 class _ResilientToolset(WrapperToolset[None]):
@@ -174,6 +177,68 @@ def list_servers() -> list[dict[str, Any]]:
     ]
 
 
+def _transport_for(name: str, entry: Any) -> Any:
+    """The client transport one MCP server's config names.
+
+    keep_alive is the fastmcp default (True); set it explicitly so a stdio
+    subprocess survives between runs instead of respawning per chat
+    message. Returns None when the entry names no usable transport.
+    """
+    from pydantic_ai.mcp import StdioTransport, StreamableHttpTransport
+
+    server_type = str(entry.get("type", "")).strip().lower()
+    if server_type == "remote" and entry.get("url"):
+        headers = _expand(entry.get("headers") or None)
+        return StreamableHttpTransport(
+            url=str(entry["url"]),
+            headers=headers if isinstance(headers, dict) else None,
+        )
+    if server_type == "local" and entry.get("command"):
+        command = [_expand(c) for c in entry["command"]]
+        command = [str(c) for c in command if str(c)]
+        if not command:
+            raise ValueError("empty command")
+        env = _expand(entry.get("environment") or entry.get("env"))
+        return StdioTransport(
+            command=command[0],
+            args=command[1:],
+            env=env if isinstance(env, dict) else None,
+            keep_alive=True,
+        )
+    logger.warning("MCP server %r has no usable transport, skipping", name)
+    return None
+
+
+def _build_one_toolset(name: str, entry: Any) -> Any:
+    """Build one MCP server's toolset, or None when it cannot be built.
+
+    A server that dies between build and run (cold stdio races, revoked
+    keys, dropped tunnels) degrades to "no tools from this server" —
+    never a failed turn — so the caller logs and moves on.
+    """
+    from berg_agents.tools.mcp import is_sensitive_server
+    from pydantic_ai.mcp import MCPToolset
+
+    try:
+        client = _transport_for(name, entry)
+        if client is None:
+            return None
+        toolset = MCPToolset(
+            client, id=f"mcp-{name}", tool_error_behavior="failed"
+        )
+        if is_sensitive_server(name):
+            toolset = toolset.approval_required()
+        # PrefixedToolset joins as f"{prefix}_{tool}", so a single
+        # trailing underscore yields the documented mcp_<srv>__<tool>.
+        toolset = toolset.prefixed(f"mcp_{name}_")
+        # A dead server degrades here rather than in the caller: this is
+        # where the transport was just built.
+        return _ResilientToolset(toolset)
+    except Exception as exc:
+        logger.warning("MCP server %r unavailable, skipping: %s", name, exc)
+        return None
+
+
 def build_mcp_toolsets(
     *, refresh: bool = False, exclude: frozenset[str] = frozenset()
 ) -> list[Any]:
@@ -198,17 +263,10 @@ def build_mcp_toolsets(
         no rebuild and never disturbs live transports.
     :return: Toolsets ready for ``Agent(toolsets=[...])``.
     """
-    from berg_agents.tools.mcp import is_sensitive_server
-    from pydantic_ai.mcp import (
-        MCPToolset,
-        StdioTransport,
-        StreamableHttpTransport,
-    )
-
-    global _CACHE, _LAST_NAMES
-    if _CACHE and not refresh:
+    cache = _STATE[_CACHE_KEY]
+    if cache and not refresh:
         # NOTE: Exclusion filters the cached build (see docstring).
-        return [ts for name, ts in _CACHE.items() if name not in exclude]
+        return [ts for name, ts in cache.items() if name not in exclude]
 
     toolsets: dict[str, Any] = {}
     for name, entry in _load_config().items():
@@ -217,52 +275,13 @@ def build_mcp_toolsets(
         # NOTE: No config `enabled` check here — enablement is plugin
         # state (see docstring); the loader syncs config-off servers
         # to disabled plugins at warmup.
-        try:
-            server_type = str(entry.get("type", "")).strip().lower()
-            if server_type == "remote" and entry.get("url"):
-                headers = _expand(entry.get("headers") or None)
-                client = StreamableHttpTransport(
-                    url=str(entry["url"]),
-                    headers=headers if isinstance(headers, dict) else None,
-                )
-            elif server_type == "local" and entry.get("command"):
-                command = [_expand(c) for c in entry["command"]]
-                command = [str(c) for c in command if str(c)]
-                if not command:
-                    raise ValueError("empty command")
-                env = _expand(entry.get("environment") or entry.get("env"))
-                # keep_alive is the fastmcp default (True); set it
-                # explicitly so the subprocess survives between runs
-                # instead of respawning per chat message.
-                client = StdioTransport(
-                    command=command[0],
-                    args=command[1:],
-                    env=env if isinstance(env, dict) else None,
-                    keep_alive=True,
-                )
-            else:
-                logger.warning(
-                    "MCP server %r has no usable transport, skipping", name
-                )
-                continue
-            toolset = MCPToolset(
-                client, id=f"mcp-{name}", tool_error_behavior="failed"
-            )
-            if is_sensitive_server(name):
-                toolset = toolset.approval_required()
-            # PrefixedToolset joins as f"{prefix}_{tool}", so a single
-            # trailing underscore yields the documented mcp_<srv>__<tool>.
-            toolset = toolset.prefixed(f"mcp_{name}_")
-            # A server that dies between build and run (cold stdio
-            # races, revoked keys, dropped tunnels) must degrade to
-            # "no tools from this server", never fail the whole turn.
-            toolset = _ResilientToolset(toolset)
-            toolsets[name] = toolset
-            logger.info("MCP toolset ready: %s", name)
-        except Exception as exc:
-            logger.warning("MCP server %r unavailable, skipping: %s", name, exc)
-    _CACHE = toolsets
-    _LAST_NAMES = sorted(toolsets)
+        built = _build_one_toolset(name, entry)
+        if built is None:
+            continue
+        toolsets[name] = built
+        logger.info("MCP toolset ready: %s", name)
+    _STATE[_CACHE_KEY] = toolsets
+    _STATE[_NAMES_KEY] = sorted(toolsets)
     if exclude:
         return [ts for name, ts in toolsets.items() if name not in exclude]
     return list(toolsets.values())
@@ -270,7 +289,7 @@ def build_mcp_toolsets(
 
 def mcp_toolset_names() -> list[str]:
     """Names from the most recent build (for diagnostics)."""
-    return list(_LAST_NAMES)
+    return list(_STATE[_NAMES_KEY])
 
 
 def named_mcp_toolsets() -> list[tuple[str, Any]]:
@@ -285,7 +304,7 @@ def named_mcp_toolsets() -> list[tuple[str, Any]]:
     :return: ``[(server_name, toolset), ...]``.
     """
     build_mcp_toolsets()
-    return list(_CACHE.items())
+    return list(_STATE[_CACHE_KEY].items())
 
 
 __all__ = ["build_mcp_toolsets", "mcp_toolset_names", "named_mcp_toolsets"]

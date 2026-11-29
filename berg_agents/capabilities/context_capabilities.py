@@ -262,11 +262,7 @@ def _config_dir(root_dir: Path) -> Path:
     :param root_dir: Explicit root; defaults to this checkout.
     :return: Absolute config directory path.
     """
-    from berg_agents.config.paths import (
-        memory_db,
-        project_root,
-        resolve_config_dir,
-    )
+    from berg_agents.config.paths import project_root, resolve_config_dir
 
     return resolve_config_dir(root_dir or project_root())
 
@@ -496,6 +492,7 @@ def build_memory_capability(root_dir: Path) -> Any:
             "File-backed memory unavailable (%s); falling back to SQLite", exc
         )
     try:
+        from berg_agents.config.paths import memory_db
         from pydantic_ai_harness.memory import Memory, SqliteMemoryStore
 
         database = memory_db(root_dir)

@@ -34,12 +34,12 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from berg_agents.config.paths import plugins_dir, web_dist
+from berg_agents.config.paths import web_dist
 from berg_agents.config.settings import get_settings
 from berg_agents.core.harness import Harness
 from berg_agents.ui.routes import create_router
 from berg_agents.ui.sessions import SessionManager
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -52,26 +52,75 @@ logger = logging.getLogger(__name__)
 _WEB_DIST = web_dist()
 
 
-def _mount_plugin_assets(app: Any) -> None:
-    """Serve each plugin's built UI bundle at ``/berg-plugins/<dir>/``.
+def _plugin_asset_file(folder: str, path: str) -> Path | None:
+    """One asset inside a plugin's own folder, or None when it is not there.
 
-    The bridge is config-driven: the manifest declares a built entry
-    (``ui.entry``), the browser loads it from this URL, and the host
-    never imports plugin source. Mounts the whole ``berg_plugins``
-    directory so installing a plugin needs no host change.
+    Kept out of the handler so the blocking pathlib work runs on a worker
+    thread, and so the containment rule — a client-supplied ``../`` must
+    not read outside the plugin's folder — is checked in one place.
+
+    :param folder: The plugin's asset folder, from its manifest.
+    :param path: Asset path inside it, as the client asked for it.
+    :return: The resolved file, or None when missing or outside.
     """
-    if not plugins_dir().is_dir():
-        logger.warning(
-            "Plugin directory %s missing; no plugin UI assets served.",
-            plugins_dir(),
-        )
-        return
-    app.mount(
-        "/berg-plugins",
-        StaticFiles(directory=plugins_dir()),
+    root = Path(folder).resolve()
+    candidate = (root / path).resolve()
+    if candidate.is_file() and root in candidate.parents:
+        return candidate
+    return None
+
+
+def _register_plugin_asset_route(app: Any) -> None:
+    """Serve each plugin's built UI bundle from the plugin's OWN folder.
+
+    One route, not one static mount: the plugin's registry entry names
+    the folder its manifest lives in, and that folder is where the
+    manifest says the built bundle sits (``ui.entry``). The host
+    therefore knows no plugin's location — a plugin found in a checkout
+    directory and a plugin installed as a package are served by the
+    same code, and installing a plugin needs no host change.
+
+    A route rather than a mount because mounts are matched in
+    registration order: this must be registered before the ``/``
+    catch-all, and the registry is only warm after the lifespan runs,
+    which is later than any mount could be added.
+    """
+
+    async def plugin_asset(plugin_id: str, path: str) -> Any:
+        """One file from one plugin's declared asset folder.
+
+        :param plugin_id: Plugin id from the URL.
+        :param path: Asset path inside the plugin's folder.
+        :return: The file, or 404 when it does not exist.
+        """
+        from plugin_system import get_plugin_manager
+
+        try:
+            manager = get_plugin_manager()
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        entry = manager.registry.get(plugin_id)
+        folder = getattr(entry.metadata, "path", None) if entry else None
+        if folder is None:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Plugin '{plugin_id}' is not loaded or ships no assets",
+            )
+        candidate = await asyncio.to_thread(_plugin_asset_file, folder, path)
+        if candidate is None:
+            raise HTTPException(
+                status_code=404,
+                detail=f"No asset '{path}' on plugin {plugin_id}",
+            )
+        return FileResponse(candidate, headers={"Cache-Control": "no-cache"})
+
+    app.add_api_route(
+        "/berg-plugins/{plugin_id}/{path:path}",
+        plugin_asset,
+        methods=["GET"],
         name="berg-plugins",
     )
-    logger.info("Plugin UI assets mounted at /berg-plugins")
+    logger.info("Plugin UI assets served per plugin at /berg-plugins/<id>/")
 
 
 @asynccontextmanager
@@ -334,7 +383,7 @@ def create_app(
     # Starlette matches mounts in registration order, so a later "/"
     # would swallow /berg-plugins/* and look for it inside the webapp
     # dist (observed as a 404 for a bundle that exists on disk).
-    _mount_plugin_assets(app)
+    _register_plugin_asset_route(app)
 
     # DEPRECATED (2026-11-12) — retained intentionally, not yet removed.
     #
@@ -350,7 +399,7 @@ def create_app(
     # being served by FastAPI.
     #
     # The rest of this module is NOT deprecated: `create_app` is imported by
-    # `berg_agents/app.py`, and `_mount_plugin_assets` above is still live.
+    # `berg_agents/app.py`, and `_register_plugin_asset_route` above is still live.
     if _WEB_DIST.joinpath("index.html").is_file():
         # Production UI on the same origin (single :8001).
         # Mounted after the API router so /api/* always wins.

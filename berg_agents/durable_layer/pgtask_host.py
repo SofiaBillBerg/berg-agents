@@ -563,7 +563,7 @@ async def run_turn(task: Task, payload: dict[str, Any]) -> dict[str, Any]:
     outcome: Any = None
     decisions: dict[str, Any] | None = None
     park = 0
-    detail = ""
+    detail: str = ""
     try:  # ruff: ignore[too-many-statements-in-try-clause] - the turn loop
         while True:
             # Steers are a DURABLE read: taken-and-cleared, recorded as this
@@ -683,7 +683,7 @@ async def run_session(task: Task, payload: dict[str, Any]) -> dict[str, Any]:
     input_park = 0
     outcome: Any = None
 
-    detail = ""
+    detail: str = ""
     try:  # ruff: ignore[too-many-statements-in-try-clause] - the session loop
         for turn in range(MAX_SESSION_TURNS):
             steers = await task.step("steers", _read_steers)
