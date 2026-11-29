@@ -45,7 +45,7 @@ to Ollama/OpenAI-compatible endpoints):
     ``search_memory``/``delete_memory`` tools plus a bounded
     ``MEMORY.md`` block injected beside the latest user prompt.
 ``StepPersistence`` + ``ConversationSearch``
-    Snapshot every settled step into SQLite and let the model recall
+    Snapshot every settled step into Postgres and let the model recall
     prior turns by keyword, including turns compaction dropped.
 
 Ordering is load-bearing. Compaction must be registered BEFORE ``Memory``:
@@ -55,9 +55,9 @@ discarded by it.
 
 Stores live under the project's resolved config directory
 (``.berg-agents/``), following the same single-source rule as everything
-else. ``SqliteMemoryStore`` is used rather than ``FileMemoryStore`` because the
-chat agent has no workspace backend, and ``FileMemoryStore`` without one fails
-at run start.
+else. Memory is ``FileMemoryStore`` — plain Markdown you can read, grep
+and edit — over a ``LocalWorkspaceBackend`` pinned to that directory, so it
+resolves the same way wherever the agent happens to be working.
 """
 
 from __future__ import annotations
@@ -457,8 +457,8 @@ def build_memory_capability(root_dir: Path) -> Any:
     workspace's permissions rather than the run's, so no separate
     ``LocalWorkspace`` capability is needed beside it.
 
-    Falls back to ``SqliteMemoryStore`` when the filesystem store
-    cannot be built, rather than dropping memory entirely.
+    There is no sqlite fallback: a second store would put memory
+    somewhere you cannot read or edit it, which defeats the point.
 
     :param root_dir: Explicit project root.
     :return: A ready ``Memory`` capability, or None when unavailable.
@@ -488,22 +488,10 @@ def build_memory_capability(root_dir: Path) -> Any:
             guidance=_MEMORY_GUIDANCE,
         )
     except Exception as exc:
-        logger.warning(
-            "File-backed memory unavailable (%s); falling back to SQLite", exc
-        )
-    try:
-        from berg_agents.config.paths import memory_db
-        from pydantic_ai_harness.memory import Memory, SqliteMemoryStore
-
-        database = memory_db(root_dir)
-        database.parent.mkdir(parents=True, exist_ok=True)
-        return Memory(
-            store=SqliteMemoryStore(database=database),
-            namespace=_config_dir(root_dir).name,
-            agent_name="berg-agents",
-        )
-    except Exception as exc:
-        logger.warning("Memory capability unavailable: %s", exc)
+        # No second store: the notebook is Markdown under the config dir,
+        # and a sqlite fallback would put memory somewhere the user cannot
+        # read or edit. Say so and run without memory instead.
+        logger.warning("File-backed memory unavailable: %s", exc)
         return None
 
 

@@ -208,11 +208,6 @@ def router_stats_db() -> Path:
     return global_config_dir() / "router_stats.db"
 
 
-def memory_db(root: Path | None = None) -> Path:
-    """The cross-session memory notebook database."""
-    return resolve_config_dir(root) / "memory.db"
-
-
 def resolve_root(raw: str | Path | None) -> Path:
     """A workspace root as an absolute path; the CWD when none is given.
 

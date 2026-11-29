@@ -195,7 +195,10 @@ async def get_plugin_tools_for(
 
     from plugin_system.session_scope import bind_session_scope, session_dir_for
 
-    from berg_agents.ui.projects import project_dir, resolve_project
+    from berg_agents.durable_management.projects import (
+        project_dir,
+        resolve_project,
+    )
 
     project = resolve_project(root_dir)
     out: list[Any] = []

@@ -149,7 +149,7 @@ run-build-plugin-system: ## Run the makefile for the plugin_system package
 run-make-shared-todo-plugin: run-build-plugin-system ## Install uv dependencies for the plugin
 	@echo "Running make file for the Shared-ToDo plugin package"
 	@make -C berg_plugins/shared-todo build-ui-shared-todo-plugin
-	@make -C berg_plugins/shared-todo uv-build-shared-todo-plugin
+	@make -C berg_plugins/shared-todo hatchling-build-shared-todo-plugin
 
 # ======= General targets =======
 run-all-build: ## Run all bun and uv build commands for the Berg-Agents package and the Shared-ToDo plugin
