@@ -198,11 +198,6 @@ def theme_dir() -> Path:
     return Path(__file__).resolve().parent.parent / "ui" / "theme"
 
 
-def session_db() -> Path:
-    """The one session (conversation) database, now in Postgres's shadow."""
-    return global_config_dir() / "sessions.db"
-
-
 def resolve_root(raw: str | Path | None) -> Path:
     """A workspace root as an absolute path; the CWD when none is given.
 
