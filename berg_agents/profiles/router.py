@@ -26,18 +26,15 @@ the model and provider information.
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 from typing import Any
+
+from berg_agents.config.paths import resolve_config_dir
 
 log = logging.getLogger(__name__)
 
 #: Default location of the user-editable profiles .berg-agents, resolved from the
 #: package root so it works regardless of the process working directory.
-DEFAULT_PROFILES_CONFIG = (
-    Path(__file__).resolve().parent.parent.parent
-    / ".berg-agents"
-    / "profiles.yaml"
-)
+DEFAULT_PROFILES_CONFIG = resolve_config_dir() / "profiles.yaml"
 
 #: Stateful registry of profile keys this router has registered, mapping
 #: ``provider:model`` key -> source label (``"settings"`` or ``"configuration-file"``).

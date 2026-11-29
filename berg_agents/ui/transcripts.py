@@ -54,22 +54,16 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from berg_agents.config.paths import transcripts_dir
 from berg_agents.ui.projects import ProjectRef
 
 logger = logging.getLogger(__name__)
 
+
 #: Sub-folder inside a project folder.
-_TRANSCRIPTS_DIR = "transcripts"
-
-
-def transcripts_dir(project: ProjectRef) -> Path:
-    """Transcript folder for one project."""
-    return project.dir / _TRANSCRIPTS_DIR
-
-
 def transcript_path(session_id: str, project: ProjectRef) -> Path:
     """Path of one session's transcript file (may not exist yet)."""
-    return transcripts_dir(project) / f"{session_id}.jsonl"
+    return transcripts_dir(project.dir) / f"{session_id}.jsonl"
 
 
 def _append_line(path: Path, record: dict[str, Any]) -> bool:
@@ -374,7 +368,7 @@ def list_transcripts(project: ProjectRef) -> list[dict[str, Any]]:
     :return: One dict per file with ``session_id``, ``path``,
         ``created_at``, ``message_count`` and ``event_count``.
     """
-    folder = transcripts_dir(project)
+    folder = transcripts_dir(project.dir)
     if not folder.is_dir():
         return []
     summaries: list[dict[str, Any]] = []

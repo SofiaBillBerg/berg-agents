@@ -21,20 +21,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from typing import Any
-
-import uvicorn.config
-import fastapi.params
-
-import contextlib
-import sys
-
-from berg_agents.app import BergAgentsApp
-
-
 import argparse
+from collections.abc import Sequence
 import sys
+from typing import Any
 
 from berg_agents.app import BergAgentsApp
 
@@ -151,40 +141,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-#
-# def main() -> None:
-#     """Run web (default) or TUI based on args."""
-#     args = sys.argv[1:]
-#     if "--tui" in args or "--cli" in args:
-#         from berg_agents.ui.cli_ui import run_tui
-#
-#         run_tui()
-#     else:
-#         # Default: web server
-#         host = "0.0.0.0"
-#         port = 8001
-#         if "--port" in args:
-#             with contextlib.suppress(IndexError, ValueError):
-#                 port = int(args[args.index("--port") + 1])
-#         if "--host" in args:
-#             with contextlib.suppress(IndexError):
-#                 host = args[args.index("--host") + 1]
-#         if args is not None:
-#             debug="--debug" in args
-#             include_dirs = [arg for arg in args if arg.startswith("--include-dirs")]
-#             excluded_dirs = [arg for arg in args if arg.startswith("--exclude-dirs")]
-#             reload = "--reload" in args
-#             log_level = next((arg for arg in args if arg.startswith("--log-level")), "info")
-#             BergAgentsApp.create().serve(host=host, port=port, args={
-#                 "debug": debug,
-#                 "include_dirs": include_dirs,
-#                 "excluded_dirs": excluded_dirs,
-#                 "reload": reload,
-#                 "log_level": log_level
-#             })
-#
-#         BergAgentsApp.create().serve(host=host, port=port)
-#
-#
-# if __name__ == "__main__":
-#     main()

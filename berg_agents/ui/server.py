@@ -34,7 +34,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from berg_agents.config.paths import plugins_dir
+from berg_agents.config.paths import plugins_dir, web_dist
 from berg_agents.config.settings import get_settings
 from berg_agents.core.harness import Harness
 from berg_agents.ui.routes import create_router
@@ -49,7 +49,7 @@ logger = logging.getLogger(__name__)
 
 # Static export of the Next.js webapp: ``bun run next build`` writes
 # ``berg_agents/ui/webapp/dist/`` (see ``next.config.mjs`` distDir).
-_WEB_DIST = Path(__file__).resolve().parent / "webapp" / "dist"
+_WEB_DIST = web_dist()
 
 
 def _mount_plugin_assets(app: Any) -> None:

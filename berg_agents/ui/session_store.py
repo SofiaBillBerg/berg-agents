@@ -39,10 +39,13 @@ import re
 from typing import Any
 from uuid import uuid4
 
+from berg_agents.config.paths import project_name as paths_project_name
+from berg_agents.config.paths import resolve_config_dir, session_db
+
 logger = logging.getLogger(__name__)
 
-#: The one session database, always under the **global** config dir.
-SESSION_DB_NAME = "sessions.db"
+#: The one session database, under the **global** config dir.
+SESSION_DB_NAME = session_db().name
 
 try:
     # The conversation store is Postgres — berg's own database on :5434,
@@ -75,39 +78,14 @@ _ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_:-]{0,127}")
 _stores: dict[str, Any] = {}
 
 
-def _global_session_dir() -> Path:
-    """The global config dir — sessions live here, once, for every project.
-
-    Deliberately NOT :func:`resolve_config_dir`: resolving would pick a
-    project's ``.berg-agents/`` when one exists, which put a copy of the
-    user's sessions inside each repo and hid conversations from every
-    other project. ``BERG_AGENTS_CONFIG_DIR`` still overrides the
-    location when set (a deployment running with its own root).
-    """
-    from berg_agents.config.paths import global_config_dir
-
-    return global_config_dir()
-
-
 def _session_database() -> Path:
     """Path of the one global session database (created by callers)."""
-    return _global_session_dir() / SESSION_DB_NAME
-
-
-def _config_dir(root_dir: str | Path) -> Path:
-    """Deprecated alias kept only for project-scoped non-session state.
-
-    Sessions must use :func:`_global_session_dir` instead — see the
-    module docstring. This resolver is for other per-project config.
-    """
-    from berg_agents.config.paths import resolve_config_dir
-
-    return resolve_config_dir(Path(root_dir).expanduser().resolve())
+    return session_db()
 
 
 def _active_file(root_dir: str | Path) -> Path:
     """Path of the active-session pointer inside the config dir."""
-    return _config_dir(root_dir) / "active_session"
+    return resolve_config_dir(root_dir) / "active_session"
 
 
 def get_active_session(root_dir: str | Path) -> str | None:
@@ -723,8 +701,8 @@ def get_store(root_dir: str | Path | None = None) -> Any:
 
 
 def project_name(root_dir: str | Path) -> str:
-    """Display name for a project root (its directory name)."""
-    return Path(root_dir).expanduser().resolve().name or "project"
+    """Display name for a project root - paths.py owns the rule."""
+    return paths_project_name(root_dir or None)
 
 
 def summary_to_dict(summary: Any) -> dict[str, Any]:

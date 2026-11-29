@@ -78,6 +78,13 @@ def project_root() -> Path:
 
 
 def global_config_dir() -> Path:
+    """The config dir for process-global state.
+
+    NOT :func:`resolve_config_dir`: resolving would pick a project's
+    ``.berg-agents/`` when one exists, which copies global state
+    (sessions) inside each repo and hides it from every other project.
+    ``BERG_AGENTS_CONFIG_DIR`` still overrides.
+    """
     """The global shared config dir (``~/.berg-agents``).
 
     The project overlay (:func:`resolve_config_dir`) shadows this per
@@ -89,8 +96,11 @@ def global_config_dir() -> Path:
     return Path.home() / _GLOBAL_DIR_NAME
 
 
-def resolve_config_dir(root: Path | None = None) -> Path:
+def resolve_config_dir(root: str | Path | None = None) -> Path:
     """Resolve the config directory this process should read and write.
+
+    Takes the RAW root and resolves it here, so no caller pre-resolves a
+    path - this is the one place "which root" is answered.
 
     :param root: Project root; defaults to this checkout.
     :return: The directory to use. Created by the caller when needed.
@@ -98,9 +108,9 @@ def resolve_config_dir(root: Path | None = None) -> Path:
     # 1. Explicit override always wins.
     override = (os.environ.get("BERG_AGENTS_CONFIG_DIR") or "").strip()
     if override:
-        return Path(override).expanduser()
+        return resolve_against_cwd(Path(override).expanduser())
 
-    base = Path(root) if root is not None else _PROJECT_ROOT
+    base = _PROJECT_ROOT if root is None else Path(root).expanduser().resolve()
 
     # 2-3. Existing project layout, in precedence order.
     for name in _PROJECT_DIR_NAMES:
@@ -136,3 +146,70 @@ def plugin_config_dir(plugin_id: str, root: Path | None = None) -> Path:
     from plugin_system import plugin_slug
 
     return resolve_config_dir(root) / f".{plugin_slug(plugin_id)}"
+
+
+def web_dist() -> Path:
+    """The built UI bundle the server serves."""
+    return Path(__file__).resolve().parent.parent / "ui" / "webapp" / "dist"
+
+
+def theme_dir() -> Path:
+    """The UI theme assets."""
+    return Path(__file__).resolve().parent.parent / "ui" / "theme"
+
+
+def session_db() -> Path:
+    """The one session (conversation) database, now in Postgres's shadow."""
+    return global_config_dir() / "sessions.db"
+
+
+def router_stats_db() -> Path:
+    """The router/outcome analytics database."""
+    return global_config_dir() / "router_stats.db"
+
+
+def memory_db(root: Path | None = None) -> Path:
+    """The cross-session memory notebook database."""
+    return resolve_config_dir(root) / "memory.db"
+
+
+def resolve_root(raw: str | Path | None) -> Path:
+    """A workspace root as an absolute path; the CWD when none is given.
+
+    The one rule for "which root does this caller mean", so no module
+    re-derives it from ``Path.cwd()``.
+    """
+    if raw is None:
+        return Path.cwd().resolve()
+    return Path(raw).expanduser().resolve()
+
+
+def project_name(raw: str | Path | None) -> str:
+    """A workspace root's display name (its directory name)."""
+    return resolve_root(raw).name or "project"
+
+
+def builtin_plugins_dir() -> Path:
+    """The shipped plugins directory - where shared-todo lives."""
+    return plugins_dir()
+
+
+
+def resolve_against_cwd(path: Path) -> Path:
+    """A relative path resolved against the process CWD."""
+    return path if path.is_absolute() else (Path.cwd() / path).resolve()
+
+
+def projects_dir() -> Path:
+    """The base holding one folder per project."""
+    return global_config_dir() / "projects"
+
+
+def project_dir(project_id: str) -> Path:
+    """One project's folder (the model for its scope)."""
+    return projects_dir() / project_id
+
+
+def transcripts_dir(project_dir: Path) -> Path:
+    """A project's transcripts folder."""
+    return project_dir / "transcripts"

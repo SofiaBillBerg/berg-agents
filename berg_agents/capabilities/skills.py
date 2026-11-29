@@ -51,6 +51,8 @@ from pathlib import Path
 import re
 from typing import Any
 
+from berg_agents.config.paths import project_root, resolve_root
+
 logger = logging.getLogger(__name__)
 
 #: Hard cap per skill body so one manual cannot flood the context.
@@ -97,18 +99,17 @@ def _parse_skill(path: Path) -> tuple[str, str, str] | None:
     return name, description, body
 
 
-def _resolve(entry: str, root_dir: Path, project_root: Path) -> Path | None:
+def _resolve(entry: str, root_dir: Path) -> Path | None:
     """Resolve a skill path against root dir, repo root, then CWD.
 
     :param entry: Raw path string.
     :param root_dir: Workspace root for relative paths.
-    :param project_root: Repo root for relative paths.
     :return: Resolved path, or None if not found.
     """
     raw = Path(entry).expanduser()
     if raw.is_absolute() and raw.exists():
         return raw
-    for base in (root_dir, project_root, Path.cwd()):
+    for base in (root_dir, project_root()):
         candidate = (base / raw).resolve()
         if candidate.exists():
             return candidate
@@ -160,8 +161,7 @@ def list_skills(
     """
     if not skill_paths:
         return []
-    root = Path(root_dir).expanduser().resolve()
-    project_root = Path(__file__).resolve().parent.parent.parent
+    root = resolve_root(root_dir)
     found: list[dict[str, Any]] = []
     seen: set[str] = set()
     for entry in skill_paths:
@@ -170,7 +170,7 @@ def list_skills(
             label = str(entry[1]) if len(entry) > 1 else ""
         else:
             raw_path, label = str(entry), ""
-        resolved = _resolve(raw_path, root, project_root)
+        resolved = _resolve(raw_path, root)
         if resolved is None:
             continue
         candidates = _collect_candidates(resolved)
@@ -207,8 +207,7 @@ def load_skill_capabilities(
 
     if not skill_paths:
         return []
-    root = Path(root_dir).expanduser().resolve()
-    project_root = Path(__file__).resolve().parent.parent.parent
+    root = resolve_root(root_dir)
     capabilities: list[Any] = []
     seen: set[str] = set()
     for entry in skill_paths:
@@ -217,7 +216,7 @@ def load_skill_capabilities(
             label = str(entry[1]) if len(entry) > 1 else ""
         else:
             raw_path, label = str(entry), ""
-        resolved = _resolve(raw_path, root, project_root)
+        resolved = _resolve(raw_path, root)
         if resolved is None:
             logger.warning("Skill path not found, skipping: %s", raw_path)
             continue

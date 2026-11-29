@@ -67,6 +67,8 @@ import os
 import re
 from typing import Any
 
+from berg_agents.config.paths import project_root
+
 __all__ = [
     "first_declared_model",
     "list_models",
@@ -104,12 +106,10 @@ def _expand_value(value: Any) -> Any:
                 return os.environ[var]
             # Fallback to .env file before dotenv has loaded (import-time)
             try:
-                from pathlib import Path
-
                 from dotenv import dotenv_values
 
                 # registry.py is at berg_agents/providers/registry.py -> root is 3 parents up
-                root = Path(__file__).resolve().parent.parent.parent
+                root = project_root()
                 vals = dotenv_values(root / ".env") or {}
                 if vals.get(var) is not None:
                     return vals[var]

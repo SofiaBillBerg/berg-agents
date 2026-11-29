@@ -47,10 +47,12 @@ from pathlib import Path
 import re
 from typing import Any
 
+from berg_agents.config.paths import project_dir as paths_project_dir
+from berg_agents.config.paths import projects_dir, resolve_root
+
 logger = logging.getLogger(__name__)
 
 #: Names under the global config dir.
-_PROJECTS_DIR = "projects"
 _RECORD_NAME = "project.json"
 
 #: Characters kept in a project id.
@@ -77,22 +79,6 @@ class ProjectRef:
     dir: Path
 
 
-def _global_config_dir() -> Path:
-    """The global config dir.
-
-    One indirection so tests (and a future multi-root setup) can
-    redirect it without editing call sites.
-    """
-    from berg_agents.config.paths import global_config_dir as _global
-
-    return _global()
-
-
-def projects_root() -> Path:
-    """Root of all projects: ``{global}/projects``."""
-    return _global_config_dir() / _PROJECTS_DIR
-
-
 def project_id_for(name: str | None) -> str:
     """The id a project name maps to.
 
@@ -106,7 +92,7 @@ def project_id_for(name: str | None) -> str:
 
 def project_dir(project_id: str) -> Path:
     """Folder for one project id (may not exist yet)."""
-    return projects_root() / project_id
+    return paths_project_dir(project_id)
 
 
 def _record_path(project_id: str) -> Path:
@@ -120,9 +106,7 @@ def project_name(root_dir: str | Path | None) -> str:
         directory's name when None.
     :return: The directory name, or ``unknown-project`` when unresolvable.
     """
-    if root_dir is None:
-        return Path.cwd().resolve().name or "unknown-project"
-    return Path(root_dir).expanduser().resolve().name or "unknown-project"
+    return resolve_root(root_dir).name or "unknown-project"
 
 
 def resolve_project(root_dir: str | Path | None) -> ProjectRef:
@@ -135,11 +119,7 @@ def resolve_project(root_dir: str | Path | None) -> ProjectRef:
     :param root_dir: Project root; None uses the working directory.
     :return: The resolved :class:`ProjectRef`.
     """
-    resolved = (
-        Path(root_dir).expanduser().resolve()
-        if root_dir is not None
-        else Path.cwd().resolve()
-    )
+    resolved = resolve_root(root_dir)
     name = resolved.name or "unknown-project"
     project_id = project_id_for(name)
     folder = project_dir(project_id)
@@ -209,7 +189,7 @@ def list_projects() -> list[dict[str, Any]]:
     An id with no readable record is skipped rather than guessed at, and
     ``root_dir`` is reported as the last known value.
     """
-    root = projects_root()
+    root = projects_dir()
     if not root.is_dir():
         return []
     projects: list[dict[str, Any]] = []

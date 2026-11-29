@@ -146,7 +146,7 @@ def register_context_routes(
 
         Sections are validated against ``SECTIONS`` so only known context
         files are writable — no arbitrary paths (workspace files ride the
-        one shared file-access path, added with E2).
+        one shared file-access path).
 
         :param section: Section name.
         :param body: ``content`` (required), optional ``mode``

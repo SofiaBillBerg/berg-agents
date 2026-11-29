@@ -57,7 +57,7 @@ import re
 from typing import TYPE_CHECKING, Any, get_args, get_origin
 
 from berg_agents.config.jsonc import loads as jsonc_loads
-from berg_agents.config.paths import resolve_config_dir
+from berg_agents.config.paths import project_root, resolve_config_dir
 from dotenv import dotenv_values, load_dotenv
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -168,7 +168,7 @@ if TYPE_CHECKING:
 # Repo root (parent of the ``berg_agents`` package), where ``.env`` and
 # ``.berg-agents/`` live.  ``settings.py`` sits at ``berg_agents/config/settings.py``,
 # so the root is three parents up.
-PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+PROJECT_ROOT = project_root()
 
 #: The workspace tool inventory, with each tool's EXACT parameter names.
 #
@@ -267,6 +267,13 @@ def _annotation_is_complex(annotation: Any) -> bool:
     :return: True when the annotation includes a list/dict collection type.
     """
     origin = get_origin(annotation)
+    if origin in {list, dict}:
+        # A list/dict, however parameterised — the collection itself is
+        # what makes a raw config string JSON-decodable, so it must be
+        # answered before any recursion into the element types (a
+        # ``list[str] | None`` reached the union branch and asked about
+        # ``str`` instead, so no list field was ever decoded).
+        return True
     try:
         if origin is None:
             return issubclass(annotation, (list, dict))
@@ -275,8 +282,6 @@ def _annotation_is_complex(annotation: Any) -> bool:
 
     if origin is not None:  # Union / Optional wrapper
         return any(_annotation_is_complex(arg) for arg in get_args(annotation))
-    if origin in {list, dict}:
-        return True
     return False
 
 
@@ -543,8 +548,7 @@ class Settings(BaseSettings):
     #: --- BergAgents skills -------------------------------------------------
     #: Skill source paths (bare paths or ``(path, label)`` tuples) loaded
     #: progressively by the harness from ``SKILL.md`` files.  Paths are
-    #: translated to workspace-virtual form by
-    #: :func:`berg_agents.core.filesystem.resolve_workspace_paths`;
+    #: translated to workspace-virtual form.;
     #: they must live under the mounted workspace.  Maps to
     #: ``BERG_AGENT_SKILLS`` (JSON array of strings or ``[path, label]``
     #: pairs).

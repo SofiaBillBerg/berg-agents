@@ -38,7 +38,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import logging
-from sys import argv
 from typing import Any
 
 from berg_agents.agents.guardian import GuardianDeps
@@ -253,8 +252,9 @@ class BergAgentsApp:
         :param log_level: Uvicorn log level.
         """
         import os
-        import uvicorn
+
         from berg_agents.ui.server import create_app
+        import uvicorn
 
         use_reload = bool(reload or debug)
         effective_log_level = (
@@ -293,44 +293,6 @@ class BergAgentsApp:
             port=port,
             log_level=effective_log_level,
         )
-
-    # def serve(self, host: str = "0.0.0.0", port: int = 8001,*,  args: dict[str, Any] | None = None) -> None:
-    #     """Start the FastAPI web server.
-    #
-    # :param *:
-    # :type *:
-    # :param args: Command-line arguments.
-    # :param host: Host to bind to.
-    # :param port: Port to listen on.
-    # """
-    #     from berg_agents.ui.server import create_app
-    #     import uvicorn
-    #
-    #     logger.info("Starting BergAgents server on %s:%d", host, port)
-    #     uvicorn.run(
-    #         create_app(self.harness, web_port=port), host=host, port=port
-    #     )
-    #     if args is not None:
-    #         debug = args.get("--debug", True)
-    #         include_dirs = args.get("--include-dirs", [])
-    #         excluded_dirs = args.get("--exclude-dirs", [])
-    #         reload = args.get("--reload", True)
-    #         log_level = args.get("--log-level", "info")
-    #         if debug or reload:
-    #             logger.info(
-    #                 "Debug/reload mode enabled. Watching dirs: %s, Exclude dirs: %s",
-    #                 include_dirs,
-    #                 excluded_dirs,
-    #             )
-    #             uvicorn.run(
-    #                 create_app(self.harness, web_port=port),
-    #                 host=host,
-    #                 port=port,
-    #                 reload=True,
-    #                 reload_dirs=include_dirs or None,
-    #                 reload_excludes=excluded_dirs or None,
-    #                 log_level=log_level
-    #             )
 
     def execute(
         self, description: str, task_type: str = "generic"
@@ -382,6 +344,7 @@ def get_app() -> BergAgentsApp:
 def create_asgi_app() -> Any:
     """Zero-arg ASGI app factory used by ``uvicorn --reload``."""
     import os
+
     from berg_agents.ui.server import create_app
 
     port = int(os.environ.get("BERG_WEB_PORT", "8001"))

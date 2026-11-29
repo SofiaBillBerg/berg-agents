@@ -39,6 +39,8 @@ from pathlib import Path
 import sqlite3
 from typing import Any
 
+from berg_agents.config.paths import router_stats_db
+
 logger = logging.getLogger(__name__)
 
 #: Live tables. ``ensure()`` creates each one and callers of ``insert()``
@@ -83,10 +85,10 @@ def db_path() -> str:
         if not base.is_absolute():
             base = (Path.cwd() / base).resolve()
         base.mkdir(parents=True, exist_ok=True)
-        return str(base / "router_stats.db")
+        return str(router_stats_db())
     except Exception as exc:
         logger.debug("router stats db path fallback: %s", exc)
-        return str(Path.cwd() / "router_stats.db")
+        return str(router_stats_db())
 
 
 def ensure(path: str | None = None) -> str:

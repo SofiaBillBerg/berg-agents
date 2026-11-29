@@ -262,9 +262,9 @@ def _config_dir(root_dir: Path) -> Path:
     :param root_dir: Explicit root; defaults to this checkout.
     :return: Absolute config directory path.
     """
-    from berg_agents.config.paths import resolve_config_dir
+    from berg_agents.config.paths import project_root, resolve_config_dir
 
-    return resolve_config_dir(root_dir or Path(__file__).resolve().parents[2])
+    return resolve_config_dir(root_dir or project_root())
 
 
 def memory_database(root_dir: Path) -> Path:
@@ -273,7 +273,7 @@ def memory_database(root_dir: Path) -> Path:
     :param root_dir: Explicit project root.
     :return: Path to ``memory.db`` inside the config directory.
     """
-    return _config_dir(root_dir) / "memory.db"
+    return memory_db(root_dir)
 
 
 #: Overrides the harness default guidance, which tells the model to

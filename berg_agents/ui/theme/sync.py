@@ -36,10 +36,11 @@ of the repository.
 from __future__ import annotations
 
 import argparse
-from pathlib import Path
 import sys
 
-_THEME_DIR = Path(__file__).resolve().parent
+from berg_agents.config.paths import theme_dir
+
+_THEME_DIR = theme_dir()
 _REPO_ROOT = _THEME_DIR.parents[3]
 _DOCS_STYLES = _REPO_ROOT / "docs" / "styles"
 
