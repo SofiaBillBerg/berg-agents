@@ -167,6 +167,19 @@ async def _lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
         worker = await start_host()
         logger.info("Durable turn host started")
+        # The router dashboard's history, rehydrated from Postgres now
+        # that the host's pool exists. Constructed without it because the
+        # harness is built synchronously; this is where it catches up.
+        from berg_agents.durable_management.outcomes import rehydrate
+
+        history = await rehydrate()
+        stats = getattr(app.state.harness, "router_stats", None)
+        if stats is not None and history:
+            stats.adopt(history)
+        logger.info(
+            "Router history rehydrated: %d rows",
+            sum(map(len, history.values())),
+        )
     except Exception as exc:
         logger.warning("Durable turn host not started: %s", exc)
     try:

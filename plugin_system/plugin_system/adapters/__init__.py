@@ -30,17 +30,9 @@ from plugin_system.adapters.mcp_adapter import (
     describe_mcp_server,
     register_mcp_plugins,
 )
-from plugin_system.adapters.skill_adapter import (
-    SkillPluginAdapter,
-    build_skill_metadata,
-    register_skill_plugins,
-)
 
 __all__ = [
     "MCPPluginAdapter",
-    "SkillPluginAdapter",
     "build_mcp_metadata",
-    "build_skill_metadata",
     "describe_mcp_server",
-    "register_mcp_plugins",
-    "register_skill_plugins"]
+    "register_mcp_plugins"]

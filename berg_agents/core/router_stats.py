@@ -20,7 +20,7 @@
 Single module, single path: every outcome recorded by any execution
 surface (chat, ``execute_task``, the tool endpoint) lands here, is
 aggregated into stats, and is persisted through
-:mod:`berg_agents.core.outcome_db` so a restart reloads history
+:mod:`berg_agents.durable_management.outcomes` so a restart reloads history
 instead of starting from zero.
 
 Contents:
@@ -41,9 +41,56 @@ from dataclasses import dataclass, field
 import logging
 from typing import Any
 
-from berg_agents.core.outcome_db import ensure, insert, load
+from berg_agents.durable_management.outcomes import (
+    OUTCOMES,
+    ROUTER_ADJUSTMENTS,
+    ROUTER_INSIGHTS,
+    ROUTER_STATS,
+)
 
 logger = logging.getLogger(__name__)
+
+#: Background outcome writes in flight. Held so a task is never garbage
+#: collected before its row lands.
+_PENDING_TASKS: set[Any] = set()
+
+
+def _schedule_records(rows: tuple[tuple[str, dict[str, Any]], ...]) -> None:
+    """Append evidence rows in the background, without blocking the caller.
+
+    ``record_outcome`` runs inside a turn, where awaiting is not an
+    option, so each row is written on a task of its own. Without a running
+    loop (a CLI run with no event loop) or without a host pool there is
+    nothing to write through, and the row stays in memory only — which is
+    the honest degradation for analytics, logged at debug.
+    """
+    import asyncio
+
+    from berg_agents.durable_management import outcomes
+
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        logger.debug("no event loop; outcome rows stay in memory")
+        return
+
+    # Held in a module set: a task with no reference can be garbage
+    # collected mid-write, which would drop evidence silently.
+    pending: set[Any] = _PENDING_TASKS
+    for kind, payload in rows:
+
+        async def _write(
+            kind: str = kind, payload: dict[str, Any] = payload
+        ) -> None:
+            try:
+                await outcomes.record(kind, payload)
+            except Exception as exc:  # ruff: ignore[blind-except] - analytics only
+                logger.warning("outcome row not persisted (%s): %s", kind, exc)
+
+        task = loop.create_task(_write())
+        pending.add(task)
+        task.add_done_callback(pending.discard)
+
 
 # Minimum outcomes before routing rules may be adjusted.
 MIN_OUTCOMES_FOR_ADJUSTMENT = 5
@@ -86,7 +133,7 @@ class OutcomeStore:
 
     Stats shape (``total`` / ``by_task_type`` / ``by_model``) stays
     evidence-based for routing advice. Rows persist to the shared
-    routing database (see :mod:`berg_agents.core.outcome_db`) so
+    routing database (see :mod:`berg_agents.durable_management.outcomes`) so
     a restart reloads history instead of starting from zero.
 
     Attributes:
@@ -101,19 +148,25 @@ class OutcomeStore:
         self,
         outcomes: list[dict[str, Any]] | None = None,
         router_stats: list[dict[str, Any]] | None = None,
-        db_path: str | None = None,
+        history: dict[str, list[dict[str, Any]]] | None = None,
     ) -> None:
-        """Initialize the store, reloading persisted rows when available."""
-        self._db_path = ensure(db_path)
-        self.outcomes = (
-            list(outcomes)
-            if outcomes is not None
-            else load(self._db_path, "outcomes")
+        """Initialize the store, adopting persisted history when offered.
+
+        The store is synchronous — the harness constructs it from a sync
+        ``__init__`` — while Postgres is not. So the history is handed IN
+        by whoever awaited it (:func:`durable_management.outcomes.rehydrate`,
+        called once at startup), and this process's own rows accumulate
+        here meanwhile. ``history`` empty means a fresh start, not a lost
+        one.
+        """
+        loaded = history or {}
+        self.outcomes = list(
+            outcomes if outcomes is not None else loaded.get(OUTCOMES, [])
         )
-        self.router_stats = (
-            list(router_stats)
+        self.router_stats = list(
+            router_stats
             if router_stats is not None
-            else load(self._db_path, "router_stats")
+            else loaded.get(ROUTER_STATS, [])
         )
 
     def record_outcome(
@@ -154,19 +207,11 @@ class OutcomeStore:
             user_corrected=user_corrected,
         )
         self.router_stats.append(entry)
-        # Persist both rows so a restart reloads this evidence.
-        try:
-            insert(self._db_path, "outcomes", outcome)
-            insert(self._db_path, "router_stats", entry)
-        except Exception as exc:
-            # Visible, not silent: in-memory stats stay usable, but the
-            # write failure must be impossible to miss — a swallowed one
-            # is exactly what hid the missing router_stats table.
-            logger.warning(
-                "OutcomeStore persist failed (in-memory only): %s",
-                exc,
-                exc_info=True,
-            )
+        # Persist both rows so a restart reloads this evidence. The write
+        # is async and this method is not, so it is scheduled and the
+        # failure is logged, never raised: an analytics row is not worth
+        # failing a turn over.
+        _schedule_records(((OUTCOMES, outcome), (ROUTER_STATS, entry)))
         logger.debug("Recorded outcome: %s/%s", task_type, model)
         # Snapshot stats after recording for the caller.
         stats = self.get_outcome_stats()
@@ -334,17 +379,44 @@ class RouterStats:
     - Report aggregated stats for the dashboard.
     """
 
-    def __init__(self, db_path: str | None = None) -> None:
-        """Initialize the dashboard, reloading persisted rows if available."""
-        self._db_path = ensure(db_path)
-        self._store = OutcomeStore(db_path=self._db_path)
-        # Best-effort load from SQLite (honors existing stats, not a full replay)
-        self._insights: list[dict[str, Any]] = load(
-            self._db_path, "router_insights", limit=100
+    def __init__(
+        self, history: dict[str, list[dict[str, Any]]] | None = None
+    ) -> None:
+        """Initialize the dashboard, adopting persisted history when offered.
+
+        Postgres is async and this constructor is not, so history is
+        handed in by whoever awaited
+        :func:`~berg_agents.durable_management.outcomes.rehydrate` at
+        startup; an empty dashboard starts empty rather than failing.
+        """
+        loaded = history or {}
+        self._store = OutcomeStore(history=loaded)
+        self._insights: list[dict[str, Any]] = list(
+            loaded.get(ROUTER_INSIGHTS, [])
         )
-        self._rule_adjustments: list[dict[str, Any]] = load(
-            self._db_path, "router_adjustments", limit=20
+        self._rule_adjustments: list[dict[str, Any]] = list(
+            loaded.get(ROUTER_ADJUSTMENTS, [])
         )
+
+    def adopt(self, history: dict[str, list[dict[str, Any]]]) -> None:
+        """Take the awaited Postgres history into this dashboard.
+
+        The one seam: construction is synchronous (the harness is built
+        synchronously) and Postgres is not, so whoever awaited the history
+        hands it over here. Called once at startup, before any turn has
+        recorded, so nothing already in memory is overwritten.
+
+        :param history: ``{kind: [payload, ...]}`` from
+            :func:`~berg_agents.durable_management.outcomes.rehydrate`.
+        """
+        adopted = {kind: len(rows) for kind, rows in history.items() if rows}
+        if not adopted:
+            return
+        self._store.outcomes.extend(history.get(OUTCOMES, []))
+        self._store.router_stats.extend(history.get(ROUTER_STATS, []))
+        self._insights.extend(history.get(ROUTER_INSIGHTS, []))
+        self._rule_adjustments.extend(history.get(ROUTER_ADJUSTMENTS, []))
+        logger.info("Router history adopted: %s", adopted)
 
     def record(
         self,
@@ -384,18 +456,13 @@ class RouterStats:
         )
         self._insights.append(insight)
         # Persist for restart survival - the single source of truth.
-        try:
-            insert(self._db_path, "router_insights", insight)
-        except Exception as exc:
-            logger.warning(
-                "router insight persist failed: %s", exc, exc_info=True
-            )
+        _schedule_records(((ROUTER_INSIGHTS, insight),))
 
         # Check if routing rules should be adjusted
         adjustment = self._evaluate_rules(task)
         if adjustment:
             self._rule_adjustments.append(adjustment)
-            insert(self._db_path, "router_adjustments", adjustment)
+            _schedule_records(((ROUTER_ADJUSTMENTS, adjustment),))
             self._apply_adjustment(adjustment)
         return insight
 

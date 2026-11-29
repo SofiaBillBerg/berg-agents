@@ -89,13 +89,27 @@ def authored_capabilities_dir() -> Path:
     return global_config_dir() / "authored"
 
 
+def disabled_skills() -> list[str]:
+    """Skill names withheld from the model, from settings.
+
+    One source for the toggle: the config file's ``disabled_skills``
+    list. Bare names, the way the catalog and the harness's own
+    ``Skills`` capability name a skill (``lat-md``), NOT the old
+    ``skill-<name>`` plugin ids — that spelling came from the retired
+    skill-as-plugin adapter and never matched anything.
+
+    :return: Skill names to exclude; empty when the list is unset.
+    """
+    from berg_agents.config.settings import get_settings
+
+    return [str(name) for name in (get_settings().disabled_skills or [])]
+
+
 def build_chat_agent(
     model_id: str | None = None,
     *,
     root_dir: str = ".",
     plugin_tools: list[Any] | None = None,
-    disabled_mcp: frozenset[str] = frozenset(),
-    disabled_skills: frozenset[str] = frozenset(),
     active_agent: str | None = None,
     active_agent_description: str | None = None,
     session_id: str | None = None,
@@ -125,8 +139,6 @@ def build_chat_agent(
         pass ``None`` (or omit) for a plugin-free agent. It is handed in
         rather than fetched here so tool membership and session binding
         are decided in one place.
-    :param disabled_mcp: MCP server keys to withhold (disabled toggles).
-    :param disabled_skills: Chat skill ids (``skill-<name>``) to withhold.
     :param spec: Specification for a pydantic-ai agent; when present, the spec's own
         capabilities are merged with the list below. When absent, a
         default agent is built with the model, prompt, and capabilities below.
@@ -372,7 +384,7 @@ def build_chat_agent(
         # NOTE: Enabled plugin tools (shared-todo pilot). Empty by
         # default — low-risk tools need no HITL approval.
         "tools": [*shared_context_tools, *(plugin_tools or [])],
-        "toolsets": [toolset, *build_mcp_toolsets(exclude=disabled_mcp)],
+        "toolsets": [toolset, *build_mcp_toolsets()],
         "capabilities": [
             # Turn-shape normalizer: one user turn per request. Strict
             # chat templates (Mistral/Devstral's Unsloth template) reject
@@ -408,10 +420,11 @@ def build_chat_agent(
             # Skill libraries as deferred capabilities: the harness's own
             # Skills capability reads the search paths (global install
             # first, project after) and offers each SKILL.md to the model
-            # until it loads one. A disabled skill is excluded by name.
+            # until it loads one. Withheld skills come from settings
+            # (``disabled_skills``), named as the catalog names them.
             Skills(
                 directories=skills_dirs(),
-                exclude=sorted(disabled_skills),
+                exclude=sorted(disabled_skills()),
                 missing_directories="skip",
             ),
             # Let the model ask the user a question mid-run. With no

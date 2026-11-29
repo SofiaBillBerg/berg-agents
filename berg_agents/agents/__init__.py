@@ -54,7 +54,6 @@ from berg_agents.agents.implementation import (
     PlanStep,
     build_implementation_agent,
     estimate_confidence,
-    implementation_agent,
     plan_steps_for,
     resolve_implementation_model,
 )
@@ -98,7 +97,6 @@ __all__ = [
     "estimate_confidence",
     "guard_review",
     "guardian_agent",
-    "implementation_agent",
     "order_subtasks",
     "plan_depth",
     "plan_steps_for",

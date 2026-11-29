@@ -203,11 +203,6 @@ def session_db() -> Path:
     return global_config_dir() / "sessions.db"
 
 
-def router_stats_db() -> Path:
-    """The router/outcome analytics database."""
-    return global_config_dir() / "router_stats.db"
-
-
 def resolve_root(raw: str | Path | None) -> Path:
     """A workspace root as an absolute path; the CWD when none is given.
 

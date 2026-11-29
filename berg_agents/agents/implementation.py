@@ -578,30 +578,3 @@ def build_implementation_agent(
         ctx.deps.changes.append(FileChange(action="edit", path=event.path))
 
     return agent
-
-
-# Module-level default agent for harness callers (lazy fallback).
-# Building at import time must not crash when tier defaults point to
-# undeclared models (common when bergagents.jsonc is minimal) - fallback
-# to the first declared provider model. No network/LLM calls are made.
-#
-# No model name is hardcoded here: the config is the only source
-# (config is the only source of model names). Naming a "rescue" model
-# in code silently substituted
-# a different model whenever the config named an undeclared one, which
-# hid a typo instead of reporting it.
-try:
-    implementation_agent: Agent[AgentDeps, str] = build_implementation_agent()
-except Exception as exc:
-    logger.warning(
-        "Implementation agent: configured model unusable (%s); "
-        "falling back to the first declared model.",
-        exc,
-        exc_info=True,
-    )
-    from berg_agents.providers.registry import first_declared_model
-
-    # noinspection PyGlobalVariableRedeclarationInNotebook
-    implementation_agent = build_implementation_agent(
-        model_id=first_declared_model()
-    )

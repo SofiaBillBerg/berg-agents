@@ -545,6 +545,15 @@ class Settings(BaseSettings):
     #: pairs).
     skills: list[str | list[str]] | None = None
 
+    #: --- Withheld skills ---------------------------------------------------
+    #: Skill names the model is not offered, by the name the catalog
+    #: uses (``lat-md``), NOT the old ``skill-<name>`` plugin ids. This
+    #: is the whole toggle: skills are delivered by the harness's Skills
+    #: capability and are not plugins, so there is no Plugins tab entry
+    #: to switch off.
+    #: Maps to ``BERG_AGENT_DISABLED_SKILLS`` (JSON array of strings).
+    disabled_skills: list[str] | None = None
+
     #: --- Web search/fetch backends ------------------------------------------
     #: Ordered backend names tried by the chat agent's web tools (see
     #: :mod:`berg_agents.capabilities.web_backends`). Known names:

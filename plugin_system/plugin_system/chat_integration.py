@@ -103,22 +103,15 @@ async def ensure_plugin_system_ready() -> None:
             # ``list`` is invariant, so the concrete Path list is widened
             # to the parameter's declared element type explicitly.
             await manager.discover_plugins(list[Path | str](search_paths))
-            # NOTE: Migration-guide Phase 1 — repo skills join the
-            # registry as adapter plugins (same lifecycle, no rewrites).
-            try:
-                from plugin_system.adapters.skill_adapter import (
-                    register_skill_plugins,
-                )
-
-                from berg_agents.config.settings import get_settings
-
-                skill_settings = get_settings()
-                await register_skill_plugins(manager, skill_settings.skills)
-            except Exception as exc:
-                logger.warning("Skill adapter registration skipped: %s", exc)
-            # NOTE: Migration-guide Phase 1 — MCP servers join the
-            # registry the same way (descriptor + lifecycle only;
-            # toolsets keep attaching through mcp_toolsets).
+            # NOTE: Skills are NOT plugins here. They are delivered to the
+            # model by the harness's own `Skills` capability over the
+            # configured skill directories; wrapping each SKILL.md as an
+            # adapter plugin was a second path to the same content, and
+            # its registration silently stopped working when berg's own
+            # loader was retired. See the decisions log, 2026-11-29.
+            # NOTE: MCP servers join the registry the same way
+            # (descriptor + lifecycle only; toolsets keep attaching
+            # through mcp_toolsets).
             try:
                 from plugin_system.adapters.mcp_adapter import (
                     register_mcp_plugins,
@@ -318,52 +311,6 @@ def _role_permitted(entry: Any, agent_role: str) -> bool:
     return agent_role in roles
 
 
-async def get_chat_plugin_state(
-    *, root_dir: str | None = None, session_id: str | None = None
-) -> tuple[list[Any], frozenset[str], frozenset[str]]:
-    """Full per-turn plugin state for the chat agent.
-
-    Ensures the cache is warm, then reports what the model may use.
-
-    Tools come from :func:`get_plugin_tools_for` with the ``chat`` role,
-    so this path is session-scoped like every other role's: a plugin
-    that declares ``session_scope`` gets its store bound to
-    *session_id*. Collecting them directly here (the old
-    ``collect_plugin_tools``) would hand out tools whose store argument
-    still has its manifest default, which means every session would
-    share one plan — the exact leak the scope exists to prevent.
-
-    :param root_dir: Project root; needed to resolve the project folder
-        a session-scoped store lives under.
-    :param session_id: Session id, so state is per conversation.
-    :return: ``(tools, disabled_mcp_servers, disabled_skill_ids)`` —
-        enabled plugin tools, MCP server keys to exclude from toolsets,
-        and chat skill ids (``skill-<name>``) to withhold.
-    """
-    await ensure_plugin_system_ready()
-    manager = _CACHE["manager"]
-    disabled_mcp: set[str] = set()
-    disabled_skills: set[str] = set()
-    if manager is not None:
-        for entry in _plugin_entries():
-            if entry.state == PluginState.ENABLED:
-                continue
-            plugin_id = entry.metadata.id
-            if plugin_id.startswith("berg-plugin-mcp-"):
-                disabled_mcp.add(plugin_id.removeprefix("berg-plugin-mcp-"))
-            elif plugin_id.startswith("berg-plugin-skill-"):
-                # NOTE: Adapter metadata.name is the catalog name, and
-                # chat skill ids are "skill-<name>" (see skills.py).
-                disabled_skills.add(f"skill-{entry.metadata.name}")
-    return (
-        await get_plugin_tools_for(
-            DEFAULT_AGENT_ROLE, root_dir=root_dir, session_id=session_id
-        ),
-        frozenset(disabled_mcp),
-        frozenset(disabled_skills),
-    )
-
-
 async def set_plugin_enabled(plugin_id: str, enabled: bool) -> str | None:
     """Enable or disable one plugin (powers the UI toggles).
 
@@ -496,15 +443,13 @@ async def list_chat_plugins() -> list[dict[str, Any]]:
         # would go blank. Synthesize identity descriptors instead —
         # adapter metadata plus config readers, never guesses.
         if not info["capabilities"]:
-            if entry.metadata.id.startswith("berg-plugin-skill-"):
-                from plugin_system.adapters.skill_adapter import slugify
-
-                info["capabilities"].append({
-                    "type": "skill",
-                    "id": slugify(entry.metadata.name),
-                    "name": entry.metadata.name,
-                    "enabled": active})
-            elif entry.metadata.id.startswith("berg-plugin-mcp-"):
+            # NOTE: Disable unregisters capabilities, so disabled plugins
+            # would go blank. Synthesize identity descriptors instead —
+            # adapter metadata plus config readers, never guesses.
+            # Skills have no descriptors here: they are delivered by the
+            # harness's Skills capability and register no adapter, so a
+            # `berg-plugin-skill-*` entry cannot exist any more.
+            if entry.metadata.id.startswith("berg-plugin-mcp-"):
                 from plugin_system.adapters.mcp_adapter import (
                     describe_mcp_server,
                 )
