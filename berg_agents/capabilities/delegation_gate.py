@@ -71,8 +71,8 @@ _MAX_TASK_CHARS = 400
 #: the call resumes, the hook fires, and the card asks again.
 #:
 #: Process-level rather than per-instance, because an agent is rebuilt per
-#: run (``_session_agent``'s fingerprint), so the capability object that
-#: paused a call is NOT the object the resumed run calls into - instance
+#: run (the durable host builds it for each pass), so the capability object
+#: that paused a call is NOT the object the resumed run calls into - instance
 #: state is empty by then.
 #:
 #: An id leaves the moment its call actually runs, so this holds only the

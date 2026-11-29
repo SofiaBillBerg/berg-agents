@@ -76,11 +76,9 @@ def _mount_plugin_assets(app: Any) -> None:
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
-    """Warm the plugin tool cache, then keep the run registry swept.
+    """Warm the plugin tool cache, then start the durable turn host.
 
     Failure-isolated: plugin errors only log, the server always starts.
-    The sweeper is cancelled on shutdown, which is what releases every
-    finished run's journal when the process goes down.
     """
     try:
         from plugin_system import (
@@ -111,12 +109,6 @@ async def _lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         )
     except Exception as exc:
         logger.warning("Plugin warmup skipped: %s", exc)
-    # Without this task nothing ever calls prune_finished, so finished
-    # runs keep their journals and their sessions keep warm agents.
-    from berg_agents.ui.run_registry import SWEEP_INTERVAL_SECONDS
-
-    registry = app.state.run_registry
-    sweeper = asyncio.create_task(registry.sweep(SWEEP_INTERVAL_SECONDS))
     # The durable turn host: its worker and its pool. Failure-isolated by
     # design: if pgtask or the step store cannot start, chat keeps working
     # and the error is only logged, exactly like the plugin warmup above.
@@ -131,12 +123,8 @@ async def _lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     try:
         yield
     finally:
-        sweeper.cancel()
         if worker is not None:
             worker.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await sweeper
-        if worker is not None:
             with contextlib.suppress(asyncio.CancelledError):
                 await worker
         if worker is not None:
@@ -303,11 +291,6 @@ def create_app(
     )
     app.state.harness = resolved_harness
     app.state.sessions = sessions
-    # Sessions own their agents and runs (see berg_agents.ui.run_registry);
-    # one registry for the process, next to the one harness.
-    from berg_agents.ui.run_registry import RunRegistry
-
-    app.state.run_registry = RunRegistry()
     router = create_router(
         resolved_harness,
         sessions,

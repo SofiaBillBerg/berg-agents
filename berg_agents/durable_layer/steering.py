@@ -1,9 +1,9 @@
-"""Mid-run steering that survives the process — phase 1c, slice c.
+"""Mid-run steering that survives the process.
 
-On ``LiveRun`` a steer is ``AgentRun.enqueue``, which only exists while a run is
-live: it is a method on the run context, so it cannot outlive the run and cannot
-be called from outside it. The durable host needs steering that survives a
-restart, and the SDK's own semantics say what that is — ``enqueue``'s
+On the in-memory engine a steer was ``AgentRun.enqueue``, which only exists
+while a run is live: a method on the run context, so it cannot outlive the run
+and cannot be called from outside it. The durable host needs steering that
+survives a restart, and the SDK's own semantics say what that is — ``enqueue``'s
 ``priority`` documentation: *"at a deferred-tool pause the content is added to
 the history instead"*. Between passes, a steer **is** history.
 

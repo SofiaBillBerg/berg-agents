@@ -30,33 +30,22 @@ from functools import cached_property
 import logging
 from typing import Any
 
-from berg_agents.agents.chat_agent import build_chat_agent
-from berg_agents.agents.deps import AgentDeps
 from berg_agents.agents.implementation import resolve_write_approval
 from berg_agents.capabilities.ask_user_repair import repair_questions
-from berg_agents.config.settings import get_settings
 from berg_agents.core.harness import Harness
-from berg_agents.core.turn import record_turn_outcome
+from berg_agents.durable_layer.gate import StaleAnswerError
 from berg_agents.ui.delegation_stream import build_delegation_event_stream
 from berg_agents.ui.durable_feed import LIVE_TASK_STATES, DurableRun
 from berg_agents.ui.projects import resolve_project
-from berg_agents.ui.run_registry import (
-    LiveRun,
-    SessionRuntime,
-    StaleAnswerError,
-)
 from berg_agents.ui.sessions import SessionManager
-from berg_agents.ui.transcripts import append_new_messages, ensure_transcript
+from berg_agents.ui.transcripts import ensure_transcript
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
-from pydantic_ai import DeferredToolRequests, DeferredToolResults, ToolReturn
+from pydantic_ai import DeferredToolResults, ToolReturn
 from pydantic_ai.messages import (
     ModelRequest,
-    ModelResponse,
-    TextPart,
     ToolCallPart,
     ToolReturnPart,
-    UserPromptPart,
     repair_messages,
 )
 from pydantic_ai.tools import ToolApproved, ToolDenied
@@ -331,7 +320,7 @@ async def encode_run_stream(
 ) -> Any:
     """Encode a run's native event stream as Vercel AI SSE frames.
 
-    The run owns the graph (see :mod:`berg_agents.ui.run_registry`); this
+    The run owns the graph (the durable task's record); this
     function owns the wire format. It delegates to the adapter's own
     ``run_stream``, so message identities, step boundaries, approval parts and
     the cancellation/error close-out stay in one place. The bytes are what
@@ -368,342 +357,6 @@ async def encode_run_stream(
         yield frame
 
 
-async def _persist_turn(
-    request: Request,
-    sessions: SessionManager,
-    *,
-    session_id: str | None,
-    model_id: str,
-    run: Any,
-    outcome: Any,
-) -> None:
-    """Save a finished run: transcript, JSONL log, conversation, guard.
-
-    The run's own messages are the record of the turn - they survive a Stop
-    (first-party cancellation keeps completed work), so a stopped or paused
-    turn is saved rather than lost.
-
-    :param request: The originating request (for the harness).
-    :param sessions: Session store (root dir).
-    :param session_id: Session the turn belongs to.
-    :param model_id: Model used, for the outcome record.
-    :param run: The finished ``LiveRun``.
-    :param outcome: How it ended.
-    """
-    _record_chat_outcome(
-        request,
-        sessions,
-        success=outcome.kind == "completed",
-        model_id=model_id,
-    )
-    # The run has yielded control back to the user: the turn finished, or it
-    # paused on a deferred approval (the runaway guard's hard stop, or any
-    # requires_approval tool), or it was stopped. All end unattended work, so
-    # the runaway guard's count restarts either way.
-    _reset_runaway_guard(session_id)
-
-    agent_run = run.agent_run
-    if not session_id or agent_run is None:
-        return
-    try:
-        from berg_agents.ui import session_store
-
-        root = sessions._harness_root_dir()
-        store = session_store.get_store(root)
-        # A steer the run ended before reading is still a real user turn:
-        # it joins the turn's record as a user prompt, so the transcript
-        # keeps text that never reached the model.
-        unread = [
-            ModelRequest(parts=[UserPromptPart(content=text)])
-            for text in run.unread_steering
-        ]
-        # A failed turn leaves no assistant message in the run's history -
-        # the model never answered. Persist the same failure text the wire
-        # journaled (see LiveRun._drive_graph) as the turn's closing note,
-        # so a reload shows why the turn died instead of a message hanging
-        # unanswered forever.
-        failure_note = (
-            [
-                ModelResponse(
-                    parts=[
-                        TextPart(
-                            content=f"❌ This turn failed: {outcome.detail}"
-                        )
-                    ]
-                )
-            ]
-            if outcome.kind == "failed"
-            else []
-        )
-        await session_store.record_turn(
-            store,
-            session_id,
-            [*agent_run.all_messages(), *unread, *failure_note],
-        )
-        # The durable JSONL log takes only what THIS run produced.
-        # `all_messages()` re-sends the whole conversation every turn (the
-        # model needs the history), so appending it grew the transcript
-        # quadratically and stored each turn's copy of every earlier turn.
-        # `new_messages()` is exactly the turn's own messages - the input
-        # history and older runs are excluded - which is what an append-only
-        # log wants. `append_new_messages` still dedupes, because the memory
-        # snapshot legitimately reappears each turn.
-        append_new_messages(
-            session_id,
-            resolve_project(root),
-            [*agent_run.new_messages(), *unread, *failure_note],
-        )
-        # The run's own Conversation is the state the next turn carries on
-        # from: messages, running usage, the conversation id, and — critical
-        # for paused runs — the deferred tool requests an approval resume
-        # answers. Persisting it (not a re-dump of what the store already
-        # held) is what makes a session's *first* save possible: loading the
-        # store and writing it back unchanged could never create the row,
-        # which stranded every session's history in the transcript only.
-        run_result = agent_run.result
-        if run_result is not None:
-            conversation_obj = run_result.conversation
-            # The conversation's usage and deferred requests ride the
-            # record itself, so the next turn's budget carries over from
-            # the same write that stored its messages.
-            await (
-                session_store.get_store(sessions._harness_root_dir())
-            ).save_conversation_state(session_id, conversation_obj)
-    except Exception as exc:
-        logger.warning("Session save skipped: %s", exc)
-
-
-def _record_chat_outcome(
-    request: Request, sessions: SessionManager, *, success: bool, model_id: str
-) -> None:
-    """Feed one chat turn into the shared outcome store.
-
-    Chat is the main surface, so its turns must reach the same outcome store
-    as harness tasks - otherwise router stats never fires. Failure-isolated.
-
-    :param request: The originating request (for the harness).
-    :param sessions: Session store (for the fallback active model).
-    :param success: Whether the turn completed.
-    :param model_id: Model used.
-    """
-    try:
-        harness = request.app.state.harness
-        if harness is None:
-            return
-        record_turn_outcome(
-            harness,
-            task_type="chat",
-            complexity="standard",
-            description="chat turn",
-            inference_attempted=True,
-            model_used=model_id or sessions.active_model or "unknown",
-            success=success,
-        )
-    except Exception as exc:
-        logger.warning("router stats record skipped: %s", exc)
-
-
-def _reset_runaway_guard(session_id: str | None) -> None:
-    """Restart the runaway guard's count when the agent yields control.
-
-    The guard counts tool calls since the user last had a say. It resets when
-    the agent YIELDS control - the turn finished, the run paused for approval,
-    or the user stopped it. It does not reset because the user typed: a message
-    sent while the agent keeps working is steering, not an intervention.
-
-    :param session_id: Session whose count restarts.
-    """
-    if not session_id:
-        return
-    try:
-        from berg_agents.ui import session_store
-
-        session_store.reset_guard_progress(session_id)
-    except Exception as exc:
-        logger.warning("runaway guard reset skipped: %s", exc)
-
-
-def _steer_live_run(
-    registry: Any, session_id: str | None, body: bytes
-) -> Any | None:
-    """Queue this request's text on a live run, if there is one.
-
-    A message typed while the agent works is **steering**, not an
-    interruption: it joins the run and reaches the model at its next request.
-    Nothing in flight is aborted.
-
-    A steer that cannot land (the run ended meanwhile) is not an error to the
-    user: it returns ``None`` so the same request starts a fresh run instead,
-    and the message is answered rather than swallowed.
-
-    :param registry: The process-wide ``RunRegistry``.
-    :param session_id: Session the request belongs to.
-    :param body: Raw request body.
-    :return: The live run to follow, or ``None`` when this request must start
-        a run instead (no live run, no text to steer with, or a run that
-        ended before the message could join it).
-    """
-    run = registry.live_run(session_id) if session_id else None
-    if run is None:
-        return None
-    text = _latest_user_text(body)
-    if not text:
-        return None
-    enqueue_id = run.steer(text)
-    return run if enqueue_id else None
-
-
-async def _start_run(
-    registry: Any,
-    *,
-    session_id: str | None,
-    body: bytes,
-    agent: Any,
-    conversation: Any,
-    root_dir: str,
-    on_finish: Callable[[Any, Any], Awaitable[None]],
-    app_state: Any = None,
-) -> Any:
-    """Start the session's next run and return it.
-
-    The run is created under the session's lock so two messages can never
-    start two runs, and it starts in its own task - the HTTP response that
-    follows is only a reader.
-
-    :param registry: The process-wide ``RunRegistry``.
-    :param session_id: Session the run belongs to.
-    :param body: Raw request body (its approvals decide resume vs fresh).
-    :param agent: The session's agent.
-    :param conversation: The session's ``Conversation`` (usage + id carry).
-    :param root_dir: Workspace root the agent's tools are bound to. It is
-        part of the run's shared deps, so a delegated sub-agent works in
-        the same workspace as the chat.
-    :param on_finish: Persistence hook, called once when the run ends.
-    :return: The started ``LiveRun``, or the live run this text was steered
-        into when one appeared while this request was resolving its session.
-    """
-    async with registry.lock(session_id or ""):
-        # Re-check under the lock: a run may have started while this request
-        # was resolving its session. Text then joins that run (steering).
-        run = registry.live_run(session_id) if session_id else None
-        if run is not None:
-            text = _latest_user_text(body)
-            if text and run.steer(text):
-                return run
-
-        if run is not None and _deferred_from_body(body) is not None:
-            # An answer for a run that already ended: the decision is for
-            # nothing, so answer it here instead of failing the request. The
-            # client's own expired-card handling keeps the card honest.
-            raise StaleAnswerError("the run this answer belongs to has ended")
-
-        runtime = registry.get(session_id) if session_id else None
-        generation = (runtime.generation if runtime else 0) + 1
-        if runtime is not None:
-            runtime.generation = generation
-
-        # A deferred resume (approval decisions or question answers) carries
-        # no user text: the model continues from the deferred batch.
-        # Anything else is a fresh turn with a prompt.
-        deferred = _deferred_from_body(body)
-        # A resume whose history has no unfinished call has nothing to answer:
-        # the client re-sent an answer the server already applied. Sending it
-        # makes pydantic-ai reject the whole request, so drop it and report the
-        # answer as spent instead of starting a doomed run.
-        if deferred is not None and not _has_pending_tool_call(body):
-            raise StaleAnswerError(
-                "this answer was already applied; nothing is left to answer"
-            )
-        prompt = None if deferred is not None else _latest_user_content(body)
-
-        # A resume continues from the client's own message list: that is where
-        # the paused tool call lives (the run's history holds only what the
-        # model already saw), and it is what the answered call ids point into.
-        # A fresh turn uses the session's conversation, so usage and the
-        # conversation id carry across turns.
-        start_args: dict[str, Any] = (
-            {"message_history": _history_from_body(body, announce=True)}
-            if deferred is not None
-            else {"conversation": conversation}
-        )
-        if deferred is not None and deferred.calls:
-            # An answered question rides in the client's part output (the AI
-            # SDK's addToolOutput), so the loaded history already carries a
-            # ToolReturnPart for that call - the raw payload, not the rendered
-            # result. pydantic-ai refuses to resume a call that has both
-            # ("already executed and its result cannot be overridden"), and
-            # the deferred result is the authoritative answer, so the client's
-            # copy is removed here. Only the answered call ids are touched.
-            start_args["message_history"] = _strip_answered_question_returns(
-                start_args["message_history"], set(deferred.calls)
-            )
-        if "message_history" not in start_args and conversation is not None:
-            _heal_conversation(conversation)
-
-        def _request() -> Any:
-            """Create the graph run inside the run's own task."""
-            return agent.iter(
-                prompt,
-                output_type=[str, DeferredToolRequests],
-                usage_limits=_CHAT_USAGE_LIMITS,
-                deferred_tool_results=deferred,
-                # The workspace root is part of the shared run context: a
-                # delegated sub-agent runs with the parent's deps, so this
-                # is what puts it in the same workspace as the chat. The
-                # agent itself was built against this same root.
-                deps=AgentDeps(workspace_root=str(root_dir)),
-                # Runtime-authored capabilities activate on the run AFTER
-                # they were written and approved, never the one that wrote
-                # them - pydantic-ai fixes the capability set when a run
-                # starts. Reading the store per run is what makes them live
-                # without a restart.
-                capabilities=_authored_capabilities(app_state),
-                **start_args,
-            )
-
-        live = LiveRun(
-            agent=agent,
-            request=_request,
-            generation=generation,
-            max_duration=get_settings().run_max_duration_minutes * 60,
-            on_finish=on_finish,
-        )
-        if runtime is not None:
-            runtime.run = live
-        live.start()
-        return live
-
-
-def _run_status(registry: Any, session_id: str | None) -> dict[str, Any]:
-    """Describe the session's current run, or ``None`` when it has none.
-
-    :param registry: The process-wide ``RunRegistry``.
-    :param session_id: Session to describe.
-    :return: Run status dict, or ``{"live": False}`` when idle.
-    """
-    # Identity of the server process that produced this status. Settled-run
-    # fingerprints on the client include it: ``generation`` restarts with
-    # every process, so without the boot id a fresh process's first run
-    # could collide with an already-handled run of the previous one.
-    boot = getattr(registry, "boot_id", "")
-    runtime = registry.get(session_id) if session_id else None
-    if runtime is None or runtime.run is None:
-        return {
-            "live": False,
-            "boot": boot,
-            "generation": 0,
-            "steering": [],
-            "outcome": None}
-    status = runtime.run.status()
-    status["boot"] = boot
-    # A failed run's status carries the actionable hint so the client's
-    # failure dialog never duplicates the provider-failure matching
-    # rules - this is _chat_error_hint's single live caller.
-    if status.get("outcome") == "failed":
-        status["hint"] = _chat_error_hint(str(status.get("detail") or ""))
-    return status
-
-
 def _follow_response(run: Any, session_id: str | None = None) -> Response:
     """Return the run's journal as an SSE response.
 
@@ -711,7 +364,7 @@ def _follow_response(run: Any, session_id: str | None = None) -> Response:
     closed and nothing else happens - the run keeps going, and a later
     request replays the journal from the start.
 
-    :param run: The ``LiveRun`` to read.
+    :param run: The durable run to read (the record replayed).
     :param session_id: Session the run belongs to, echoed as a header. A
         client that sent no id had one minted for it, and this is how it
         learns which conversation it is now in - without it, Stop and
@@ -1263,77 +916,6 @@ def _authored_capabilities(app_state: Any) -> list[Any]:
         return []
 
 
-def _resolve_session_agent(
-    *,
-    harness: Any,
-    sessions: SessionManager,
-    session_id: str | None,
-    registry: Any,
-    fingerprint: tuple[Any, ...],
-    model_id: str,
-    plugin_tools: Any,
-    disabled_mcp: Any,
-    disabled_skills: Any,
-    active_agent: str | None,
-    active_agent_description: str | None,
-) -> Any:
-    """Return the agent this session runs, spec-defined or built-in.
-
-    One decision point for the whole chat path: a spec agent
-    (``.berg-agents/agents/*.yaml``) is assembled from its spec, and
-    everything else from the built-in builder. Both keep the same
-    toolset, plan store and capabilities - the spec only swaps the model
-    and the instructions.
-
-    :param harness: Shared harness (holds the agent registry).
-    :param sessions: Session store (workspace root).
-    :param session_id: Session the agent belongs to.
-    :param registry: Process-wide run registry (holds session runtimes).
-    :param fingerprint: Identity of this agent for the session.
-    :param model_id: Active model id, for the built-in builder.
-    :param plugin_tools: Plugin-contributed tools for the chat role.
-    :param disabled_mcp: MCP server keys withheld this turn.
-    :param disabled_skills: Skill ids withheld this turn.
-    :param active_agent: Persona/spec agent selected via the API.
-    :param active_agent_description: That selection's description.
-    :return: The built agent, cached in the session's runtime.
-    """
-    spec_builder = _spec_agent_builder(harness, active_agent)
-    if spec_builder is not None:
-        agent = spec_builder(
-            root_dir=sessions._harness_root_dir(),
-            plugin_tools=plugin_tools,
-            disabled_mcp=disabled_mcp,
-            disabled_skills=disabled_skills,
-            session_id=session_id,
-        )
-        logger.info(
-            "spec agent %r built for %s",
-            active_agent,
-            session_id or "(no session)",
-        )
-    else:
-        agent = build_chat_agent(
-            model_id,
-            root_dir=sessions._harness_root_dir(),
-            plugin_tools=plugin_tools,
-            disabled_mcp=disabled_mcp,
-            disabled_skills=disabled_skills,
-            active_agent=active_agent,
-            active_agent_description=active_agent_description,
-            session_id=session_id,
-            delegate_model=getattr(sessions, "delegate_model", "") or None,
-        )
-    _track_context_usage(agent, session_id)
-    if session_id:
-        registry.put(
-            SessionRuntime(
-                session_id=session_id, agent=agent, fingerprint=fingerprint
-            )
-        )
-    return agent
-
-
 def _resolve_active_agent(
     harness: Harness, sessions: SessionManager
 ) -> tuple[str | None, str | None]:
@@ -1441,6 +1023,33 @@ async def _answer_delegated_approval(request: Request) -> Response:
     )
 
 
+async def _live_delegation_run(session_id: str | None) -> Any:
+    """The session's durable run while it can still take a delegation act.
+
+    The in-memory registry's ``live_run`` is gone with the engine it
+    served: liveness now comes from the durable record. A run is live
+    while a pass is in flight, or parked on a gate whose decision still
+    belongs to this turn — the same rule the follow and status
+    endpoints use, so a delegation act cannot be accepted for a run
+    that has moved on.
+
+    :param session_id: The session's task id.
+    :return: The ``DurableRun`` facade, or None when there is no run
+        to act on.
+    """
+    if not session_id:
+        return None
+    from berg_agents.ui.durable_feed import DurableRun
+
+    run = DurableRun(session_id)
+    try:
+        state = await run.status()
+    except Exception:  # ruff: ignore[blind-except] - an unreadable record means "no run"
+        return None
+    live = state.get("live")
+    return run if live else None
+
+
 async def _answer_delegated_question(request: Request) -> Response:
     """Answer the question a delegated task is waiting on, or say why not.
 
@@ -1464,11 +1073,7 @@ async def _answer_delegated_question(request: Request) -> Response:
     :return: Success dict, or a JSON error response.
     """
     session_id = request.query_params.get("session")
-    run = (
-        request.app.state.run_registry.live_run(session_id)
-        if session_id
-        else None
-    )
+    run = _live_delegation_run(session_id)
     try:
         body = await request.json()
     except Exception:
@@ -1520,11 +1125,7 @@ async def _delegated_task_action(request: Request, action: str) -> Response:
     :return: Success or a JSON error response.
     """
     session_id = request.query_params.get("session")
-    run = (
-        request.app.state.run_registry.live_run(session_id)
-        if session_id
-        else None
-    )
+    run = _live_delegation_run(session_id)
     try:
         body = await request.json()
     except Exception:
@@ -1616,72 +1217,6 @@ def register_chat_routes(
     # task rather than on the run, and keeping them together is what keeps
     # this function under the complexity ceiling.
     register_delegation_routes(router)
-
-    def _session_agent(
-        request: Request,
-        *,
-        session_id: str | None,
-        model_id: str,
-        plugin_tools: Any,
-        disabled_mcp: Any,
-        disabled_skills: Any,
-        active_agent: str | None,
-        active_agent_description: str | None,
-    ) -> Any:
-        """Return the session's agent, building it only when it must change.
-
-        Resolving a model, loading skills, connecting MCP toolsets and reading
-        Shared Context are the expensive parts of a turn, and none of them
-        depend on the message. So they happen once per session and repeat only
-        when the configuration they were built from actually changes.
-
-        :param request: The running request (carries the run registry).
-        :param session_id: Session the agent belongs to.
-        :param model_id: Active provider/model id.
-        :param plugin_tools: Plugin-contributed tools.
-        :param disabled_mcp: MCP servers the user withheld this turn.
-        :param disabled_skills: Skills the user withheld this turn.
-        :param active_agent: Persona selected via ``/api/agents/active``.
-        :param active_agent_description: That persona's description.
-        :return: The session's live agent, reused across turns.
-        """
-        registry = request.app.state.run_registry
-        fingerprint = (
-            model_id,
-            sessions._harness_root_dir(),
-            tuple(getattr(t, "name", repr(t)) for t in plugin_tools),
-            frozenset(disabled_mcp),
-            frozenset(disabled_skills),
-            active_agent,
-            active_agent_description or "",
-            # A spec agent is rebuilt when its file changes: the source
-            # path is part of its identity, so editing the YAML is a
-            # different agent and the session picks the new one up.
-            _spec_agent_source(harness, active_agent),
-        )
-        runtime = registry.get(session_id) if session_id else None
-        if runtime is not None and runtime.fingerprint == fingerprint:
-            return runtime.agent
-
-        # A spec agent (.berg-agents/agents/*.yaml) is assembled from its
-        # spec, not from the built-in chat builder: same toolset, same
-        # plan store, same capabilities, but the model and instructions
-        # the spec declares.
-        return _resolve_session_agent(
-            harness=harness,
-            sessions=sessions,
-            session_id=session_id,
-            registry=registry,
-            fingerprint=fingerprint,
-            model_id=model_id,
-            plugin_tools=plugin_tools,
-            disabled_mcp=disabled_mcp,
-            disabled_skills=disabled_skills,
-            active_agent=active_agent,
-            active_agent_description=active_agent_description,
-        )
-
-        logger.info("chat agent built for %s", session_id or "(no session)")
 
     @router.post("/api/chat/stream")
     async def chat_stream(request: Request) -> Response:
