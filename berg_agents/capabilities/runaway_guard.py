@@ -35,7 +35,7 @@ run pauses until the user answers. That cannot be ignored, which is what
 stage one deliberately can.
 
 The count is per session and lives in the session store
-(:func:`berg_agents.ui.session_store.read_guard_progress`), because the agent
+(:func:`berg_agents.ui.conversation_store.read_guard_progress`), because the agent
 object is rebuilt per request. A message the user sends while the agent is
 working does not reset it; only the agent yielding control does.
 """
@@ -98,10 +98,10 @@ class RunawayGuard(AbstractCapability[Any]):
         """
         if not self.session_id:
             return request_context
-        from berg_agents.ui import session_store
+        from berg_agents.durable_management import conversation_store
         from pydantic_ai.messages import SystemPromptPart
 
-        count, nudged = session_store.read_guard_progress(self.session_id)
+        count, nudged = conversation_store.read_guard_progress(self.session_id)
         if nudged or count < self.limit:
             return request_context
         ctx.enqueue(
@@ -116,7 +116,7 @@ class RunawayGuard(AbstractCapability[Any]):
                 metadata={"origin": "berg-agents.runaway-guard.nudge.v1"},
             )
         )
-        session_store.write_guard_progress(
+        conversation_store.write_guard_progress(
             self.session_id, tool_calls=count, nudged=True
         )
         logger.info(
@@ -145,13 +145,13 @@ class RunawayGuard(AbstractCapability[Any]):
         """
         if not self.session_id:
             return args
-        from berg_agents.ui import session_store
+        from berg_agents.durable_management import conversation_store
         from pydantic_ai.exceptions import ApprovalRequired
 
-        count, nudged = session_store.read_guard_progress(self.session_id)
+        count, nudged = conversation_store.read_guard_progress(self.session_id)
         count += 1
         if count >= self.limit * 2:
-            session_store.write_guard_progress(
+            conversation_store.write_guard_progress(
                 self.session_id, tool_calls=count, nudged=nudged
             )
             logger.warning(
@@ -169,7 +169,7 @@ class RunawayGuard(AbstractCapability[Any]):
                         "the agent must check in before continuing."
                     )}
             )
-        session_store.write_guard_progress(
+        conversation_store.write_guard_progress(
             self.session_id, tool_calls=count, nudged=nudged
         )
         return args

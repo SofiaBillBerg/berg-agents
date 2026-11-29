@@ -33,11 +33,11 @@ from berg_agents.agents.implementation import resolve_write_approval
 from berg_agents.capabilities.ask_user_repair import repair_questions
 from berg_agents.core.harness import Harness
 from berg_agents.durable_layer.gate import StaleAnswerError
+from berg_agents.durable_management.projects import resolve_project
+from berg_agents.durable_management.transcripts import ensure_transcript
 from berg_agents.ui.delegation_stream import build_delegation_event_stream
 from berg_agents.ui.durable_feed import LIVE_TASK_STATES, DurableRun
-from berg_agents.ui.projects import resolve_project
 from berg_agents.ui.sessions import SessionManager
-from berg_agents.ui.transcripts import ensure_transcript
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic_ai import DeferredToolResults, ToolReturn
@@ -65,6 +65,12 @@ from pydantic_ai_harness.ask_user import (
 )
 
 logger = logging.getLogger(__name__)
+
+#: Hard cap on a tool result handed to the stream, in characters.
+#: A single tool returning an unbounded blob (a grep over a generated
+#: file, a build log) would otherwise be echoed back into the next
+#: request and blow the model's request-size limit.
+MAX_TOOL_RESULT_CHARS = 100_000
 
 _MAX_EMPTY_STREAM_ATTEMPTS = 2
 
@@ -271,8 +277,6 @@ async def cap_tool_results(events: Any) -> Any:
     :param events: Async iterator of pydantic-ai native events.
     :return: The same events, with oversized tool-return parts trimmed.
     """
-    from berg_agents.core.loop import MAX_TOOL_RESULT_CHARS
-
     async for event in events:
         part = getattr(event, "part", None)
         content = getattr(part, "content", None)
@@ -302,8 +306,6 @@ def _truncated_result(name: str, content: str, dropped: int) -> str:
     :return: The head of the result plus a notice telling the model what
         was cut and how to get the rest.
     """
-    from berg_agents.core.loop import MAX_TOOL_RESULT_CHARS
-
     return (
         content[:MAX_TOOL_RESULT_CHARS]
         + f"\n\n[... TRUNCATED by berg-agents: {dropped} more characters "
@@ -746,7 +748,7 @@ async def _track_chat_session(
     session_id: str | None = None
     conversation: Any = None
     try:
-        from berg_agents.ui import session_store
+        from berg_agents.durable_management import conversation_store
 
         body = await request.json()
         raw_session = body.get("sessionId") if isinstance(body, dict) else None
@@ -755,16 +757,16 @@ async def _track_chat_session(
         root_dir = sessions._harness_root_dir()
         # Mint against the resolved project so a new id names it; an id the
         # client already holds (including a legacy bare uuid) passes through.
-        session_id = session_store.coerce_session_id(
+        session_id = conversation_store.coerce_session_id(
             raw_session, resolve_project(root_dir).id
         )
         await _adopt_session(request, sessions, session_id, model_id)
         # The record carries the running usage and deferred requests, so
         # the session's state comes back from the same store as its
         # messages — no second table to drift from the first.
-        conversation = await (session_store.get_store(root_dir)).conversation(
-            session_id
-        )
+        conversation = await (
+            conversation_store.get_store(root_dir)
+        ).conversation(session_id)
     except Exception as exc:
         logger.warning("Session tracking skipped: %s", exc, exc_info=True)
         session_id = None
@@ -784,21 +786,21 @@ async def _adopt_session(
     Failure-isolated: a session store problem must never break the turn.
     """
     try:
-        from berg_agents.ui import session_store
+        from berg_agents.durable_management import conversation_store
 
         body = await request.json()
         root_dir = sessions._harness_root_dir()
-        store = session_store.get_store(root_dir)
-        await session_store.ensure_session(
+        store = conversation_store.get_store(root_dir)
+        await conversation_store.ensure_session(
             store,
             session_id,
-            workspace=session_store.project_name(root_dir),
-            subtitle=session_store.first_user_text(
+            workspace=conversation_store.project_name(root_dir),
+            subtitle=conversation_store.first_user_text(
                 body.get("messages") if isinstance(body, dict) else None
             ),
             model=model_id or sessions.active_model,
         )
-        session_store.set_active_session(root_dir, session_id)
+        conversation_store.set_active_session(root_dir, session_id)
         # Durable append-only transcript: create the project record and
         # the session header line (idempotent — created_at is never
         # rewritten, so it survives restarts and renames).
@@ -813,11 +815,11 @@ async def _adopt_session(
         # id never changes — a session resumed days later keeps it, and
         # a title the user renamed is left alone.
         raw_messages = body.get("messages") if isinstance(body, dict) else None
-        await session_store.refine_session_title(
+        await conversation_store.refine_session_title(
             store,
             session_id,
-            session_store.first_user_text(raw_messages),
-            session_store.project_name(root_dir),
+            conversation_store.first_user_text(raw_messages),
+            conversation_store.project_name(root_dir),
         )
         await _restore_session_selection(sessions, session_id)
     except Exception as exc:

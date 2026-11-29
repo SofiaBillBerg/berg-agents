@@ -448,7 +448,7 @@ class DurableRun:
             answer_wait,
             turn_state,
         )
-        from berg_agents.durable_layer.steering import append_steer
+        from berg_agents.durable_management.steering import append_steer
 
         state = await turn_state(self.task_id)
         task_state = state["state"]
@@ -557,7 +557,7 @@ class DurableRun:
         :return: The status dict the status endpoint serves.
         """
         from berg_agents.durable_layer import pgtask_host as host
-        from berg_agents.durable_layer.steering import read_steers
+        from berg_agents.durable_management.steering import read_steers
 
         state = await host.turn_state(self.task_id)
         task_state = str(state.get("state") or "")

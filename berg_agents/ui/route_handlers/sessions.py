@@ -26,7 +26,8 @@ from __future__ import annotations
 import logging
 from typing import Any, Literal
 
-from berg_agents.ui import context_usage, projects, transcripts
+from berg_agents.durable_management import projects, transcripts
+from berg_agents.ui import context_usage
 from berg_agents.ui.schemas import SessionCreateRequest, SessionRenameRequest
 from berg_agents.ui.sessions import SessionManager
 from fastapi import APIRouter, HTTPException
@@ -68,18 +69,18 @@ def prepare_new_chat(
     :param request: Optional explicit title.
     :return: The new chat's title, with no session to name yet.
     """
-    from berg_agents.ui import session_store
+    from berg_agents.durable_management import conversation_store
 
     root = sessions._harness_root_dir()
-    workspace = session_store.project_name(root)
+    workspace = conversation_store.project_name(root)
     if request and request.title and request.title.strip():
         title = request.title.strip()[:80]
     else:
-        title = session_store.fresh_title(workspace)
+        title = conversation_store.fresh_title(workspace)
     # A fresh chat is not the old session: clear the convergence pointer
     # so another window adopting "current" - and this tab's own
     # resume-on-mount - do not reopen the previous conversation.
-    session_store.set_active_session(root, None)
+    conversation_store.set_active_session(root, None)
     return {"title": title}
 
 
@@ -97,9 +98,10 @@ def context_usage_for(
     :return: The reading, or null usage when this session has made no
         model request yet.
     """
-    from berg_agents.ui import context_usage, session_store
+    from berg_agents.durable_management import conversation_store
+    from berg_agents.ui import context_usage
 
-    target = session_id or session_store.get_active_session(
+    target = session_id or conversation_store.get_active_session(
         sessions._harness_root_dir()
     )
     usage = context_usage.latest(target)
@@ -127,11 +129,11 @@ async def list_sessions_for(
     :param limit: Max sessions returned.
     :return: Dict with ``sessions`` summaries.
     """
-    from berg_agents.ui import session_store
+    from berg_agents.durable_management import conversation_store
 
-    store = session_store.get_store(sessions._harness_root_dir())
+    store = conversation_store.get_store(sessions._harness_root_dir())
     found = await store.listing(query=q or "", limit=max(1, min(limit, 200)))
-    return {"sessions": [session_store.summary_to_dict(s) for s in found]}
+    return {"sessions": [conversation_store.summary_to_dict(s) for s in found]}
 
 
 async def adopt_current_session(
@@ -144,21 +146,21 @@ async def adopt_current_session(
     :return: Dict with the adopted ``id``.
     :raises HTTPException: 404 for unknown session ids.
     """
-    from berg_agents.ui import session_store
+    from berg_agents.durable_management import conversation_store
 
     raw = request.get("id") if isinstance(request, dict) else None
-    session_id = session_store.coerce_session_id(raw)
+    session_id = conversation_store.coerce_session_id(raw)
     if raw != session_id:
         raise HTTPException(status_code=404, detail=f"Unknown session '{raw}'.")
     root = sessions._harness_root_dir()
-    store = session_store.get_store(root)
+    store = conversation_store.get_store(root)
     try:
         await store.get(conversation_id=session_id)
     except LookupError:
         raise HTTPException(
             status_code=404, detail=f"Unknown session '{session_id}'."
         ) from None
-    session_store.set_active_session(root, session_id)
+    conversation_store.set_active_session(root, session_id)
     return {"id": session_id}
 
 
@@ -190,10 +192,12 @@ def register_session_routes(
 
         :return: Dict with ``id`` (or null).
         """
-        from berg_agents.ui import session_store
+        from berg_agents.durable_management import conversation_store
 
         return {
-            "id": session_store.get_active_session(sessions._harness_root_dir())
+            "id": conversation_store.get_active_session(
+                sessions._harness_root_dir()
+            )
         }
 
     @router.get("/api/context/usage")
@@ -212,9 +216,10 @@ def register_session_routes(
         :return: Dict with the reading, or ``{"usage": null}`` when this
             session has not made a model request yet.
         """
-        from berg_agents.ui import context_usage, session_store
+        from berg_agents.durable_management import conversation_store
+        from berg_agents.ui import context_usage
 
-        target = session_id or session_store.get_active_session(
+        target = session_id or conversation_store.get_active_session(
             sessions._harness_root_dir()
         )
         usage = context_usage.latest(target)
@@ -262,10 +267,10 @@ def register_session_routes(
         :return: Summary plus ``messages`` in Vercel AI UI shape.
         :raises HTTPException: 404 for unknown sessions.
         """
-        from berg_agents.ui import session_store
+        from berg_agents.durable_management import conversation_store
         from pydantic_ai.ui.vercel_ai import VercelAIAdapter
 
-        store = session_store.get_store(sessions._harness_root_dir())
+        store = conversation_store.get_store(sessions._harness_root_dir())
         try:
             saved = await store.get(conversation_id=session_id)
         except LookupError:
@@ -278,7 +283,7 @@ def register_session_routes(
             generate_message_id=_unique_ui_message_id,
         )
         return {
-            "session": session_store.summary_to_dict(saved.summary),
+            "session": conversation_store.summary_to_dict(saved.summary),
             # The live SSE stream serializes these same models with
             # by_alias + exclude_none (the AI SDK wire shape is
             # camelCase: toolCallId, not tool_call_id). A restore that
@@ -301,13 +306,13 @@ def register_session_routes(
         :return: Updated session summary.
         :raises HTTPException: 404 for unknown sessions.
         """
-        from berg_agents.ui import session_store
+        from berg_agents.durable_management import conversation_store
 
         if not request.title.strip():
             raise HTTPException(
                 status_code=400, detail="Title must not be blank."
             )
-        store = session_store.get_store(sessions._harness_root_dir())
+        store = conversation_store.get_store(sessions._harness_root_dir())
         try:
             saved = await store.get(conversation_id=session_id)
         except LookupError:
@@ -320,7 +325,7 @@ def register_session_routes(
             subtitle=saved.summary.subtitle,
         )
         updated = await store.get(conversation_id=session_id)
-        return session_store.summary_to_dict(updated.summary)
+        return conversation_store.summary_to_dict(updated.summary)
 
     @router.delete("/api/sessions/{session_id}")
     async def delete_session(session_id: str) -> dict[str, Any]:
@@ -330,12 +335,12 @@ def register_session_routes(
         :return: Dict with ``ok``.
         :raises HTTPException: 404 for unknown sessions, 409 when busy.
         """
-        from berg_agents.ui import session_store
+        from berg_agents.durable_management import conversation_store
         from pydantic_ai_harness.step_persistence.conversations import (
             SessionConflict,
         )
 
-        store = session_store.get_store(sessions._harness_root_dir())
+        store = conversation_store.get_store(sessions._harness_root_dir())
         try:
             saved = await store.get(conversation_id=session_id)
         except LookupError:

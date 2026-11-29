@@ -52,10 +52,12 @@ from datetime import UTC, datetime
 import json
 import logging
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from berg_agents.durable_management.projects import ProjectRef
 
 from berg_agents.config.paths import transcripts_dir
-from berg_agents.ui.projects import ProjectRef
 
 logger = logging.getLogger(__name__)
 

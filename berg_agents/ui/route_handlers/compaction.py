@@ -34,8 +34,8 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from berg_agents.durable_management import conversation_store
 from berg_agents.providers.models import resolve_model_string
-from berg_agents.ui import session_store
 from berg_agents.ui.schemas import SessionCompactRequest
 from berg_agents.ui.sessions import SessionManager
 from fastapi import APIRouter, HTTPException
@@ -65,12 +65,12 @@ def register_compaction_routes(
             write conflict, 502 when the strategy cannot run.
         """
         focus = (request.focus if request is not None else None) or None
-        store = session_store.get_store(sessions._harness_root_dir())
+        store = conversation_store.get_store(sessions._harness_root_dir())
         try:
             # The session tracks a bare model name ("bonsai-2:9b");
             # the summarizer and tokenizer need the provider-qualified
             # form ("ollama:bonsai-2:9b").
-            result = await session_store.compact_session(
+            result = await conversation_store.compact_session(
                 store,
                 session_id,
                 model=resolve_model_string(sessions.active_model),
@@ -97,7 +97,7 @@ def register_compaction_routes(
             "tokens_before": result.get("tokens_before"),
             "tokens_after": result.get("tokens_after"),
             "summary": (
-                session_store.summary_to_dict(summary)
+                conversation_store.summary_to_dict(summary)
                 if summary is not None
                 else None
             )}

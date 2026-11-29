@@ -339,7 +339,7 @@ def _normalize_tool_call_text(text: str) -> str:
     Tolerates a missing ``call:`` separator and whitespace
     variants (case, spacing around the colon, collapsing
     internal runs), following the tolerant-parsing precedent
-    in :mod:`berg_agents.core.loop` (``_extract_tool_calls``
+    in the harness run loop (``_extract_tool_calls``
     accepts JSON-string args, missing ids, and the Anthropic
     shape instead of rejecting variants). Non-call lines pass
     through with surrounding whitespace stripped.

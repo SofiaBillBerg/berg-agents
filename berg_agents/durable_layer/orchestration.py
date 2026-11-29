@@ -125,7 +125,7 @@ async def steer_specialist(run_id: str, text: str) -> dict[str, Any]:
     :param text: What the user wants instead.
     :return: Queued, with the state it was delivered into.
     """
-    from berg_agents.durable_layer.steering import append_steer
+    from berg_agents.durable_management.steering import append_steer
 
     state = await host.turn_state(run_id)
     if state["state"] == "waiting":

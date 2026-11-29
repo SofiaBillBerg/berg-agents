@@ -20,11 +20,11 @@
 # noinspection unresolved-references
 """Human-in-the-loop (HITL) surface for the  tool loop.
 
-A :class:`BergLoop` pauses before executing a tool call when the call
+The run pauses before executing a tool call when the call
 is in the ``interrupt_on`` policy.  The pause is serialized as a
 :class:`HitlRequest` and saved into the snapshot.  The caller resolves
 the pause with :class:`HitlDecision` (approve / reject / edit) via
-:func:`BergLoop.resume`.
+the durable host's resume path.
 
 This module is **pure data + pure helpers** - it owns no I/O, no
 adapter, and no framework dependency.  The loop (B.3) is the only

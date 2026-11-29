@@ -570,7 +570,7 @@ async def run_turn(task: Task, payload: dict[str, Any]) -> dict[str, Any]:
             # task's own step, so a replay delivers each one exactly once and
             # a live turn sees what arrived since the last pass.
             async def _read_steers() -> list[str]:
-                from berg_agents.durable_layer.steering import (
+                from berg_agents.durable_management.steering import (
                     clear_steers,
                     read_steers,
                 )
@@ -626,7 +626,9 @@ async def run_turn(task: Task, payload: dict[str, Any]) -> dict[str, Any]:
         # writes nothing - the pass is unfinished and the durable record
         # holds it - so only a finished pass or a real failure lands.
         if detail or outcome is not None:
-            from berg_agents.ui.durable_persist import persist_durable_turn
+            from berg_agents.durable_management.persist import (
+                persist_durable_turn,
+            )
 
             await persist_durable_turn(
                 str(task.id),
@@ -668,7 +670,10 @@ async def run_session(task: Task, payload: dict[str, Any]) -> dict[str, Any]:
     agent, deps = await _build_agent(agent_name, payload, str(task.id))
 
     async def _read_steers() -> list[str]:
-        from berg_agents.durable_layer.steering import clear_steers, read_steers
+        from berg_agents.durable_management.steering import (
+            clear_steers,
+            read_steers,
+        )
 
         texts = await asyncio.to_thread(read_steers, str(task.id))
         if texts:
@@ -722,7 +727,9 @@ async def run_session(task: Task, payload: dict[str, Any]) -> dict[str, Any]:
             # live session's transcript and store row exist between passes,
             # so a reload mid-conversation shows every turn that already
             # finished.
-            from berg_agents.ui.durable_persist import persist_durable_turn
+            from berg_agents.durable_management.persist import (
+                persist_durable_turn,
+            )
 
             await persist_durable_turn(
                 str(task.id),
@@ -761,7 +768,9 @@ async def run_session(task: Task, payload: dict[str, Any]) -> dict[str, Any]:
         # died mid-flight (or a task cancelled while one ran) — the
         # transcript still lands, with why it stopped as the closing note.
         if detail:
-            from berg_agents.ui.durable_persist import persist_durable_turn
+            from berg_agents.durable_management.persist import (
+                persist_durable_turn,
+            )
 
             await persist_durable_turn(
                 str(task.id),

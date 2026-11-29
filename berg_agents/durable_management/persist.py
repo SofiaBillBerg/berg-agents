@@ -54,12 +54,14 @@ async def persist_durable_turn(
     :param model_id: Model used, for the outcome record.
     """
     try:
-        from berg_agents.ui import session_store
-        from berg_agents.ui.transcripts import append_new_messages
+        from berg_agents.durable_management import conversation_store
+        from berg_agents.durable_management.transcripts import (
+            append_new_messages,
+        )
         from pydantic_ai.messages import ModelResponse, TextPart
 
         root = str(root_dir or "") or None
-        store = session_store.get_store(root)
+        store = conversation_store.get_store(root)
         saved = list(messages)
         if kind != "completed":
             note = (
@@ -69,7 +71,7 @@ async def persist_durable_turn(
             )
             saved = [*saved, ModelResponse(parts=[TextPart(content=note)])]
         # Replace-semantics: the record's full list IS the conversation.
-        await session_store.record_turn(store, task_id, saved)
+        await conversation_store.record_turn(store, task_id, saved)
         # The autosaved JSONL is append-only: each pass re-sends the whole
         # conversation, and append_new_messages dedupes on a stable
         # signature, so passing the full list costs only this turn's new
@@ -88,7 +90,7 @@ def _project(root: str | None) -> Any:
     :param root: Workspace root, or ``None`` for the default project.
     :return: The project the transcript's header lines name.
     """
-    from berg_agents.ui.projects import resolve_project
+    from berg_agents.durable_management.projects import resolve_project
 
     return resolve_project(root or ".")
 

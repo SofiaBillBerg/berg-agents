@@ -50,7 +50,6 @@ from __future__ import annotations
 import contextlib
 from functools import lru_cache
 import json
-import logging
 import os
 from pathlib import Path
 import re
@@ -59,7 +58,6 @@ from typing import TYPE_CHECKING, Any, get_args, get_origin
 from berg_agents.config.jsonc import loads as jsonc_loads
 from berg_agents.config.paths import project_root, resolve_config_dir
 from dotenv import dotenv_values, load_dotenv
-from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from pydantic_settings.sources import PydanticBaseSettingsSource
 from pydantic_settings.sources.providers.json import JsonConfigSettingsSource
@@ -398,7 +396,6 @@ class Settings(BaseSettings):
     See the ``DEFAULT_SYSTEM_PROMPT`` docstring for details on the prompt.
 
     :param auth_token: Bearer token for authentication. Maps to ``BERG_AGENT_AUTH_TOKEN``.
-    :param checkpoint_dir: Directory to store checkpoints. Maps to ``BERG_AGENT_CHECKPOINT_DIR``.
     :param log_level: Logging level. Maps to ``BERG_AGENT_LOG_LEVEL``.
     :param max_execution_time: Maximum execution time in seconds. Maps to ``BERG_AGENT_MAX_EXECUTION_TIME``.
     :param max_iterations: Maximum number of iterations. Maps to ``BERG_AGENT_MAX_ITERATIONS``.
@@ -467,9 +464,9 @@ class Settings(BaseSettings):
         )
 
     #: --- Backend selection --------------------------------------------------
-    #: Which agent backend to use: ``"berg"`` (framework-free
-    #: :class:`~berg_agents.core.loop.BergLoop`).  Maps to
-    #: ``BERG_AGENT_BACKEND``.
+    #: Legacy selector. Its only documented value named the BergLoop
+    #: engine, which is gone; no code reads this field. Left in place
+    #: until the config key is retired with the pgtask sweep.
     backend: str = "berg"
 
     #: --- Provider selection -------------------------------------------------
@@ -488,12 +485,6 @@ class Settings(BaseSettings):
     root_dir: str = "."
     system_prompt: str = DEFAULT_SYSTEM_PROMPT
     verbose: bool = True
-
-    #: --- Checkpointer storage path ----------------------------------------
-    #: Absolute or ``~``-relative path where the SqliteSaver writes
-    #: ``agent_state.db``.  The directory is created on startup if it does
-    #: not exist.  Maps to ``BERG_AGENT_CHECKPOINT_DIR``.
-    checkpoint_dir: str = "~/.berg_agents/checkpoints/"
 
     #: --- SSE streaming toggle ----------------------------------------------
     #: When ``False`` the ``/chat/stream`` endpoint returns HTTP 501
@@ -654,47 +645,6 @@ class Settings(BaseSettings):
     #: Per-model / per-agent preset selections of toolsets + capabilities.
     #: Maps to ``presets`` in bergagents.jsonc.
     presets: list[dict[str, Any]] | None = None
-
-    @model_validator(mode="after")
-    def _validate_checkpoint_dir(self) -> Settings:
-        """Ensure ``checkpoint_dir`` can be created/accessed on the filesystem.
-
-        Expands ``~`` in the path and attempts to create the directory (and
-        any missing parents) with ``mkdir(parents=True, exist_ok=True)``.  If
-        the operation fails for any reason -- permissions error, read-only
-        filesystem, invalid path -- a WARNING is logged via the module-level
-        logger and the validator returns ``self`` unchanged.  It **never**
-        raises so that the server starts regardless of filesystem issues.
-
-        Relative paths are skipped (with a WARNING) rather than created
-        relative to the current working directory: a bare relative path is
-        ambiguous and must not silently create directories in unexpected
-        locations (e.g. inside a test suite's working directory).
-
-        :returns: ``self`` (the validated :class:`Settings` instance).
-        """
-        # Expand any leading ``~`` to the user's home directory so that
-        # Path.mkdir works correctly on the resolved absolute path.
-        expanded = Path(self.checkpoint_dir).expanduser()
-        # Only create directories for absolute paths.  Relative paths resolve
-        # against the process CWD, which is ambiguous and can pollute
-        # unrelated directories; skip them instead.
-        if not expanded.is_absolute():
-            logging.getLogger(__name__).warning(
-                "checkpoint_dir %r is relative; skipping directory creation",
-                self.checkpoint_dir,
-            )
-            return self
-        try:
-            # Create the directory tree if any part of it is missing.
-            expanded.mkdir(parents=True, exist_ok=True)
-        except Exception as exc:  # ruff: ignore[blind-except] -- intentional broad catch
-            # Log at WARNING rather than raising: a bad path should not
-            # prevent the server from starting (Requirement 6.4).
-            logging.getLogger(__name__).warning(
-                "checkpoint_dir %r is not accessible: %s", str(expanded), exc
-            )
-        return self
 
 
 @lru_cache
