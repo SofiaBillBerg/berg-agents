@@ -33,7 +33,7 @@ class _ToolCatalogImpl:
     """Internal tool-routing constants and helpers.
 
     This is the single source for tool routing names and requirements,
-    used by :mod:`berg_agents.core.harness._routing` to decide which
+    used by :mod:`berg_agents.core.harness.routing` to decide which
     tools a given task type needs.
     """
 

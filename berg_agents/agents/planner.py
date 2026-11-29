@@ -630,7 +630,7 @@ class Planner(AbstractAgent):
 
         The facade is the deterministic contract; this is what a
         peer addresses when it sends the planner real work, so the
-        same builder serves both. See ``_AgentCard.build_agent``
+        same builder serves both. See ``AgentCard.build_agent``
         for the registry-level version of the same idea.
 
         :param kwargs: Forwarded to :func:`build_planner_agent`.

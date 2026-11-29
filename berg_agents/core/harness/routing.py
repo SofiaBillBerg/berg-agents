@@ -17,11 +17,10 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://gnu.org/licenses/agpl-3.0.html>.
 
-"""Routing helpers for Harness - HITL gates, mutation checks, agent selection."""
+"""Routing decisions: HITL gates, mutation checks, agent selection."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 import json
 import logging
 from typing import Any
@@ -34,90 +33,6 @@ from berg_agents.core.router_stats import RouterStats
 from berg_agents.tools.tool_spec import ToolSpec
 
 logger = logging.getLogger(__name__)
-
-
-@dataclass
-class _AgentCard:
-    """Display/override card for agents without an ``AbstractAgent`` facade
-    (guardian, implementation, curator, router_agent): the same catalog fields
-    ``get_info`` reports, plus the complexity override. ``build_agent``
-    assembles the real pydantic-ai agent, so the card is addressable by a
-    protocol peer.
-
-    Attributes:
-        name: Registry key and display name.
-        description: One-line role description.
-        preferred_complexity: Default complexity, overridable.
-        capabilities: Capability labels for the catalog.
-    """
-
-    name: str
-    description: str
-    preferred_complexity: str = "standard"
-    capabilities: list[str] = field(default_factory=list)
-
-    def get_info(self) -> dict[str, Any]:
-        """Return catalog info matching the agent contract.
-
-        Returns:
-            Mapping with name, description, complexity, and
-            capabilities keys.
-        """
-        # Copy the list so callers cannot mutate the card.
-        return {
-            "name": self.name,
-            "description": self.description,
-            "preferred_complexity": self.preferred_complexity,
-            "capabilities": list(self.capabilities)}
-
-    def build_agent(self, **kwargs: Any) -> Any:
-        """The pydantic-ai agent this card names, from the harness's own
-        builders.
-
-        Imports sit inside the method: ``berg_agents.agents`` imports this
-        module, so a module-level import would close a cycle.
-
-        :param kwargs: Forwarded to the builder (``root_dir``,
-            ``plugin_tools``, ``model_id``).
-        :return: A configured pydantic-ai ``Agent``.
-        :raises NotImplementedError: When the card names something that is
-            not an agent today.
-        """
-        if self.name == "guardian":
-            from berg_agents.agents.guardian import build_guardian_agent
-
-            return build_guardian_agent(**kwargs)
-        if self.name == "implementation":
-            from berg_agents.agents.implementation import (
-                build_implementation_agent,
-            )
-
-            return build_implementation_agent(
-                complexity=self.preferred_complexity, **kwargs
-            )
-        if self.name == "planner":
-            from berg_agents.agents.planner import build_planner_agent
-
-            return build_planner_agent(**kwargs)
-        if self.name == "orchestrator":
-            from berg_agents.agents.orchestrator import build_orchestrator_agent
-
-            return build_orchestrator_agent(**kwargs)
-        if self.name in {"curator", "router_agent"}:
-            # Chat-shaped agents today: a peer addresses the card and
-            # the card answers through the same chat builder the spec
-            # agents use. One path, not one per protocol or name.
-            from berg_agents.agents.chat_agent import build_chat_agent
-
-            return build_chat_agent(
-                active_agent=self.name,
-                active_agent_description=self.description,
-                **kwargs,
-            )
-        raise NotImplementedError(
-            f"Agent {self.name!r} is not an agent: no builder to "
-            "address it over A2A yet."
-        )
 
 
 def _tool_is_mutating(tool_name: str) -> bool:

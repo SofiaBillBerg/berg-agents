@@ -302,13 +302,11 @@ def build_chat_agent(
     def write_shared_context(section: str, content: str, why: str) -> str:
         """Overwrite a shared-context section (project scope).
 
-        Args:
-            section: One of preferences, project, task-state, files, notes, router_stats.
-            content: Full new Markdown content for the section.
-            why: Why this change is being made (what/why discipline).
+        :param section: One of preferences, project, task-state, files, notes, router_stats.
+        :param content: Full new Markdown content for the section.
+        :param why: Why this change is being made (what/why discipline).
 
-        Returns:
-            A short status line.
+        :return: A short status line.
         """
         if section not in SECTIONS:
             return f"Unknown section '{section}'. Valid: {', '.join(SECTIONS)}."
@@ -321,13 +319,11 @@ def build_chat_agent(
     def append_shared_context(section: str, text: str, why: str) -> str:
         """Append a line to a shared-context section (project scope).
 
-        Args:
-            section: One of preferences, project, task-state, files, notes, router_stats.
-            text: Text to append on a new line.
-            why: Why this is worth remembering.
+        :param section: One of preferences, project, task-state, files, notes, router_stats.
+        :param text: Text to append on a new line.
+        :param why: Why this is worth remembering.
 
-        Returns:
-            A short status line.
+        :return: A short status line.
         """
         if section not in SECTIONS:
             return f"Unknown section '{section}'. Valid: {', '.join(SECTIONS)}."
@@ -399,10 +395,7 @@ def build_chat_agent(
             ),
             # NOTE: There is deliberately no ``Planning`` capability here.
             # The plan is owned by shared-todo, whose tools arrive in
-            # ``plugin_tools`` and whose list the user can edit. A
-            # second, model-only plan store would give the session two
-            # plans that can disagree — one the user can see and change,
-            # one they cannot.
+            # ``plugin_tools`` and whose list the user can edit.
             # Context, memory, and recall: tiered compaction (keeps the
             # history inside the context window), a persistent Markdown
             # notebook, and step persistence + conversation search so

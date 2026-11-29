@@ -31,6 +31,7 @@ import time
 from typing import Any
 import uuid
 
+from berg_agents.agent_utilities.agent_card import AgentCard
 from berg_agents.agents.curator import curate_task, curation_confidence
 from berg_agents.agents.guardian import (
     GuardianDecision,
@@ -60,8 +61,7 @@ from berg_agents.core.harness._inference import (
     _requested_model_id,
     _usage_dict,
 )
-from berg_agents.core.harness._routing import (
-    _AgentCard,
+from berg_agents.core.harness.routing import (
     _apply_mutation_guard,
     _extract_planned_actions,
     _failed_result,
@@ -124,7 +124,7 @@ class Harness:
         # are catalog cards until facades land (later work).
         self._agents: dict[str, Any] = {
             "planner": self._planner,
-            "guardian": _AgentCard(
+            "guardian": AgentCard(
                 name="guardian",
                 description=(
                     "Decides when human review is needed "
@@ -133,7 +133,7 @@ class Harness:
                 preferred_complexity="standard",
                 capabilities=["risk_assessment", "hitl_policy"],
             ),
-            "implementation": _AgentCard(
+            "implementation": AgentCard(
                 name="implementation",
                 description=(
                     "Resolves models and execution plans per task type"
@@ -144,7 +144,7 @@ class Harness:
                     "step_planning",
                     "tool_requirements"],
             ),
-            "curator": _AgentCard(
+            "curator": AgentCard(
                 name="curator",
                 description=(
                     "Derives doc and pattern actions from changed files"
@@ -152,13 +152,13 @@ class Harness:
                 preferred_complexity="trivial",
                 capabilities=["curation", "doc_updates"],
             ),
-            "router_agent": _AgentCard(
+            "router_agent": AgentCard(
                 name="router_agent",
                 description="Routes tasks and advises on model/agent choice",
                 preferred_complexity="standard",
                 capabilities=["outcome_tracking", "routing_advice"],
             ),
-            "orchestrator": _AgentCard(
+            "orchestrator": AgentCard(
                 name="orchestrator",
                 description=(
                     "Plans work with the user and coordinates the "

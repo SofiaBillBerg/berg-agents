@@ -118,7 +118,7 @@ def agent_card_for(
 ) -> AgentCard:
     """One A2A agent card, from the registry entry berg already has.
 
-    The card is not new information: ``_AgentCard.get_info`` and
+    The card is not new information: ``AgentCard.get_info`` and
     ``AbstractAgent.get_info`` already report a name, a description, a preferred
     complexity and capability labels. A2A spells the same facts as a card with
     skills, so this is a translation rather than a second catalog — and an

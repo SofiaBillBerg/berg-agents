@@ -267,12 +267,16 @@ def _annotation_is_complex(annotation: Any) -> bool:
     :return: True when the annotation includes a list/dict collection type.
     """
     origin = get_origin(annotation)
+    try:
+        if origin is None:
+            return issubclass(annotation, (list, dict))
+    except TypeError:  # Not a class (e.g. typing.Any, typing.Union, etc.)
+        pass
+
+    if origin is not None:  # Union / Optional wrapper
+        return any(_annotation_is_complex(arg) for arg in get_args(annotation))
     if origin in {list, dict}:
         return True
-    if origin is not None:  # Union / Optional wrapper
-        return any(
-            get_origin(arg) in {list, dict} for arg in get_args(annotation)
-        )
     return False
 
 

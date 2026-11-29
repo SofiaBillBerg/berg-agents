@@ -95,20 +95,20 @@ def resolve_config_dir(root: Path | None = None) -> Path:
     :param root: Project root; defaults to this checkout.
     :return: The directory to use. Created by the caller when needed.
     """
-    # 1) Explicit override always wins.
+    # 1. Explicit override always wins.
     override = (os.environ.get("BERG_AGENTS_CONFIG_DIR") or "").strip()
     if override:
         return Path(override).expanduser()
 
     base = Path(root) if root is not None else _PROJECT_ROOT
 
-    # 2-3) Existing project layout, in precedence order.
+    # 2-3. Existing project layout, in precedence order.
     for name in _PROJECT_DIR_NAMES:
         candidate = base / name
         if candidate.is_dir():
             return candidate
 
-    # 4) Global fallback.
+    # 4. Global fallback.
     return Path.home() / _GLOBAL_DIR_NAME
 
 
