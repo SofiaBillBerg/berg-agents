@@ -66,17 +66,10 @@ def _plugin_search_paths() -> list[Path]:
     :return: Existing directories to scan for ``plugin.yaml`` files.
     """
     try:
-        from berg_agents.config.paths import plugins_dir
+        from berg_agents.config.paths import plugins_dirs
     except ImportError:  # standalone plugin_system, no host package
-        plugins_dir = None
-    if plugins_dir is not None:
-        candidates = [plugins_dir()]
-    else:
-        override = os.environ.get("BERG_AGENT_PLUGINS_DIR")
-        if not override:
-            return []
-        candidates = [Path(override).expanduser()]
-    return [p for p in candidates if p.is_dir()]
+        return []
+    return [p for p in plugins_dirs() if p.is_dir()]
 
 
 async def ensure_plugin_system_ready() -> None:

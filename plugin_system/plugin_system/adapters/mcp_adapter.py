@@ -31,6 +31,8 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+
+from berg_agents.config.paths import resolve_config_dir
 from typing import Any
 
 from plugin_system.discovery.plugin_metadata import PluginMetadata
@@ -157,7 +159,7 @@ def build_mcp_metadata(
             "Tools attach to the chat agent via its toolset."
         ),
         source=PluginSource.LOCAL,
-        path=Path(__file__).resolve().parents[3] / ".berg-agents",
+        path=resolve_config_dir(),
         entry_point=ENTRY_POINT,
         tags=["mcp"],
     )

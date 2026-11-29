@@ -309,12 +309,19 @@ class PluginLifecycle:
     async def _create_context(self, entry: PluginEntry) -> PluginContext:
         """Create plugin context."""
         from berg_agents import BergAgentsApp, Harness
-        from berg_agents.config.paths import plugins_dir
+        from berg_agents.config.paths import plugins_dir, plugins_dirs
 
         plugin_dir = (
             entry.metadata.path
             if entry.metadata.path is not None
-            else plugins_dir() / entry.metadata.id
+            else next(
+                (
+                    d / entry.metadata.id
+                    for d in plugins_dirs()
+                    if (d / entry.metadata.id).is_dir()
+                ),
+                plugins_dir() / entry.metadata.id,
+            )
         )
         return PluginContext(
             plugin_id=entry.metadata.id,

@@ -24,6 +24,8 @@ import asyncio
 from importlib.metadata import entry_points
 import logging
 from pathlib import Path
+
+from berg_agents.config.paths import plugins_dirs
 from typing import Any
 
 from plugin_system.discovery.plugin_metadata import PluginMetadata
@@ -140,10 +142,11 @@ class PluginDiscovery:
 
     async def _discover_builtin(self) -> list[PluginMetadata]:
         """Discover built-in plugins."""
-        builtin_dir = Path(__file__).parent.parent / "plugins" / "builtin"
-        if not builtin_dir.exists():
-            return []
-        return await self._scan_directory(builtin_dir)
+        found: list[PluginMetadata] = []
+        for directory in plugins_dirs():
+            if directory.is_dir():
+                found.extend(await self._scan_directory(directory))
+        return found
 
     async def _discover_packages(self) -> list[PluginMetadata]:
         """Discover installed package plugins."""
