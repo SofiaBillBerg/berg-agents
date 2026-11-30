@@ -81,8 +81,6 @@ export interface UseSendRecoveryDeps {
   error: unknown;
   /** The messages as the user currently sees them. */
   uiMessages: readonly UIMessage[];
-  /** The SDK's streaming status. */
-  status: string;
 }
 
 /** The failure surface and the reset a new send performs. */
@@ -113,7 +111,7 @@ function _is_stale(error: unknown): boolean {
  * @returns The notice, its setter, and the reset a new send performs.
  */
 export function useSendRecovery(deps: UseSendRecoveryDeps): SendRecovery {
-  const { error, uiMessages, status } = deps;
+  const { error, uiMessages } = deps;
 
   const [failureNotice, setFailureNotice] = useState<FailureNotice | null>(
     null,
@@ -193,7 +191,7 @@ export function useSendRecovery(deps: UseSendRecoveryDeps): SendRecovery {
       );
     };
     recover();
-  }, [error, uiMessages, clientFailureHint, setFailureNotice]);
+  }, [error, uiMessages, setFailureNotice]);
 
   return {
     failureNotice,

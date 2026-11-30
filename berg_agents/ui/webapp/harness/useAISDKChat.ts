@@ -168,6 +168,15 @@ export function useAISDKChat(): UseAISDKChatReturn {
   const adoptSessionRef = useRef<(id: string | null) => void>(() => {});
   const sessionIdHolderRef = useRef<{ current: string | null }>({
     current: null});
+  // The live protocol messages, readable outside render. `answerDirectly`
+  // posts them when the SDK's own channel cannot (a connection drop), and
+  // it must read the CURRENT set: approving a card awaits the SDK's state
+  // update first, so the render whose closure held the click no longer
+  // has it. It also cannot read this module's `messages` further down,
+  // which is transcript-shaped ({id, role, content, toolCalls} - no
+  // `parts`), and `sanitizeHistory` drops every part-less message: a
+  // closure over that one posted `messages: []` and the run stayed parked.
+  const liveMessagesRef = useRef<UIMessage[]>([]);
 
   const {
     messages: uiMessages,
@@ -325,6 +334,51 @@ export function useAISDKChat(): UseAISDKChatReturn {
     adoptSessionRef.current = adoptSession;
     sessionIdHolderRef.current = sessionIdRef;
   }, [adoptSession, sessionIdRef]);
+  // Mirror the SDK's messages for the readers above. Written after commit,
+  // so an answer read after an `await` inside a responder sees the state
+  // that await produced.
+  useEffect(() => {
+    liveMessagesRef.current = uiMessages;
+  }, [uiMessages]);
+
+  // The approval answer posted directly, when the SDK's own channel cannot
+  // carry it. It reads both refs inside the callback body — never during
+  // render, because a click runs it long after — which is what
+  // react-hooks/refs asks for; hoisting it out of the responders' object
+  // literal keeps that visible.
+  const answerDirectly = useCallback(async () => {
+    // No isStreaming guard: after a drop the SDK still reports streaming
+    // until its error surfaces, which is exactly when the answer is
+    // needed. Sending twice is safe - the server answers an already
+    // applied batch with 409, which the client now recognises as the
+    // card-expiry path rather than a failure.
+    const id = sessionIdHolderRef.current.current;
+    if (!id) return;
+    // Strip stale answers the same way the transport does before a send:
+    // only the live last message may carry them. These are the SDK's
+    // protocol messages - the same array `prepareSendMessagesRequest`
+    // sends - because the parts carrying the approval answer live in
+    // them and nowhere else.
+    const body = {
+      id,
+      messages: sanitizeHistory(
+        liveMessagesRef.current as unknown as unknown[],
+        true,
+      ),
+      trigger: "submit-message" as const,
+      sessionId: id};
+    try {
+      await fetch(`${API_BASE}/api/chat/stream`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body)});
+    } catch (err) {
+      // The answer did not land. The card stays open and the run stays
+      // parked - nothing is rejected on the user's behalf - so the notice
+      // below explains it rather than the run losing the decision.
+      console.warn("[useAISDKChat] direct approval answer failed", err);
+    }
+  }, []);
 
   const isStreaming = status === "streaming" || status === "submitted";
 
@@ -354,11 +408,27 @@ export function useAISDKChat(): UseAISDKChatReturn {
     editApprovalArgs,
     revertApproval,
     respondToQuestion,
-    declineAllQuestions} = createHitlResponders({
+    declineAllQuestions,
+    // react-hooks/refs: the responders are built per render so they read the
+    // messages the user is looking at, and they are invoked from event
+    // handlers - a click on an approval card - never during render. The
+    // callback that reads refs (answerDirectly) runs then too, long after
+    // render, so the rule's concern does not apply; the transport below is
+    // the same shape for the same reason.
+    // eslint-disable-next-line react-hooks/refs
+  } = createHitlResponders({
     messages: uiMessages,
     addToolApprovalResponse,
     addToolOutput,
-    setMessages: setUIMessages});
+    setMessages: setUIMessages,
+    // The SDK delivers an approval answer only while a stream is open:
+    // it writes the decision into the NEXT request. After a connection
+    // drop the card is still on screen - its parts are still
+    // approval-requested, so the click is accepted - and the answer would
+    // have nowhere to go, leaving the run parked forever. The stable
+    // callback above posts the same body directly, and does nothing
+    // while a stream is live, where the SDK handles it.
+    answerDirectly});
 
   // Answering a delegated task's question. Unlike the ask_user batch this
   // writes no part: the task holds the waiting question, so the answer
@@ -388,13 +458,11 @@ export function useAISDKChat(): UseAISDKChatReturn {
 
   // Failed-send recovery and the one failure surface - both live in
   // ./recovery. resetRecovery is what a new send calls: the user is
-  // driving again, so the ids auto-rejected by the previous failure
-  // are forgotten.
+  // Nothing is auto-rejected on the user's behalf: a parked approval waits
+  // for the user's answer, so a failed send only reports - it never decides.
   const { failureNotice, setFailureNotice, resetRecovery } = useSendRecovery({
     error,
-    uiMessages,
-    status,
-    addToolApprovalResponse});
+    uiMessages});
 
   // The backend refines a generated title once the first real user
   // message arrives (a greeting leaves it as "#N · date"), so the

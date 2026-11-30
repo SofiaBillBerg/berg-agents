@@ -399,6 +399,18 @@ class SessionStore:
         await self._store.write_record(
             record, new_entries=tail, expected_revision=expected
         )
+        # The record's own JSON carries the metadata, but a reader gets it
+        # back from the metadata COLUMN, which the record write only fills
+        # at insert time. Writing the details through the store's own
+        # channel keeps the two in step, so a saved session's message count
+        # survives the reload instead of reading as the count it was
+        # created with.
+        details = {
+            "title": summary.title,
+            "metadata": _metadata_for(summary, len(messages), now)}
+        record = await self._store.write_details(
+            summary.id, details, expected_revision=str(record.revision)
+        )
         return _summary_from_record(record)
 
     async def name(
