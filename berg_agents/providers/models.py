@@ -29,20 +29,11 @@ model ids, so every string built here always carries the
 Resolution itself is delegated to
 :func:`berg_agents.providers.registry.resolve_model`, which
 remains the only source of truth for which provider owns a
-model id. This module adds no new lookup logic; it only
-formats the already-resolved ``_provider`` + ``model``
+model id. This module formats the already-resolved ``_provider`` + ``model``
 pair into the string form, or builds an explicit
 :class:`~pydantic_ai.models.openai.OpenAIChatModel` from the
 resolved connection options.
 
-By design this module never imports the deleted
-``berg_agents.core.model_router``. Every backend speaks the
-OpenAI Chat Completions wire format (see
-:func:`berg_agents.providers.registry.resolve_model`), so the
-explicit model is always an ``OpenAIChatModel`` pointed at
-the configured ``base_url`` - never a provider-name string
-that would make Pydantic AI guess the backend (and its
-environment variables) from the prefix.
 """
 
 from __future__ import annotations

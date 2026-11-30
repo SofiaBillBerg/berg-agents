@@ -38,6 +38,36 @@ from berg_agents.tools.tool_spec import fill_tool_inventory
 logger = logging.getLogger(__name__)
 
 
+#: Attempts one model request gets, the first included. A provider hiccup
+#: is the provider's problem; the turn should survive it.
+_RETRY_ATTEMPTS = 3
+
+#: The longest wait before a retry. An error asking for longer is raised,
+#: so a ModelFallback can move to another model at once.
+_RETRY_MAX_DELAY = 30.0
+
+
+def _retry_attempts() -> int:
+    """How many times one model request is attempted.
+
+    :return: ``BERG_AGENT_RETRY_ATTEMPTS``, or berg's default.
+    """
+    raw = (os.environ.get("BERG_AGENT_RETRY_ATTEMPTS") or "").strip()
+    return int(raw) if raw.isdigit() and int(raw) > 0 else _RETRY_ATTEMPTS
+
+
+def _retry_max_delay() -> float:
+    """The longest wait before a model retry, in seconds.
+
+    :return: ``BERG_AGENT_RETRY_MAX_DELAY``, or berg's default.
+    """
+    raw = (os.environ.get("BERG_AGENT_RETRY_MAX_DELAY") or "").strip()
+    try:
+        return float(raw) if raw else _RETRY_MAX_DELAY
+    except ValueError:
+        return _RETRY_MAX_DELAY
+
+
 def _delegation_gate_enabled() -> bool:
     """Whether a delegated task asks the user before it starts.
 
@@ -188,7 +218,7 @@ def build_chat_agent(
         WorkspaceToolset,
     )
     from pydantic_ai import Agent
-    from pydantic_ai.capabilities import LocalWorkspace
+    from pydantic_ai.capabilities import LocalWorkspace, RetryOnModelErrors
     from pydantic_ai_harness.guardrails import GuardrailResult, ToolGuardrail
     from pydantic_ai_harness.skills import Skills
 
@@ -520,6 +550,16 @@ def build_chat_agent(
     # tools, every skill, the MCP servers and the ask-user surface, and a
     # keyword search tool keeps that list from riding every request whole.
     agent_kwargs["capabilities"].append(tool_search_capability())
+    # A transient model failure (rate limit, overload, 5xx, a dropped
+    # connection) is the provider's hiccup, not the turn's: retry the same
+    # model with backoff instead of ending the turn. RetryOnModelErrors is
+    # an attempt inside the same request step, so the model never sees a
+    # retry prompt and a ModelFallback would take over once these are used.
+    agent_kwargs["capabilities"].append(
+        RetryOnModelErrors(
+            max_attempts=_retry_attempts(), max_delay=_retry_max_delay()
+        )
+    )
     # A delegated implementer's writes are ungated, so the gate is on the
     # delegation itself - the one the staged implement_task carried.
     agent_kwargs["capabilities"].append(

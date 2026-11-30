@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from berg_agents.durable_layer import orchestration
+from berg_agents.agent_utilities import specialists
 from pydantic_ai import Agent, Tool
 
 #: How to work, in the agent's own words. Ported verbatim from the shape
@@ -98,7 +98,7 @@ def build_orchestrator_agent(
                 "list_specialists",
                 "List the specialists available to delegate work to. Call "
                 "this before promising a specialist exists.",
-                orchestration.list_specialists,
+                specialists.list_specialists,
             ),
             _tool(
                 "start_specialist",
@@ -106,7 +106,7 @@ def build_orchestrator_agent(
                 "run id, which is the handle for reporting, steering and "
                 "stopping it. Pass the whole task: the specialist does not "
                 "see this conversation.",
-                orchestration.start_specialist,
+                specialists.start_specialist,
                 # The user's authority releases a real run in the workspace,
                 # so starting one asks the user first.
                 requires_approval=True,
@@ -115,32 +115,32 @@ def build_orchestrator_agent(
                 "specialist_state",
                 "Read what a specialist is doing: pending, working, waiting "
                 "on a decision, or done.",
-                orchestration.specialist_state,
+                specialists.specialist_state,
             ),
             _tool(
                 "specialist_report",
                 "Read what a specialist said and did, from its durable "
                 "record. Use this to report back truthfully.",
-                orchestration.specialist_report,
+                specialists.specialist_report,
             ),
             _tool(
                 "answer_specialist",
                 "Answer a specialist that is waiting on a decision. A steer "
                 "travels with the decision and supersedes what it was about "
                 "to do.",
-                orchestration.answer_specialist,
+                specialists.answer_specialist,
                 # Approving releases a gate the user put there.
                 requires_approval=True,
             ),
             _tool(
                 "steer_specialist",
                 "Send the user's instruction to a specialist's turn.",
-                orchestration.steer_specialist,
+                specialists.steer_specialist,
             ),
             _tool(
                 "stop_specialist",
                 "Stop a specialist when the user wants it to stop.",
-                orchestration.stop_specialist,
+                specialists.stop_specialist,
             )],
         capabilities=capabilities or [],
         toolsets=_orchestrator_toolsets(root_dir, plugin_tools),

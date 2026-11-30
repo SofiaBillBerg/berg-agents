@@ -14,16 +14,20 @@ import { Textarea } from "@/components/ui/textarea";
  *
  * Extracted from App.tsx so the same card can be reused by any
  * approval surface (chat batch today; orchestrator gate later).
+ *
+ * Every control here is deliberately ungated by streaming state: this
+ * card only exists when the run is PARKED on a gate, and answering is
+ * the only way it moves on. The SDK still reports `streaming` then
+ * (its transport stays open waiting for the answer), and gating on it
+ * left a parked run with a visibly muted, unclickable card.
  */
 export function ApprovalItem({
   approval,
-  isStreaming,
   onApprove,
   onReject,
   onEdit,
   onRevert}: {
   approval: PendingApproval;
-  isStreaming: boolean;
   onApprove: (id: string) => void;
   onReject: (id: string) => void;
   onEdit: (id: string, args: unknown) => void;
@@ -71,12 +75,7 @@ export function ApprovalItem({
             onChange={(e) => setDraft(e.target.value)}
           />
           <div className="flex gap-2">
-            <Button
-              isDisabled={isStreaming}
-              size="sm"
-              variant="default"
-              onPress={saveEdit}
-            >
+            <Button size="sm" variant="default" onPress={saveEdit}>
               💾 Save args
             </Button>
             <Button
@@ -101,7 +100,6 @@ export function ApprovalItem({
           {approval.decided ? (
             <div className="flex gap-2">
               <Button
-                isDisabled={isStreaming}
                 size="sm"
                 variant="secondary"
                 onPress={() => onRevert(approval.id)}
@@ -112,7 +110,6 @@ export function ApprovalItem({
           ) : (
             <div className="flex flex-wrap gap-2">
               <Button
-                isDisabled={isStreaming}
                 size="sm"
                 variant="secondary"
                 onPress={() => onApprove(approval.id)}
@@ -120,7 +117,6 @@ export function ApprovalItem({
                 ✅ Approve
               </Button>
               <Button
-                isDisabled={isStreaming}
                 size="sm"
                 variant="secondary"
                 onPress={() => onReject(approval.id)}
@@ -128,7 +124,6 @@ export function ApprovalItem({
                 ❌ Reject
               </Button>
               <Button
-                isDisabled={isStreaming}
                 size="sm"
                 variant="secondary"
                 onPress={() => setEditing(true)}

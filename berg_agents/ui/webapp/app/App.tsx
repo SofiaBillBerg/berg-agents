@@ -595,7 +595,6 @@ function ChatContent() {
                 <ApprovalItem
                   key={approval.id}
                   approval={approval}
-                  isStreaming={isStreaming}
                   onApprove={(id) => respondToApproval(id, true)}
                   onEdit={editApprovalArgs}
                   onReject={(id) =>
@@ -613,7 +612,6 @@ function ChatContent() {
               ))}
               <div className="flex gap-2">
                 <Button
-                  isDisabled={isStreaming}
                   size="sm"
                   variant="default"
                   onPress={() => void respondToAllApprovals(true)}
@@ -621,7 +619,6 @@ function ChatContent() {
                   ✅ Approve & run all
                 </Button>
                 <Button
-                  isDisabled={isStreaming}
                   size="sm"
                   variant="secondary"
                   onPress={() =>
@@ -668,7 +665,6 @@ function ChatContent() {
               {questionBatch.some((q) => !q.answered) && (
                 <div className="flex gap-2 pt-1">
                   <Button
-                    isDisabled={isStreaming}
                     size="sm"
                     type="button"
                     variant="secondary"

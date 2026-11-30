@@ -314,6 +314,16 @@ export interface HitlResponderDeps {
   }) => Promise<unknown> | unknown;
   /** Replace the messages in place (AI SDK) - the edit/revert channel. */
   setMessages: (updater: (prev: UIMessage[]) => UIMessage[]) => void;
+  /** Deliver an answer when the SDK's in-stream channel cannot.
+
+        ``addToolApprovalResponse`` writes the decision into the NEXT
+        request, so it only survives while a stream is open. After a
+        connection drop the card is still rendered - its parts are still
+        ``approval-requested``, so the click is accepted - but the answer
+        has nowhere to go and the run stays parked forever. This posts
+        the same request body directly; a no-op while a stream is live,
+        where the SDK delivers it for free. */
+  answerDirectly?: () => Promise<void> | void;
 }
 
 /** The six answer actions the UI drives. */
@@ -344,15 +354,19 @@ export interface HitlResponders {
  * @returns The six responders.
  */
 export function createHitlResponders(deps: HitlResponderDeps): HitlResponders {
-  const { messages, addToolApprovalResponse, addToolOutput, setMessages } =
-    deps;
+  const {
+    messages,
+    addToolApprovalResponse,
+    addToolOutput,
+    setMessages,
+    answerDirectly} = deps;
 
   // Answer ONE approval (per-item stepwise decision). The SDK marks
   // that single part as responded; the resume only fires once EVERY
   // pending part in the paused message is answered (see
   // sendAutomaticallyWhen), so partial decisions never trigger a
   // partial resume — the backend requires a complete answer set.
-  const respondToApproval = (
+  const respondToApproval = async (
     id: string,
     approved: boolean,
     reason?: string,
@@ -370,10 +384,29 @@ export function createHitlResponders(deps: HitlResponderDeps): HitlResponders {
     // more door - which is why the two paths sit together here.
     const delegated = pendingApprovalsFrom(messages).find((a) => a?.id === id);
     if (delegated?.delegated) {
-      void resolveDelegatedApproval(id, approved);
+      await resolveDelegatedApproval(id, approved);
       return;
     }
-    void addToolApprovalResponse({ id, approved, reason });
+    try {
+      await addToolApprovalResponse({ id, approved, reason });
+    } catch (err) {
+      // Orphaned id after a drop (see respondToAllApprovals): the direct
+      // POST below is the only door left.
+      console.warn(
+        "[useAISDKChat] SDK approval channel unavailable; answering directly",
+        err,
+      );
+    }
+    // Awaiting the SDK's write above matters: the direct body is built
+    // from the live messages, and a read taken before the answer landed
+    // posts the previous render's set. The send itself is unconditional
+    // - the backend keeps a partial batch parked (it waits for the LAST
+    // card), so an extra send costs nothing, while a skipped one can
+    // leave the run parked when the SDK's own resume never fires. The
+    // old `length <= 1` guard did exactly that: it read the message set
+    // bound to the click, so on a batch the final card still saw two
+    // pending parts and sent nothing.
+    await answerDirectly?.();
   };
 
   // Answer a delegated task's gated write. Lives in the hook so the
@@ -396,9 +429,26 @@ export function createHitlResponders(deps: HitlResponderDeps): HitlResponders {
       .filter(
         (id): id is string => Boolean(id) && approvalResolvableIn(messages, id),
       );
-    for (const id of ids) {
-      await addToolApprovalResponse({ id, approved, reason });
+    try {
+      for (const id of ids) {
+        await addToolApprovalResponse({ id, approved, reason });
+      }
+    } catch (err) {
+      // The SDK no longer holds these ids - a connection drop orphans
+      // them, and it throws on an id it cannot resolve. The in-stream
+      // channel is then dead, so the direct POST below is not a fallback
+      // but the ONLY door left: the run must not stay parked on a card
+      // the user already answered.
+      console.warn(
+        "[useAISDKChat] SDK approval channel unavailable; answering directly",
+        err,
+      );
     }
+    // Every part of the batch is answered, so the resume may fire. The SDK
+    // fires it only through a live stream; with none open the answer goes
+    // out directly, rather than leaving the run parked on a card the user
+    // already answered.
+    await answerDirectly?.();
   };
 
   // Replace a paused call's args before approving (edit). Updates the

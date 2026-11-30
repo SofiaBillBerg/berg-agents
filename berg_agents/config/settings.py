@@ -465,8 +465,7 @@ class Settings(BaseSettings):
 
     #: --- Backend selection --------------------------------------------------
     #: Legacy selector. Its only documented value named the BergLoop
-    #: engine, which is gone; no code reads this field. Left in place
-    #: until the config key is retired with the pgtask sweep.
+    #: engine, which is gone; no code reads this field.
     backend: str = "berg"
 
     #: --- Provider selection -------------------------------------------------

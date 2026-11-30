@@ -6,8 +6,7 @@ CONSTRUCTION, and it judges by instance identity. A capability whose
 counters with ``replace(self)`` — makes the engine re-collect every
 capability contribution for the run, and a capability that builds its
 toolset inside ``get_toolset`` then hands the run a FRESH instance the
-construction registration does not cover. The run is refused: "cannot be
-added at runtime with pgtask".
+construction registration does not cover.
 
 These subclasses hold one toolset per capability id. The id survives
 ``replace`` — the copy carries it — so the run-time re-collection returns

@@ -33,6 +33,8 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from berg_agents.durable_management import postgres
+
 logger = logging.getLogger(__name__)
 
 #: The one guard table.
@@ -57,9 +59,7 @@ def _pool() -> Any:
     accessor, and the store must never hold a connection the host does
     not know about.
     """
-    from berg_agents.durable_layer.pgtask_host import host_pool
-
-    pool = host_pool()
+    pool = postgres.pool()
     if pool is None:
         raise RuntimeError(
             "the durable host is not started in this process; "
@@ -73,14 +73,7 @@ async def attach_pool() -> Any:
 
     :return: The attached pool.
     """
-    import asyncpg
-    from berg_agents.durable_layer import pgtask_host
-
-    if pgtask_host.host_pool() is None:
-        pgtask_host._host["pool"] = await asyncpg.create_pool(
-            pgtask_host.host_dsn()
-        )
-    return pgtask_host.host_pool()
+    return await postgres.start()
 
 
 async def ensure() -> None:

@@ -60,6 +60,7 @@ from pydantic_ai.capabilities import (
     AbstractCapability,
     LocalWorkspace,
     ReinjectSystemPrompt,
+    RetryOnModelErrors,
 )
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.toolsets import AbstractToolset
@@ -164,6 +165,35 @@ def pending_write_approvals() -> list[str]:
 
 
 logger = logging.getLogger(__name__)
+
+#: Attempts one model request gets, the first included. A provider hiccup
+#: is the provider's problem; the turn should survive it.
+_RETRY_ATTEMPTS = 3
+
+#: The longest wait before a retry. An error asking for longer is raised,
+#: so a ModelFallback can move to another model at once.
+_RETRY_MAX_DELAY = 30.0
+
+
+def _retry_attempts() -> int:
+    """How many times one model request is attempted.
+
+    :return: BERG_AGENT_RETRY_ATTEMPTS, or berg's default.
+    """
+    raw = (os.environ.get("BERG_AGENT_RETRY_ATTEMPTS") or "").strip()
+    return int(raw) if raw.isdigit() and int(raw) > 0 else _RETRY_ATTEMPTS
+
+
+def _retry_max_delay() -> float:
+    """The longest wait before a model retry, in seconds.
+
+    :return: BERG_AGENT_RETRY_MAX_DELAY, or berg's default.
+    """
+    raw = (os.environ.get("BERG_AGENT_RETRY_MAX_DELAY") or "").strip()
+    try:
+        return float(raw) if raw else _RETRY_MAX_DELAY
+    except ValueError:
+        return _RETRY_MAX_DELAY
 
 
 def _writes_gated() -> bool:
@@ -421,7 +451,7 @@ def build_implementation_agent(
     files = WorkspaceFileSystem(
         root,
         read_only=read_only or not _writes_gated(),
-        # pgtask identifies a leaf toolset's steps by the toolset's id.
+        # The toolset's id names it in the recorded step trail.
         id="files",
     )
 
@@ -442,6 +472,13 @@ def build_implementation_agent(
     )
     agent_capabilities: list[AbstractCapability[AgentDeps]] = [
         ReinjectSystemPrompt(),
+        # A transient model failure (rate limit, overload, 5xx, a dropped
+        # connection) is the provider's hiccup, not the turn's: retry the
+        # same model with backoff instead of ending the turn. One rule,
+        # shared with the chat agent's builder.
+        RetryOnModelErrors(
+            max_attempts=_retry_attempts(), max_delay=_retry_max_delay()
+        ),
         *([cap] if (cap := build_turn_shape_capability()) else []),
         LocalWorkspace(root),
         files,

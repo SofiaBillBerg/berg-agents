@@ -539,15 +539,16 @@ def build_persistence_capabilities(root_dir: Path) -> list[Any]:
         from berg_agents.capabilities.stable_toolsets import (
             StableConversationSearch,
         )
-        from berg_agents.durable_layer.pgtask_host import step_store
+
+        # Conversation search reads the SAME store the runs record into —
+        # berg's own Postgres — so a search answers from the turns that
+        # actually ran. The recording side is the agent's own
+        # StepPersistence; this half only reads.
+        from berg_agents.durable_management.step_store import step_store
         from pydantic_ai_harness.conversation_search import (
             SnapshotHistorySource,
         )
 
-        # Conversation search reads the SAME store the durable host records
-        # into — berg's own Postgres — so a search answers from the turns
-        # that actually ran. The recording side is the host's own
-        # StepPersistence; this half only reads.
         store = step_store()
         capabilities.append(
             StableConversationSearch(

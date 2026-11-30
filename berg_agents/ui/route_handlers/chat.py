@@ -24,7 +24,8 @@ for native Vercel AI SSE protocol.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+import asyncio
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import replace
 import logging
 from typing import Any
@@ -32,11 +33,13 @@ from typing import Any
 from berg_agents.agents.implementation import resolve_write_approval
 from berg_agents.capabilities.ask_user_repair import repair_questions
 from berg_agents.core.harness import Harness
-from berg_agents.durable_layer.gate import StaleAnswerError
+from berg_agents.durable_management.gate import StaleAnswerError
 from berg_agents.durable_management.projects import resolve_project
 from berg_agents.durable_management.transcripts import ensure_transcript
 from berg_agents.ui.delegation_stream import build_delegation_event_stream
-from berg_agents.ui.durable_feed import LIVE_TASK_STATES, DurableRun
+from berg_agents.ui.live_run import LiveRun
+from berg_agents.ui.live_run import get as live_run_for
+from berg_agents.ui.live_run import register as register_live_run
 from berg_agents.ui.sessions import SessionManager
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
@@ -66,6 +69,11 @@ from pydantic_ai_harness.ask_user import (
 )
 
 logger = logging.getLogger(__name__)
+
+#: Seconds a live turn's feed may stay silent before the server
+#: sends an SSE comment, keeping the connection warm while the run is
+#: parked on the user.
+_SSE_HEARTBEAT_SECONDS = 15.0
 
 #: Hard cap on a tool result handed to the stream, in characters.
 #: A single tool returning an unbounded blob (a grep over a generated
@@ -348,6 +356,30 @@ def _ask_user_answer_from_output(
         return None
 
 
+async def _wire_events(events: Any) -> Any:
+    """Only the events the wire format understands.
+
+    A run's native stream carries core agent events alongside the
+    capability events the attached capabilities emit — a usage
+    measurement, a compaction note. The Vercel encoder knows the core
+    ones and raises on the rest, so a capability event would end the
+    turn's stream. Capability events are for the record and the
+    telemetry path, not for the browser.
+
+    :param events: Async iterator of a run's native events.
+    :return: The same stream with everything the encoder cannot take
+        dropped.
+    """
+    from pydantic_ai import CapabilityEvent
+
+    async for event in events:
+        # A capability event is what an attached capability reports - a
+        # usage measurement, a compaction note. It is not part of the
+        # agent's own stream, and the encoder has no idea what it is.
+        if not isinstance(event, CapabilityEvent):
+            yield event
+
+
 async def cap_tool_results(events: Any) -> Any:
     """Cap every tool result before it is sent back to the model.
 
@@ -444,9 +476,48 @@ async def encode_run_stream(
     # delegate_task card. Reading them here also means the subagent's
     # frames come from one encoder in run order - no side channel.
     stream = build_delegation_event_stream(sdk_version=6)
-    async for frame in stream.encode_stream(
-        stream.transform_stream(cap_tool_results(events), on_cancel=_on_cancel)
+    async for frame in _with_heartbeat(
+        stream.encode_stream(
+            stream.transform_stream(
+                cap_tool_results(_wire_events(events)), on_cancel=_on_cancel
+            )
+        )
     ):
+        yield frame
+
+
+async def _with_heartbeat(
+    source: Any, interval: float = _SSE_HEARTBEAT_SECONDS
+) -> AsyncIterator[str]:
+    """Pass a stream's frames through, pinging when it goes quiet.
+
+    A parked turn says nothing for minutes: the decision card is out, the
+    durable task waits on the user, and the record stops moving. Proxies
+    and browsers drop a connection silent that long, which is what turned
+    a healthy parked run into a reconnect loop (the client saw
+    ERR_INCOMPLETE_CHUNKED_ENCODING on a 200 and rejoined forever, never
+    able to answer the card it was showing). An SSE comment keeps the
+    connection warm and carries nothing the client has to understand.
+
+    :param source: The encoded frame stream to keep alive.
+    :param interval: Seconds of silence before a comment is sent.
+    :return: The frames, with comments interleaved on idle.
+    """
+    frames = aiter(source)
+    pending: asyncio.Future | None = None
+    while True:
+        if pending is None:
+            pending = asyncio.ensure_future(anext(frames))
+        done, _ = await asyncio.wait({pending}, timeout=interval)
+        if pending not in done:
+            # Still quiet: a comment, then keep waiting on the same read.
+            yield ": berg-heartbeat\n\n"
+            continue
+        try:
+            frame = pending.result()
+        except StopAsyncIteration:
+            return
+        pending = None
         yield frame
 
 
@@ -486,89 +557,85 @@ async def _durable_step(
     body: bytes,
     agent: str,
     model_id: str,
+    build_agent: Any,
 ) -> tuple[Any, str | None]:
-    """Advance the session's durable run: answer, steer, or start.
+    """Advance the session's live run: answer, steer, or start.
 
-    Three request shapes share this one path, exactly as they did on the
-    in-memory engine:
+    Three request shapes share this one path:
 
-    * approval answers — delivered to the parked gate, one decision per
-      card the body carries;
-    * text while a run is live — steering, never an interruption;
-    * text with no run to join — a fresh durable session, whose task id is
-      the session's new address.
+    * approval answers - the decisions the parked run resumes with, one
+      per card the body carries;
+    * text while a run is live - steering, queued for the next pass;
+    * text with no run to join - a fresh turn in this process.
 
     :param sessions: Session manager (active selection + workspace root).
-    :param session_id: The session's task id, or ``None`` for a fresh chat.
+    :param session_id: The session's id, or ``None`` for a fresh chat.
     :param body: Raw request body (Vercel AI protocol).
     :param agent: Registry name of the selected agent, or "" for the
         default chat agent.
     :param model_id: Model override for this turn.
-    :return: The run to follow and the minted task id when this step
-        started a fresh session, else ``None``.
-    :raises StaleAnswerError: When the body answers a gate that is no
-        longer open, or carries nothing to send.
+    :param build_agent: Builds the agent for a turn, bound to the session.
+    :return: The run to follow and the minted session id when this step
+        started a fresh one, else ``None``.
+    :raises StaleAnswerError: When the body answers a run that is no longer
+        parked, or carries nothing to send.
     """
-    from berg_agents.durable_layer.pgtask_host import (
-        enqueue_session,
-        turn_state,
-    )
-
     deferred = _deferred_from_body(body)
-    state = await turn_state(session_id) if session_id else None
-    parked = (
-        state is not None
-        and state["state"] == "waiting"
-        and state["waiting_on"] == "gate"
-    )
+    run = live_run_for(session_id)
 
     if deferred is not None:
-        if not parked or session_id is None:
+        if run is None or run.state != "waiting":
             # Nothing is parked to answer: say so plainly instead of
             # failing the request, so the client can expire the card.
             raise StaleAnswerError("the run this answer belongs to has ended")
-        run = DurableRun(session_id)
-        calls = _approvals_from_deferred(deferred)
+        calls = _answers_from_deferred(deferred)
         # The client answers one card at a time and re-sends the answers it
-        # has so far, so the gate waits for the LAST card: a partial batch
+        # has so far, so the run waits for the LAST card: a partial batch
         # must not resume the pass and deny the calls still on screen.
-        pending_ids = {
-            str(call.get("tool_call_id") or "")
-            for call in (state["pending"] if state else [])
-        }
-        if pending_ids and not pending_ids <= set(calls):
+        if not run.answer(calls):
             return run, None
-        await run.answer(calls)
         return run, None
 
     text = _latest_user_text(body)
     if not text:
-        if state is not None and state["state"] in LIVE_TASK_STATES:
+        if run is not None and run.state in {"running", "waiting"}:
             # No text, no answers: follow the run that is already going.
-            return DurableRun(session_id or ""), None
+            return run, None
         raise StaleAnswerError("nothing to send")
 
-    if session_id is not None:
-        run = DurableRun(session_id)
-        if await run.steer(text) is not None:
-            return run, None
+    if (
+        run is not None
+        and run.state in {"running", "waiting"}
+        and run.steer(text)
+    ):
+        return run, None
+
+    # A fresh turn: mint the session, build its agent, run it here.
+    from berg_agents.durable_management import conversation_store
 
     root_dir = str(sessions._harness_root_dir())
-    task_id = await enqueue_session(
-        agent=agent,
-        prompt=text,
-        model_id=model_id or None,
-        root_dir=root_dir or None,
+    project_id = conversation_store.project_name(root_dir)
+    new_id = conversation_store.mint_session_id(project_id)
+    run = register_live_run(LiveRun(new_id))
+    run.root_dir = root_dir
+    agent_obj = await build_agent(
+        session_id=new_id, agent=agent, model_id=model_id
     )
-    return DurableRun(task_id), task_id
+    run.start(agent=agent_obj, prompt=text, model_id=model_id)
+    return run, new_id
 
 
-def _approvals_from_deferred(deferred: Any) -> dict[str, dict[str, Any]]:
-    """The body's approval answers, per call id.
+def _answers_from_deferred(deferred: Any) -> dict[str, dict[str, Any]]:
+    """The body's answers, per call id, for both kinds of parked call.
+
+    An approval answers with a decision; a question answers with its
+    rendered result. Both are already parsed by the adapter — this only
+    re-keys them into the shape the live run takes, and marks the kind so
+    the resume knows which half of ``DeferredToolResults`` each belongs in.
 
     :param deferred: The parsed ``DeferredToolResults``.
-    :return: ``{tool_call_id: {"approved": bool, "reason": str|None}}`` —
-        the shape the durable gate's contract carries.
+    :return: ``{tool_call_id: {"kind", ...}}`` — ``kind`` is ``"approval"``
+        (with ``approved``/``reason``) or ``"answer"`` (with ``result``).
     """
     from pydantic_ai.tools import ToolDenied
 
@@ -578,8 +645,11 @@ def _approvals_from_deferred(deferred: Any) -> dict[str, dict[str, Any]]:
     ).items():
         denied = isinstance(decision, ToolDenied)
         calls[str(call_id)] = {
+            "kind": "approval",
             "approved": not denied,
             "reason": getattr(decision, "message", None) if denied else None}
+    for call_id, result in (getattr(deferred, "calls", None) or {}).items():
+        calls[str(call_id)] = {"kind": "answer", "result": result}
     return calls
 
 
@@ -919,6 +989,93 @@ async def _adopt_session(
         logger.warning("Session adoption skipped: %s", exc, exc_info=True)
 
 
+async def _build_turn_agent(
+    sessions: SessionManager, *, session_id: str, agent: str, model_id: str
+) -> Any:
+    """Build the agent one turn runs under.
+
+    The registry's own builder under the active agent's name, or the chat
+    agent for the default — the same builders every other path uses, so
+    the chat surface is not a second way to construct one. Plugin tools
+    are resolved here, bound to this session's storage, because tool
+    membership and session binding are decided in one place.
+
+    StepPersistence rides the agent (see ``durable_management.step_store``):
+    it is the observer recording this run's steps, snapshots and
+    tool-effect ledger, and it is what a later resume continues from.
+    No execution engine is involved.
+
+    :param sessions: Session manager (active selection + workspace root).
+    :param session_id: The session this turn belongs to.
+    :param agent: Registry name, or "" for the default chat agent.
+    :param model_id: Model override for this turn.
+    :return: A configured pydantic-ai ``Agent``.
+    """
+    root_dir = str(sessions._harness_root_dir())
+    from plugin_system.chat_integration import get_plugin_tools_for
+
+    plugin_tools = await get_plugin_tools_for(
+        "chat", root_dir=root_dir, session_id=session_id
+    )
+    from berg_agents.durable_management import step_store
+
+    recording = step_store.persistence_capability(agent or "chat")
+    if agent:
+        entry = _harness().get_agent(agent)
+        return entry.build_agent(
+            model_id=model_id or None,
+            root_dir=root_dir,
+            plugin_tools=plugin_tools,
+            capabilities=[recording],
+            session_id=session_id,
+        )
+    from berg_agents.agents.chat_agent import build_chat_agent
+
+    return build_chat_agent(
+        model_id or None,
+        root_dir=root_dir,
+        plugin_tools=plugin_tools,
+        session_id=session_id,
+        capabilities=[recording],
+    )
+
+
+#: The one registry for this process, built on first use.
+_HARNESS_CACHE: dict[str, Any] = {}
+
+
+def _harness() -> Harness:
+    """The registry, built once per process."""
+    registry = _HARNESS_CACHE.get("registry")
+    if registry is None:
+        registry = Harness(enable_inference=False)
+        _HARNESS_CACHE["registry"] = registry
+    return registry
+
+
+async def _session_selection(session_id: str) -> dict[str, str]:
+    """The agent and model this session's turns ran under.
+
+    A session records its selection on its conversation record, so
+    re-opening one — from history, a link, a fork — selects the same pair
+    again rather than whatever the last chat happened to use. A session
+    that names neither leaves the current selection alone.
+
+    :param session_id: The session's id.
+    :return: ``{"agent", "model"}`` — empty strings when unrecorded.
+    """
+    from berg_agents.durable_management import conversation_store
+
+    try:
+        store = conversation_store.get_store()
+        view = await store.get(conversation_id=session_id)
+    except Exception:  # ruff: ignore[blind-except] - no record means no selection
+        return {"agent": "", "model": ""}
+    return {
+        "agent": getattr(view.summary, "agent", "") or "",
+        "model": getattr(view.summary, "model", "") or ""}
+
+
 async def _restore_session_selection(
     sessions: SessionManager, session_id: str
 ) -> None:
@@ -933,10 +1090,9 @@ async def _restore_session_selection(
     :param session_id: The session's task id.
     """
     try:
-        from berg_agents.durable_layer.pgtask_host import session_selection
         from berg_agents.ui.selection import write_selection
 
-        selection = await session_selection(session_id)
+        selection = await _session_selection(session_id)
         if selection["agent"] or selection["model"]:
             sessions.active_agent = selection["agent"] or None
             if selection["model"]:
@@ -1115,31 +1271,22 @@ async def _answer_delegated_approval(request: Request) -> Response:
     )
 
 
-async def _live_delegation_run(session_id: str | None) -> Any:
-    """The session's durable run while it can still take a delegation act.
+def _live_delegation_run(session_id: str | None) -> Any:
+    """The session's live run while it can still take a delegation act.
 
-    The in-memory registry's ``live_run`` is gone with the engine it
-    served: liveness now comes from the durable record. A run is live
-    while a pass is in flight, or parked on a gate whose decision still
-    belongs to this turn — the same rule the follow and status
-    endpoints use, so a delegation act cannot be accepted for a run
-    that has moved on.
+    Liveness comes from the run this process owns: a pass in flight, or
+    one parked on a gate whose decision still belongs to this turn. The
+    same rule the follow and status endpoints use, so a delegation act
+    cannot be accepted for a run that has moved on — and one owned by
+    another process is answered 409-stale rather than silently dropped.
 
-    :param session_id: The session's task id.
-    :return: The ``DurableRun`` facade, or None when there is no run
-        to act on.
+    :param session_id: The session's id.
+    :return: The live run, or None when there is none to act on.
     """
-    if not session_id:
+    run = live_run_for(session_id)
+    if run is None or run.state not in {"running", "waiting"}:
         return None
-    from berg_agents.ui.durable_feed import DurableRun
-
-    run = DurableRun(session_id)
-    try:
-        state = await run.status()
-    except Exception:  # ruff: ignore[blind-except] - an unreadable record means "no run"
-        return None
-    live = state.get("live")
-    return run if live else None
+    return run
 
 
 async def _answer_delegated_question(request: Request) -> Response:
@@ -1165,7 +1312,7 @@ async def _answer_delegated_question(request: Request) -> Response:
     :return: Success dict, or a JSON error response.
     """
     session_id = request.query_params.get("session")
-    run = await _live_delegation_run(session_id)
+    run = _live_delegation_run(session_id)
     try:
         body = await request.json()
     except Exception:
@@ -1217,7 +1364,7 @@ async def _delegated_task_action(request: Request, action: str) -> Response:
     :return: Success or a JSON error response.
     """
     session_id = request.query_params.get("session")
-    run = await _live_delegation_run(session_id)
+    run = _live_delegation_run(session_id)
     try:
         body = await request.json()
     except Exception:
@@ -1368,6 +1515,14 @@ def register_chat_routes(
                 body=body,
                 agent=active_agent or "",
                 model_id=model_id,
+                build_agent=lambda *, session_id, agent, model_id: (
+                    _build_turn_agent(
+                        sessions,
+                        session_id=session_id,
+                        agent=agent,
+                        model_id=model_id,
+                    )
+                ),
             )
         except StaleAnswerError as exc:
             # Nothing is parked to answer, or nothing to send: say so
@@ -1409,20 +1564,14 @@ def register_chat_routes(
         from fastapi import Response as FastAPIResponse
 
         session_id = request.query_params.get("session")
-        if session_id:
-            from berg_agents.durable_layer.pgtask_host import turn_state
-            from berg_agents.ui.durable_feed import DurableRun
-
-            state = await turn_state(session_id)
-            # A pass in flight, or one parked on a gate whose decision is
-            # still part of this turn, is followed. A session waiting on
-            # the user's next word is NOT: the pass is over and the
-            # transcript is the record, so following it would replay a
-            # finished turn on every reconnect.
-            if state["state"] in {"pending", "running"} or (
-                state["state"] == "waiting" and state["waiting_on"] == "gate"
-            ):
-                return _follow_response(DurableRun(session_id), session_id)
+        run = live_run_for(session_id)
+        # A pass in flight, or one parked on a gate whose decision is
+        # still part of this turn, is followed. A session waiting on
+        # the user's next word is NOT: the pass is over and the
+        # transcript is the record, so following it would replay a
+        # finished turn on every reconnect.
+        if run is not None and run.state in {"running", "waiting"}:
+            return _follow_response(run, session_id)
         return FastAPIResponse(status_code=204)
 
     @router.post("/api/chat/stop")
@@ -1437,15 +1586,11 @@ def register_chat_routes(
         :param request: FastAPI request (``?session=`` names the session).
         :return: Whether a run was stopped.
         """
-        from berg_agents.durable_layer.pgtask_host import turn_state
-
         session_id = request.query_params.get("session")
-        if not session_id:
+        run = live_run_for(session_id)
+        if run is None or run.state not in {"running", "waiting"}:
             return {"stopped": False}
-        state = await turn_state(session_id)
-        if state["state"] not in LIVE_TASK_STATES:
-            return {"stopped": False}
-        await DurableRun(session_id).cancel("stopped by user")
+        run.cancel("stopped by user")
         return {"stopped": True}
 
     @router.post("/api/chat/delegation-approval")
@@ -1470,4 +1615,11 @@ def register_chat_routes(
                 "generation": 0,
                 "steering": [],
                 "outcome": None}
-        return await DurableRun(session_id).status()
+        run = live_run_for(session_id)
+        if run is None:
+            return {
+                "live": False,
+                "generation": 0,
+                "steering": [],
+                "outcome": None}
+        return await run.status()

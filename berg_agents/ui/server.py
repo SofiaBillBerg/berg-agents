@@ -28,7 +28,6 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncGenerator
-import contextlib
 from contextlib import asynccontextmanager
 import logging
 from pathlib import Path
@@ -158,17 +157,19 @@ async def _lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         )
     except Exception as exc:
         logger.warning("Plugin warmup skipped: %s", exc)
-    # The durable turn host: its worker and its pool. Failure-isolated by
-    # design: if pgtask or the step store cannot start, chat keeps working
-    # and the error is only logged, exactly like the plugin warmup above.
-    worker = None
+    # The Postgres connection the stores share: the conversation store,
+    # the step store, the outcomes and guard-progress tables. The durable
+    # execution engine is not started here — a turn runs in this process,
+    # and StepPersistence is the observer that records it. Failure-isolated
+    # by design: if Postgres cannot start, the app still serves and the
+    # error is only logged, exactly like the plugin warmup above.
     try:
-        from berg_agents.durable_layer.pgtask_host import start_host, stop_host
+        from berg_agents.durable_management import postgres
 
-        worker = await start_host()
-        logger.info("Durable turn host started")
+        await postgres.start()
+        logger.info("Postgres pool started")
         # The router dashboard's history, rehydrated from Postgres now
-        # that the host's pool exists. Constructed without it because the
+        # that the pool exists. Constructed without it because the
         # harness is built synchronously; this is where it catches up.
         from berg_agents.durable_management.outcomes import rehydrate
 
@@ -181,21 +182,16 @@ async def _lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             sum(map(len, history.values())),
         )
     except Exception as exc:
-        logger.warning("Durable turn host not started: %s", exc)
+        logger.warning("Postgres not started: %s", exc)
     try:
         yield
     finally:
-        if worker is not None:
-            worker.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await worker
-        if worker is not None:
-            try:
-                from berg_agents.durable_layer.pgtask_host import stop_host
+        try:
+            from berg_agents.durable_management import postgres
 
-                await stop_host(worker)
-            except Exception as exc:  # ruff: ignore[blind-except] - logged
-                logger.warning("Durable host shutdown: %s", exc)
+            await postgres.stop()
+        except Exception as exc:  # ruff: ignore[blind-except] - logged
+            logger.warning("Postgres shutdown: %s", exc)
 
 
 def _boot_selection(

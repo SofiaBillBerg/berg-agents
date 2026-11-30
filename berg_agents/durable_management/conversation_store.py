@@ -41,6 +41,7 @@ from uuid import uuid4
 
 from berg_agents.config.paths import project_name as paths_project_name
 from berg_agents.config.paths import resolve_config_dir
+from berg_agents.durable_management import postgres
 from pydantic_ai.conversation_store import (
     ConversationConflict,
     ConversationEntry,
@@ -139,9 +140,7 @@ def _record_pool() -> Any:
     constructor is a coroutine), and the store must never hold a
     connection the host does not know about.
     """
-    from berg_agents.durable_layer.pgtask_host import host_pool
-
-    pool = host_pool()
+    pool = postgres.pool()
     if pool is None:
         raise RuntimeError(
             "the durable host is not started in this process; "
@@ -154,19 +153,12 @@ async def attach_pool() -> Any:
     """Give this standalone process a pool for the conversation store.
 
     For scripts and proofs that are not the server: one pool against
-    berg's own database, held the way the host holds its own. Closing it
-    is the caller's business.
+    berg's own database, started the same way the app's lifespan starts
+    it. Closing it is the caller's business.
 
     :return: The attached pool.
     """
-    import asyncpg
-    from berg_agents.durable_layer import pgtask_host
-
-    if pgtask_host.host_pool() is None:
-        pgtask_host._host["pool"] = await asyncpg.create_pool(
-            pgtask_host.host_dsn()
-        )
-    return pgtask_host.host_pool()
+    return await postgres.start()
 
 
 def _store_key() -> str:
@@ -175,9 +167,7 @@ def _store_key() -> str:
     The store is per-process and per-pool: a restarted host gets a fresh
     pool, so a cached store bound to the closed one must not survive it.
     """
-    from berg_agents.durable_layer.pgtask_host import host_pool
-
-    return f"postgres:{id(host_pool())}"
+    return f"postgres:{id(postgres.pool())}"
 
 
 def _conversation_state(record: Any) -> dict[str, Any]:
@@ -185,13 +175,14 @@ def _conversation_state(record: Any) -> dict[str, Any]:
 
     ``ConversationRecord`` has no berg summary of its own — title and
     metadata are its details — so the fields the sessions API reads back
-    (subtitle, workspace, model, outcome, message count) live here.
+    (subtitle, workspace, model, agent, outcome, message count) live here.
     """
     metadata = record.metadata if isinstance(record.metadata, dict) else {}
     return {
         "subtitle": str(metadata.get("subtitle") or ""),
         "workspace": str(metadata.get("workspace") or ""),
         "model": str(metadata.get("model") or ""),
+        "agent": str(metadata.get("agent") or ""),
         "outcome": str(metadata.get("outcome") or ""),
         "message_count": int(metadata.get("message_count") or 0)}
 
@@ -201,8 +192,9 @@ class SessionSummary:
     """One session as the sessions API reads it.
 
     Deliberately NOT the harness's own summary type: berg's fields
-    (subtitle, workspace, model, outcome) ride the record's metadata,
-    and this is the shape the routes and the UI already consume.
+    (subtitle, workspace, model, agent, outcome) ride the record's
+    metadata, and this is the shape the routes and the UI already
+    consume.
     """
 
     id: str
@@ -212,7 +204,10 @@ class SessionSummary:
     updated_at: datetime
     message_count: int
     model: str
-    outcome: str
+    #: The agent this session's turns run under, so re-opening it selects
+    #: the same one instead of whatever the last chat used.
+    agent: str = ""
+    outcome: str = ""
     #: The record's revision, carried so a save can CAS against it.
     revision: str = ""
 
@@ -264,6 +259,7 @@ def _summary_from_record(record: Any) -> SessionSummary:
         updated_at=record.updated_at,
         message_count=state["message_count"],
         model=state["model"],
+        agent=state["agent"],
         outcome=state["outcome"],
         revision=str(record.revision),
     )
@@ -505,6 +501,7 @@ def _metadata_for(
         "subtitle": summary.subtitle if subtitle is None else subtitle,
         "workspace": summary.workspace,
         "model": summary.model,
+        "agent": summary.agent,
         "outcome": summary.outcome,
         "message_count": message_count}
 
