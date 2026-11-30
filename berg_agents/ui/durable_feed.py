@@ -603,17 +603,23 @@ class DurableRun:
             task_state == "waiting" and waiting_on == "gate"
         )
         outcome = None
+        detail = ""
         if task_state == "succeeded" or (
             task_state == "waiting" and waiting_on == "input"
         ):
             outcome = "completed"
         elif task_state in _DEAD_STATES:
             outcome = task_state
+            # One rule for how a run's ending reads, shared with
+            # :meth:`outcome`: the failure sentence, or the stop note. A
+            # hardcoded empty string here is what left the browser's
+            # failure card with a title and nothing under it.
+            detail = await self._ending_detail(task_state, state)
         return {
             "live": live,
             "generation": 1,
             "outcome": outcome,
-            "detail": "",
+            "detail": detail,
             "approvals": list(state.get("pending") or []),
             "questions": [],
             "steering": read_steers(self.task_id),
@@ -643,6 +649,22 @@ class DurableRun:
         task_state = str(state.get("state") or "")
         if task_state == "succeeded":
             return ("completed", "")
+        return (task_state, await self._ending_detail(task_state, state))
+
+    @staticmethod
+    async def _ending_detail(task_state: str, state: dict[str, Any]) -> str:
+        """The one sentence that explains how this run ended.
+
+        A failure reads as its message, never the payload around it; a
+        stop reads as the stop note the wire journaled. Empty for a state
+        that is not an ending at all.
+
+        :param task_state: The task's own state.
+        :param state: The record ``turn_state`` returned.
+        :return: The sentence, or "" when the run has not ended.
+        """
         if task_state == "cancelled":
-            return ("cancelled", "stopped by user")
-        return ("failed", str(state.get("error") or "the run failed"))
+            return _STOPPED_PREFIX
+        if task_state in _DEAD_STATES:
+            return _readable_error(state.get("error"))
+        return ""
