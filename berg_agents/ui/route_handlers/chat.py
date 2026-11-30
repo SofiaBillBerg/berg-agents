@@ -50,6 +50,7 @@ from pydantic_ai.messages import (
 from pydantic_ai.tools import ToolApproved, ToolDenied
 from pydantic_ai.ui.vercel_ai import VercelAIAdapter
 from pydantic_ai.ui.vercel_ai.request_types import (
+    DynamicToolApprovalRespondedPart,
     DynamicToolOutputAvailablePart,
     ToolApprovalResponded,
     ToolApprovalRespondedPart,
@@ -80,6 +81,69 @@ _MAX_EMPTY_STREAM_ATTEMPTS = 2
 _CHAT_USAGE_LIMITS = UsageLimits(request_limit=25)
 
 
+#: A tool part's type, in either spelling the client may send: the AI
+#: SDK's static form (``tool-<name>``) or the dynamic form
+#: (``dynamic-tool`` plus ``toolName``).
+_TOOL_PART_PREFIX = "tool-"
+_DYNAMIC_TOOL_TYPE = "dynamic-tool"
+
+
+def _is_tool_part(kind: object) -> bool:
+    """Whether a part's ``type`` names a tool call rather than content."""
+    return isinstance(kind, str) and (
+        kind.startswith(_TOOL_PART_PREFIX) or kind == _DYNAMIC_TOOL_TYPE
+    )
+
+
+def _normalise_tool_parts(body: bytes) -> bytes:
+    """Drop the deprecated ``rawInput`` field from tool parts.
+
+    The AI SDK sends ``rawInput`` (the call's args as a JSON *string*)
+    beside ``input``; pydantic-ai's part models do not declare it on any
+    state a tool call can be in, so an extra-forbidden rejection fails
+    the whole request. The loss is invisible: pydantic-ai never sets the
+    field, the SDK deprecates it, and ``input`` carries the same args
+    parsed. An answered approval re-POSTs the whole history, so one such
+    part made every resume fail to parse - the run then waited for a
+    decision it could not read, and the client saw the stream end as
+    "TypeError: network error".
+
+    Nothing else is touched, and a body with no such part comes back
+    byte-identical.
+
+    :param body: Raw request body.
+    :return: The body, normalised when it needed it.
+    """
+    import json
+
+    try:
+        payload = json.loads(body)
+    except ValueError:
+        return body
+    if not isinstance(payload, dict):
+        return body
+    messages = payload.get("messages")
+    if not isinstance(messages, list):
+        return body
+    changed = False
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        parts = message.get("parts")
+        if not isinstance(parts, list):
+            continue
+        for part in parts:
+            if (
+                isinstance(part, dict)
+                and _is_tool_part(part.get("type"))
+                and part.pop("rawInput", None) is not None
+            ):
+                changed = True
+    if not changed:
+        return body
+    return json.dumps(payload, ensure_ascii=False).encode("utf-8")
+
+
 class BergVercelAIAdapter(VercelAIAdapter):
     """Vercel AI adapter with per-step HITL support for approvals and questions.
 
@@ -99,6 +163,24 @@ class BergVercelAIAdapter(VercelAIAdapter):
     ``ask_user_result``, landing in ``DeferredToolResults.calls`` - the
     same channel approvals use, so one resume answers both kinds.
     """
+
+    @classmethod
+    def build_run_input(cls, body: bytes) -> Any:
+        """Read a Vercel AI body, translating the client's tool-part shape.
+
+        The AI SDK (v7) encodes a dynamic tool's name IN the part type
+        (``tool-write_file``); pydantic-ai's request model wants
+        ``dynamic-tool`` plus a separate ``toolName``. Without this
+        translation an ANSWERED approval — the part that re-POSTs the
+        whole history — fails to parse: the resume then runs with no
+        history and no answer, the stream ends, and the client reports
+        "TypeError: network error" for a run that was actually waiting on
+        the approval it just gave.
+
+        :param body: Raw request body (Vercel AI protocol).
+        :return: The parsed run input.
+        """
+        return super().build_run_input(_normalise_tool_parts(body))
 
     @staticmethod
     def deferred_tool_results_from(
@@ -122,8 +204,19 @@ class BergVercelAIAdapter(VercelAIAdapter):
             if msg.role != "assistant":
                 continue
             for part in msg.parts:
-                # 1. Handle Approvals (Type: ToolApprovalRespondedPart)
-                if isinstance(part, ToolApprovalRespondedPart):
+                # 1. Handle Approvals. Both part classes carry the same
+                # fields: the static tool part and the dynamic one the
+                # client's ``tool-<name>`` parts normalize into. Reading
+                # only the static class left every file/write approval
+                # unanswered, so the run sat waiting for a decision the
+                # resume never carried.
+                if isinstance(
+                    part,
+                    (
+                        ToolApprovalRespondedPart,
+                        DynamicToolApprovalRespondedPart,
+                    ),
+                ):
                     approval = part.approval
                     if not isinstance(approval, ToolApprovalResponded):
                         continue

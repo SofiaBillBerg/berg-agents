@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
+import json
 import logging
 from typing import Any
 
@@ -42,9 +43,14 @@ LIVE_TASK_STATES = ("pending", "running", "waiting")
 #: Terminal task states that close the feed without a completion event.
 _DEAD_STATES = ("failed", "cancelled")
 
-#: The note a failed or stopped turn leaves as its closing message, matching
-#: what the in-memory engine journaled so the transcript reads the same.
+#: The note a failed turn leaves as its closing message, matching what the
+#: in-memory engine journaled so the transcript reads the same.
 _FAILURE_PREFIX = "❌ This turn failed:"
+
+#: What a turn the USER stopped closes with. Deliberately not a failure:
+#: stopping is an act of control, and calling it a failure made the
+#: client raise an error card over a run that ended exactly as asked.
+_STOPPED_PREFIX = "⏹ Stopped by user."
 
 
 async def _latest_snapshot(run_id: str) -> tuple[str, Any] | None:
@@ -86,6 +92,26 @@ async def _run_events(run_id: str) -> list[Any]:
         if not runs:
             return []
         return list(await store.list_events(run_id=runs[-1].run_id))
+
+
+def _readable_error(error: Any) -> str:
+    """A task's error as a sentence, never the payload around it.
+
+    The task record holds a dict; the store's own ``run_failed`` event
+    holds the same thing serialised as a JSON *string*. Both reach a user
+    reading a failure card, and neither should show JSON.
+    """
+    payload: Any = error
+    if isinstance(payload, str) and payload.lstrip()[:1] == "{":
+        try:
+            payload = json.loads(payload)
+        except ValueError:
+            return payload.strip() or "the run failed"
+    if isinstance(payload, dict):
+        return str(
+            payload.get("message") or payload.get("type") or "the run failed"
+        )
+    return str(payload or "the run failed")
 
 
 class _Replay:
@@ -240,10 +266,17 @@ class _Replay:
         return parts[p_index] if p_index < len(parts) else None
 
     def _finish(self, key: tuple[int, int]) -> None:
-        """Forget a closed part so it never re-opens."""
+        """Retire a closed part: no longer open, and never re-opened.
+
+        Only the open set is cleared. The delivered char count and the
+        assigned event index are KEPT, because the record's parts keep
+        their ``(message, part)`` identity for the whole run and each one
+        is delivered exactly once. Forgetting them made every settled
+        part re-open on the next poll and re-emit from the top, which is
+        the duplicate-thought loop the wire showed as a transcript that
+        repeated the same reasoning on every poll.
+        """
         self._open.remove(key)
-        self._emitted.pop(key, None)
-        self._part_index.pop(key, None)
 
     @property
     def is_open(self) -> bool:
@@ -286,18 +319,6 @@ async def record_events(  # ruff: ignore[complex-structure] - one state machine
     announced_gate = False
     finished = False
 
-    def _readable_error(error: Any) -> str:
-        """The task's error as a sentence, not a payload dump.
-
-        pgtask stores ``{"type", "message", "retryable"}``; a user reading a
-        failure card needs the message, never the JSON around it.
-        """
-        if isinstance(error, dict):
-            return str(
-                error.get("message") or error.get("type") or "the run failed"
-            )
-        return str(error or "the run failed")
-
     def _failure(detail: str) -> list[Any]:
         """The turn's closing note as one synthetic assistant message."""
         note = f"{_FAILURE_PREFIX} {detail}".strip()
@@ -305,6 +326,15 @@ async def record_events(  # ruff: ignore[complex-structure] - one state machine
             PartStartEvent(index=0, part=TextPart(content="")),
             PartDeltaEvent(index=0, delta=TextPartDelta(content_delta=note)),
             PartEndEvent(index=0, part=TextPart(content=note))]
+
+    def _stopped() -> list[Any]:
+        """The turn's closing note for a run the user stopped."""
+        return [
+            PartStartEvent(index=0, part=TextPart(content="")),
+            PartDeltaEvent(
+                index=0, delta=TextPartDelta(content_delta=_STOPPED_PREFIX)
+            ),
+            PartEndEvent(index=0, part=TextPart(content=_STOPPED_PREFIX))]
 
     def _parked_requests(pending: list[dict[str, Any]]) -> Any:
         """The parked gate's calls as the encoder's approval cards."""
@@ -372,13 +402,15 @@ async def record_events(  # ruff: ignore[complex-structure] - one state machine
         if task_state in _DEAD_STATES:
             for close in replay.close_events(messages):
                 yield close
-            detail = (
-                "stopped by user"
-                if task_state == "cancelled"
-                else _readable_error(state.get("error"))
-            )
-            for note in _failure(detail):
-                yield note
+            if task_state == "cancelled":
+                # Stopping is control, not failure: the turn closes with a
+                # stop note, so the client never sees a failure for a run
+                # that ended exactly as the user asked.
+                for note in _stopped():
+                    yield note
+            else:
+                for note in _failure(_readable_error(state.get("error"))):
+                    yield note
             yield FinalResultEvent(tool_name=None, tool_call_id=None)
             break
         if task_state == "succeeded":

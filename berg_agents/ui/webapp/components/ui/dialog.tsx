@@ -48,7 +48,10 @@ function DialogOverlay({
   return (
     <ModalOverlayPrimitive
       className={cn(
-        "fixed inset-0 isolate z-50 bg-black/10 duration-100 data-entering:animate-in data-entering:fade-in-0 data-exiting:animate-out data-exiting:fade-out-0 supports-backdrop-filter:backdrop-blur-xs",
+        // A dim, never a blur: this overlay covers a failing chat turn,
+        // and blurring the whole app made the transcript the user needs
+        // to read the failure against unreadable.
+        "fixed inset-0 isolate z-50 bg-black/10 duration-100 data-entering:animate-in data-entering:fade-in-0 data-exiting:animate-out data-exiting:fade-out-0",
         className,
       )}
       data-slot="dialog-overlay"
