@@ -183,6 +183,13 @@ def _conversation_state(record: Any) -> dict[str, Any]:
         "workspace": str(metadata.get("workspace") or ""),
         "model": str(metadata.get("model") or ""),
         "agent": str(metadata.get("agent") or ""),
+        "agent_models": {
+            str(agent): str(model).strip()
+            for agent, model in (metadata.get("agent_models") or {}).items()
+            if str(agent).strip() and str(model).strip()
+        }
+        if isinstance(metadata.get("agent_models"), dict)
+        else {},
         "outcome": str(metadata.get("outcome") or ""),
         "message_count": int(metadata.get("message_count") or 0)}
 
@@ -207,6 +214,10 @@ class SessionSummary:
     #: The agent this session's turns run under, so re-opening it selects
     #: the same one instead of whatever the last chat used.
     agent: str = ""
+    #: Per-agent MODEL choices this session made, keyed by agent id. An
+    #: absent agent falls back to the project's persisted default, so only
+    #: what DIFFERS is stored — an empty value is never written.
+    agent_models: dict[str, str] = dataclasses.field(default_factory=dict)
     outcome: str = ""
     #: The record's revision, carried so a save can CAS against it.
     revision: str = ""
@@ -260,6 +271,7 @@ def _summary_from_record(record: Any) -> SessionSummary:
         message_count=state["message_count"],
         model=state["model"],
         agent=state["agent"],
+        agent_models=state["agent_models"],
         outcome=state["outcome"],
         revision=str(record.revision),
     )
@@ -438,6 +450,92 @@ class SessionStore:
         )
         return _summary_from_record(record)
 
+    async def select(
+        self,
+        *,
+        source: SessionSummary,
+        agent: str | None = None,
+        agent_models: dict[str, str] | None = None,
+    ) -> SessionSummary:
+        """Record which agent and per-agent models this session runs under.
+
+        What a conversation runs under is the session's own choice, so it
+        rides the record rather than a process-global picker: opening the
+        session again - from history, a link, a fork - runs what it ran,
+        and the pickers show what was chosen.
+
+        The model is also recorded per message by the run itself
+        (``ModelResponse.model_id``), so this is the choice, not the
+        history of what ran; the two agree unless the user changed it
+        after the last turn, which is exactly what the picker should show.
+
+        :param source: The session's current summary.
+        :param agent: Agent id the session runs as, or None to leave the
+            recorded one untouched. "" is the default chat agent.
+        :param agent_models: Per-agent model choices to MERGE onto the
+            recorded map. An empty value clears that agent's row back to
+            the project default rather than pinning it to the blank; None
+            leaves the map untouched.
+        :return: The updated summary.
+        """
+        record = await self._store.read_record(source.id)
+        if record is None:
+            raise LookupError(source.id)
+        count = (
+            record.metadata.get("message_count", 0)
+            if isinstance(record.metadata, dict)
+            else 0
+        )
+        # A half that is not sent keeps what the record already holds: the
+        # record is the truth, so a picker that changes only the model
+        # cannot clear the agent.
+        # Merge, not replace: the drawer sends only the rows it changed, and a
+        # half that is not sent keeps what the record already holds. An
+        # empty value clears that row - "not chosen" is the ABSENCE of a
+        # row, so a cleared choice is a row removed.
+        merged_models = dict(source.agent_models)
+        for agent_id, model in (agent_models or {}).items():
+            name = str(agent_id).strip()
+            if not name:
+                continue
+            value = str(model).strip()
+            if value:
+                merged_models[name] = value
+            else:
+                merged_models.pop(name, None)
+        updated = dataclasses.replace(
+            source,
+            agent=source.agent if agent is None else agent,
+            # The chat agent's row is what the legacy single-model field
+            # answers, so the two can never disagree.
+            model=merged_models.get("chat", source.model),
+            agent_models=merged_models,
+        )
+        record = dataclasses.replace(
+            record,
+            title=updated.title,
+            metadata=_metadata_for(
+                updated, count, record.updated_at, subtitle=updated.subtitle
+            ),
+            updated_at=datetime.now(UTC),
+        )
+        await self._store.write_record(
+            record, new_entries=(), expected_revision=str(record.revision)
+        )
+        # The metadata COLUMN is what a reader gets back, and the record
+        # write only fills it at insert time - so the details go through
+        # the store's own channel, as save() does.
+        record = await self._store.write_details(
+            source.id,
+            {
+                "title": updated.title,
+                "metadata": _metadata_for(
+                    updated, count, record.updated_at, subtitle=updated.subtitle
+                )},
+            expected_revision=str(record.revision),
+        )
+        return _summary_from_record(record)
+
     async def delete(self, *, source: SessionSummary) -> None:
         """Delete one session, CAS-guarded against a concurrent write."""
         record = await self._store.read_record(source.id)
@@ -514,6 +612,7 @@ def _metadata_for(
         "workspace": summary.workspace,
         "model": summary.model,
         "agent": summary.agent,
+        "agent_models": dict(getattr(summary, "agent_models", {}) or {}),
         "outcome": summary.outcome,
         "message_count": message_count}
 
@@ -584,6 +683,10 @@ def summary_to_dict(summary: Any) -> dict[str, Any]:
         "updated_at": summary.updated_at.isoformat(),
         "message_count": summary.message_count,
         "model": summary.model,
+        # The conversation's own agent: what its turns run under, so a
+        # resume runs what it ran rather than whatever the last chat
+        # happened to select.
+        "agent": summary.agent,
         "outcome": summary.outcome}
 
 

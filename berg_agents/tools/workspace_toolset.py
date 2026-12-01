@@ -513,6 +513,30 @@ def _missing_plan_tools(plan_tools: dict[str, Any] | None) -> list[str]:
     return [name for name in _REQUIRED_PLAN_TOOLS if name not in plan_tools]
 
 
+def plan_tools_from(tools: list[Any] | None) -> dict[str, Any]:
+    """The plan-store tools in *tools*, keyed by name.
+
+    The ONE derivation every builder makes, because two of them disagreed:
+    the chat agent built its map from the plugin's ``Tool`` objects and
+    passed the VALUES on to the implementer, which re-derived them by
+    ``.name`` — a plain function has ``__name__`` and no ``name``, so all
+    eleven came back as zero and every delegate was built with an empty
+    plan store (the "plan store tools missing" warning, once per turn).
+    Deriving here, and only here, the chain cannot lose a name again.
+
+    :param tools: ``Tool`` objects, or the plain callables already
+        promoted out of them.
+    :return: Name to callable; unrecognisable entries are skipped.
+    """
+    out: dict[str, Any] = {}
+    for tool in tools or []:
+        name = getattr(tool, "name", "") or getattr(tool, "__name__", "")
+        if not isinstance(name, str) or not name:
+            continue
+        out[name] = getattr(tool, "function", tool)
+    return out
+
+
 async def _call_plan_tool(
     plan_tools: dict[str, Any], name: str, **kwargs: Any
 ) -> Any:

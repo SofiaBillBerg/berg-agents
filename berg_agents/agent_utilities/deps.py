@@ -68,6 +68,10 @@ class AgentDeps:
     """
 
     workspace_root: str = "."
+    #: The model THIS conversation recorded, read per request step by the
+    #: agent's ``SelectModel``. Empty means the configured default, so a
+    #: run that carries no choice behaves exactly as it did before.
+    chat_model: str = ""
     complexity: str = "standard"
     task_type: str = "generic"
     changes: list[Any] = field(default_factory=list)

@@ -234,6 +234,33 @@ def transcripts_dir(project_dir: Path) -> Path:
     return project_dir / "transcripts"
 
 
+#: Filename of the agent/model selection, under a project's folder.
+SELECTION_FILE = "selection.json"
+
+
+def selection_path(project_id: str) -> Path:
+    """A project's agent/model selection file.
+
+    Project-scoped rather than checkout-scoped: the choice belongs to the
+    project the user works in, so every checkout of it reads one file and
+    a fresh clone does not start from the configured default. Stored
+    beside the transcripts it governs, under the project's own folder.
+
+    :param project_id: Folder-safe project id (see
+        :func:`berg_agents.durable_management.projects.project_id_for`).
+    :return: Absolute path of the project's selection file.
+    """
+    return project_dir(project_id) / SELECTION_FILE
+
+
+def global_selection_path() -> Path:
+    """The global selection file, read when no project resolved.
+
+    :return: Absolute path under the global config dir.
+    """
+    return global_config_dir() / SELECTION_FILE
+
+
 def _env_list(name: str) -> list[str]:
     """A path-list setting from the environment, in precedence order.
 

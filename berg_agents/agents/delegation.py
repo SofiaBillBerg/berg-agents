@@ -37,7 +37,7 @@ DELEGATE_NAME = "implementation"
 
 def build_delegation_capabilities(
     plan_tools: dict[str, Any] | None = None,
-    model_id: str | None = None,
+    agent_models: dict[str, str] | None = None,
     *,
     durable: bool = False,
 ) -> list[Any]:
@@ -53,8 +53,9 @@ def build_delegation_capabilities(
 
     :param plan_tools: Session-bound plan-store tools, forwarded to the
         implementer exactly as ``_make_implement_task`` forwards them.
-    :param model_id: Model the delegated implementer runs on; None keeps
-        the configured tier default.
+    :param agent_models: Per-agent model choices this session made. The
+        implementer reads its own row; an absent row keeps the configured
+        tier default, exactly as it did before per-agent choices existed.
     :return: The capability list, or an empty list when delegation is
         unavailable (the staged delegates carry the turn alone).
     """
@@ -109,7 +110,7 @@ def build_delegation_capabilities(
         plugin_tools=list((plan_tools or {}).values()),
         # None keeps the tier default, so a session that never chose still
         # behaves exactly as it did; a chosen model takes priority over it.
-        model_id=model_id or None,
+        model_id=(agent_models or {}).get(DELEGATE_NAME) or None,
         extra_instructions=delegation_instructions,
     )
     return [

@@ -54,10 +54,11 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from berg_agents.config.paths import transcripts_dir
+
 if TYPE_CHECKING:
     from berg_agents.durable_management.projects import ProjectRef
 
-from berg_agents.config.paths import transcripts_dir
 
 logger = logging.getLogger(__name__)
 
@@ -322,6 +323,31 @@ def append_event(
         "sent_at": datetime.now(UTC).isoformat()}
     record.update(fields)
     return _append_line(path, record)
+
+
+def restore_messages(transcript: dict[str, Any]) -> list[Any]:
+    """A transcript's messages as framework objects, for a restore.
+
+    The JSONL is the append-only copy beside the conversation record, and
+    a turn's store write is what the record reads. A session whose store
+    write never landed - or that predates the store - restores from here
+    instead of coming back empty, which read as a conversation that had
+    lost everything it said.
+
+    :param transcript: What :func:`read_transcript` returned.
+    :return: The ``ModelMessage`` list, or ``[]`` when the transcript
+        holds none or cannot be read back.
+    """
+    recorded = transcript.get("messages") or []
+    if not recorded:
+        return []
+    try:
+        from pydantic_ai import ModelMessagesTypeAdapter
+
+        return list(ModelMessagesTypeAdapter.validate_python(recorded))
+    except Exception as exc:
+        logger.warning("Transcript restore failed: %s", exc)
+        return []
 
 
 def read_transcript(session_id: str, project: ProjectRef) -> dict[str, Any]:

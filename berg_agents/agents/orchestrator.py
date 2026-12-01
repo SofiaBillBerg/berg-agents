@@ -175,11 +175,13 @@ def _orchestrator_toolsets(
 def _plan_tools(plugin_tools: list[Any] | None) -> dict[str, Any]:
     """Plugin tools keyed by name, for the staged delegates.
 
+    The one derivation (``plan_tools_from``): a delegate is handed the
+    callables already promoted out of the plugin's tools, and only one of
+    the two shapes carries a ``name``.
+
     :param plugin_tools: Plugin tools for the workspace role.
     :return: Name to tool, empty when none.
     """
-    return {
-        str(getattr(tool, "name", "")): getattr(tool, "function", tool)
-        for tool in (plugin_tools or [])
-        if getattr(tool, "name", "")
-    }
+    from berg_agents.tools.workspace_toolset import plan_tools_from
+
+    return plan_tools_from(plugin_tools)

@@ -68,6 +68,24 @@ def _retry_max_delay() -> float:
         return _RETRY_MAX_DELAY
 
 
+def _select_conversation_model(context: Any) -> Any:
+    """The model this conversation's next request runs on.
+
+    The run's own deps carry the model the conversation recorded — the
+    choice the user made for THIS session, which a resume restores. An
+    empty choice is the configured default, resolved exactly as a build
+    with no ``model_id`` would.
+
+    :param context: The pydantic-ai ``ModelSelectionContext``; its
+        ``deps`` are this run's :class:`AgentDeps`.
+    :return: A ready-to-run model instance.
+    """
+    from berg_agents.providers.models import resolve_model_instance
+
+    picked = str(getattr(context.deps, "chat_model", "") or "")
+    return resolve_model_instance(picked)
+
+
 def _delegation_gate_enabled() -> bool:
     """Whether a delegated task asks the user before it starts.
 
@@ -143,7 +161,7 @@ def build_chat_agent(
     active_agent: str | None = None,
     active_agent_description: str | None = None,
     session_id: str | None = None,
-    delegate_model: str | None = None,
+    agent_models: dict[str, str] | None = None,
     instructions: str | None = None,
     spec: Any | None = None,
     capabilities: list[Any] | None = None,
@@ -172,7 +190,7 @@ def build_chat_agent(
     :param spec: Specification for a pydantic-ai agent; when present, the spec's own
         capabilities are merged with the list below. When absent, a
         default agent is built with the model, prompt, and capabilities below.
-    :param delegate_model: Model identifier for the staged implementer subagent; falls back to the
+    :param agent_models: Per-agent model choices this session made, keyed by agent id. An agent absent
     :param capabilities: Optional list of capabilities the agent should have.
     :param durable: Whether this agent runs on the durable host, where the
         delegation task control's live event forwarding is refused.
@@ -216,9 +234,15 @@ def build_chat_agent(
     from berg_agents.tools.workspace_toolset import (
         WorkspaceFileSystem,
         WorkspaceToolset,
+        plan_tools_from,
     )
     from pydantic_ai import Agent
-    from pydantic_ai.capabilities import LocalWorkspace, RetryOnModelErrors
+    from pydantic_ai.capabilities import (
+        LocalWorkspace,
+        RetryOnModelErrors,
+        SelectModel,
+    )
+    from pydantic_ai_harness import LabelCrossModelHistory
     from pydantic_ai_harness.guardrails import GuardrailResult, ToolGuardrail
     from pydantic_ai_harness.skills import Skills
 
@@ -251,11 +275,7 @@ def build_chat_agent(
     # stale, and a stale list makes the model send keys the tools reject,
     # which is the stall this replaced. (The file tools themselves are the
     # harness's FileSystem toolset; see tools/workspace_toolset.py.)
-    plan_tools = {
-        getattr(tool, "name", ""): getattr(tool, "function", tool)
-        for tool in (plugin_tools or [])
-        if getattr(tool, "name", "")
-    }
+    plan_tools = plan_tools_from(plugin_tools)
     toolset = WorkspaceToolset.staged(
         root_dir, allow_shell=_shell_allowed(), plan_tools=plan_tools
     )
@@ -543,7 +563,7 @@ def build_chat_agent(
     # implement_task is retired only once this path is verified live.
     agent_kwargs["capabilities"].extend(
         build_delegation_capabilities(
-            plan_tools, model_id=delegate_model or None, durable=durable
+            plan_tools, agent_models=agent_models, durable=durable
         )
     )
     # Tool search over the whole inventory: this agent holds the workspace
@@ -567,6 +587,21 @@ def build_chat_agent(
             enabled=_delegation_gate_enabled(),
             id="chat-delegation_approval_gate",
         )
+    )
+    # The model this conversation runs under, answered per request step
+    # rather than fixed at build time: a conversation records its choice,
+    # and the picker can change it mid-conversation, so the next request
+    # honours the new pick instead of the one the agent was built with.
+    # An empty choice resolves to the configured default, exactly as a
+    # build with no model_id does.
+    agent_kwargs["capabilities"].append(
+        SelectModel(selector=_select_conversation_model, id="chat-select_model")
+    )
+    # A conversation whose model was switched carries turns written by the
+    # previous one. Without this the new model reads them as statements it
+    # made itself; with it, it is told they are inherited context.
+    agent_kwargs["capabilities"].append(
+        LabelCrossModelHistory(id="chat-label_cross_model_history")
     )
     # from_spec takes the spec first and merges the spec's own
     # capabilities with berg's list above; the model is always berg's

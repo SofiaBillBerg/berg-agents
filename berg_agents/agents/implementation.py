@@ -52,6 +52,7 @@ from berg_agents.tools.tool_spec import fill_tool_inventory, specs_from_toolset
 from berg_agents.tools.workspace_toolset import (
     WorkspaceFileSystem,
     WorkspaceToolset,
+    plan_tools_from,
 )
 from pydantic import BaseModel
 from pydantic_ai import Agent, RunContext, Tool
@@ -461,12 +462,11 @@ def build_implementation_agent(
     #
     # The plan-store tools ride the bridge keyed by name, the same
     # derivation the chat agent makes, so plan_task/delegate_task are
-    # withheld only when the session's store really is missing.
-    plan_tools = {
-        getattr(tool, "name", ""): getattr(tool, "function", tool)
-        for tool in (plugin_tools or [])
-        if getattr(tool, "name", "")
-    }
+    # withheld only when the session's store really is missing. Both
+    # names are accepted here: a builder may hand over the plugin's
+    # ``Tool`` objects or the callables already promoted out of them, and
+    # only one of those carries a ``name`` attribute.
+    plan_tools = plan_tools_from(plugin_tools)
     bridge = WorkspaceToolset.staged(
         root, allow_shell=True, plan_tools=plan_tools
     )
