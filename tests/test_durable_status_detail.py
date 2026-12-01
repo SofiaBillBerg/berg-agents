@@ -26,11 +26,13 @@ story. Both readers now share one rule.
 from __future__ import annotations
 
 import asyncio
+
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
 # ruff: ignore[import-private-name] - the sentence rule is the unit under test
 from berg_agents.ui.durable_feed import DurableRun, _readable_error
+
 
 #: The task record's error, as pgtask stores it: a JSON *string*.
 _RECORDED_ERROR = (

@@ -46,6 +46,7 @@ body {
 
 body {
   margin: 0;
+  position: relative;
 
   font-family: var(--berg-font-sans), sans-serif;
   font-size: var(--berg-fs-base);

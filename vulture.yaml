@@ -7,7 +7,6 @@ ignore_names:
   - "settings_customise_sources"
   - "model_config"
   - "file_secret_settings"
-  - "_validate_checkpoint_dir"
 
   # --- pydantic config fields (runtime-used via env/.berg-agents files) ---
   - "backend"

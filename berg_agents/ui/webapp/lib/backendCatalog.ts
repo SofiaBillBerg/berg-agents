@@ -154,6 +154,62 @@ export async function fetchActiveAgent(): Promise<ActiveResponse> {
   return { agent: typeof data.agent === "string" ? data.agent : null };
 }
 
+/**
+ * What /api/sessions/{id} answers about a session's own selection.
+ *
+ * The agent and model the CONVERSATION recorded, so opening it again
+ * runs what it ran. The model the history already records per message
+ * stays the record of what ran; this is the choice.
+ */
+export interface SessionSelection {
+  agent: string;
+  model: string;
+}
+
+/** Read what a conversation recorded as its own choice. */
+export async function fetchSessionSelection(
+  sessionId: string,
+): Promise<SessionSelection> {
+  const resp = await fetch(
+    `${API_BASE}/api/sessions/${encodeURIComponent(sessionId)}`,
+  );
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+  const data = (await resp.json()) as {
+    session?: { agent?: unknown; model?: unknown };
+  };
+  const session = data.session ?? {};
+  return {
+    agent: typeof session.agent === "string" ? session.agent : "",
+    model: typeof session.model === "string" ? session.model : ""};
+}
+
+/**
+ * Record what a conversation runs under.
+ *
+ * The pickers write here rather than only to the process-global choice,
+ * so a resumed conversation still runs what the user picked for IT. A
+ * half left out keeps the recorded value: the record is the truth, so a
+ * picker that changes only the model cannot clear the agent.
+ *
+ * @param sessionId - The conversation the choice belongs to.
+ * @param change - The half that changed: the agent or the model.
+ */
+export async function storeSessionSelection(
+  sessionId: string,
+  change: Partial<SessionSelection>,
+): Promise<void> {
+  const body: Record<string, string> = {};
+  if (change.agent !== undefined) body.agent = change.agent;
+  if (change.model !== undefined) body.model = change.model;
+  await fetch(
+    `${API_BASE}/api/sessions/${encodeURIComponent(sessionId)}/selection`,
+    {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body)},
+  );
+}
+
 /** localStorage key the header reads for offline display. */
 const SELECTED_AGENT_KEY = "berg-selected-agent";
 

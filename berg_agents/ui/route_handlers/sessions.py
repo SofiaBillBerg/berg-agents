@@ -26,9 +26,14 @@ from __future__ import annotations
 import logging
 from typing import Any, Literal
 
-from berg_agents.durable_management import projects, transcripts
+from berg_agents.core.harness import Harness
+from berg_agents.durable_management.projects import resolve_project
 from berg_agents.ui import context_usage
-from berg_agents.ui.schemas import SessionCreateRequest, SessionRenameRequest
+from berg_agents.ui.schemas import (
+    SessionCreateRequest,
+    SessionRenameRequest,
+    SessionSelectionRequest,
+)
 from berg_agents.ui.sessions import SessionManager
 from fastapi import APIRouter, HTTPException
 
@@ -111,7 +116,7 @@ def context_usage_for(
             **usage,
             # A session id alone is not usage: report the session's model
             # so the gauge can name what it is measuring.
-            "model": sessions.active_model}
+            "model": sessions.agent_model("chat")}
         if usage
         else None}
 
@@ -164,13 +169,134 @@ async def adopt_current_session(
     return {"id": session_id}
 
 
+def _read_transcript_messages(
+    sessions: SessionManager, session_id: str, root: str
+) -> list[Any]:
+    """A session's messages from its JSONL transcript, if it has one.
+
+    :param sessions: Session manager (workspace root for the transcript).
+    :param session_id: The session to read.
+    :param root: Workspace root the transcript is resolved against.
+    :return: The recorded messages, or ``[]`` when no transcript holds any.
+    """
+    from berg_agents.durable_management import transcripts
+    from berg_agents.durable_management.conversation_store import (
+        split_session_id,
+    )
+
+    # A transcript is named either way - some ids carry the project
+    # suffix, some are a bare uuid - so the id is tried whole first and
+    # its unique part second.
+    unique, _project = split_session_id(session_id)
+    project = resolve_project(root)
+    for name in dict.fromkeys([session_id, unique]):
+        found = transcripts.restore_messages(
+            transcripts.read_transcript(name, project)
+        )
+        if found:
+            return found
+    return []
+
+
+async def _recover_transcript(
+    sessions: SessionManager, store: Any, session_id: str, saved: Any
+) -> list[Any]:
+    """A session's messages: its record, or the transcript beside it.
+
+    The record is what the conversation reads, and the JSONL is the
+    append-only copy. A session whose store write never landed restores
+    from there instead of coming back empty, which read as a conversation
+    that had lost everything it said. Recovered messages are written back,
+    so the next restore reads the record rather than repeating the walk.
+
+    :param sessions: Session manager (workspace root for the transcript).
+    :param store: The conversation store.
+    :param session_id: The session to read.
+    :param saved: Its loaded summary, for the write-back.
+    :return: The messages to restore with.
+    """
+    root = sessions._harness_root_dir()
+    # The transcript is the append-only copy, so whenever it holds more
+    # than the record it is the fuller truth and restores the turn the
+    # record lost parts of - a parked run's tool calls among them.
+    transcript = _read_transcript_messages(sessions, session_id, root)
+    if len(transcript) > len(saved.messages):
+        return transcript
+    messages = saved.messages
+    if messages:
+        return list(messages)
+    # The transcript is named by the session's UNIQUE part: the id the
+    # client carries also names the project, and a file named with the
+    # suffix would never be found.
+
+    recovered = _read_transcript_messages(sessions, session_id, root)
+    if not recovered:
+        return []
+    if not recovered:
+        return []
+    try:
+        await store.save(summary=saved.summary, messages=recovered)
+    except Exception as exc:  # ruff: ignore[blind-except] - logged
+        logger.warning("transcript backfill skipped: %s", exc)
+    return recovered
+
+
+async def record_session_selection(
+    sessions: SessionManager,
+    session_id: str,
+    agent: str | None,
+    agent_models: dict[str, str] | None,
+) -> dict[str, Any]:
+    """Write the session's own agent and per-agent models onto its record.
+
+    What a conversation runs under is the session's choice, so the pickers
+    write it here instead of a process-global file: opening the session
+    again - from history, a link, a fork - runs what it ran, and the
+    pickers show what was chosen. The model the history already records
+    per message stays the record of what ran; this is the choice.
+
+    :param sessions: Session manager (active selection + workspace root).
+    :param session_id: The session to record the choice on.
+    :param agent: Agent id the session runs as, or None to leave the
+        recorded one alone. "" is the default chat agent.
+    :param agent_models: Per-agent model choices to merge onto the
+        recorded map; an empty value clears that agent's row.
+    :return: The updated session summary, as the API returns it.
+    :raises HTTPException: 404 for an unknown session.
+    """
+    from berg_agents.durable_management import conversation_store
+    from fastapi import HTTPException
+
+    store = conversation_store.get_store(sessions._harness_root_dir())
+    try:
+        saved = await store.get(conversation_id=session_id)
+    except LookupError:
+        raise HTTPException(
+            status_code=404, detail=f"Unknown session '{session_id}'."
+        ) from None
+    updated = await store.select(
+        source=saved.summary, agent=agent, agent_models=agent_models
+    )
+    # The live manager mirrors the record, so the next turn in THIS
+    # process runs what the picker just chose rather than what boot read.
+    if agent is not None:
+        sessions.active_agent = agent or None
+    for agent_id, model in (agent_models or {}).items():
+        value = str(model).strip()
+        if value:
+            sessions.agent_models[agent_id] = value
+        else:
+            sessions.agent_models.pop(agent_id, None)
+    return conversation_store.summary_to_dict(updated)
+
+
 def register_session_routes(
     router: APIRouter, *, sessions: SessionManager
 ) -> None:
     """Register server-side chat session endpoints.
 
     :param router: Router to attach endpoints to.
-    :param sessions: Session store (root dir + active provider/model).
+    :param sessions: Session store (root dir + per-agent models).
     """
 
     @router.get("/api/sessions")
@@ -229,7 +355,7 @@ def register_session_routes(
                 **usage,
                 # A session id alone is not usage: report the session's
                 # model so the gauge can name what it is measuring.
-                "model": sessions.active_model}
+                "model": sessions.agent_model("chat")}
             if usage
             else None}
 
@@ -277,8 +403,16 @@ def register_session_routes(
             raise HTTPException(
                 status_code=404, detail=f"Unknown session '{session_id}'."
             ) from None
+        messages = await _recover_transcript(sessions, store, session_id, saved)
+        from berg_agents.ui.live_run import _strip_tool_result_text
+
+        # A pass recorded before the toolset's results stopped being
+        # folded into the model's prose still holds them: the same 93 KB
+        # of file contents sitting in an assistant text part, which is
+        # what rendered as the raw-JSON wall. Strip on read as well as on
+        # write, so a session recorded before the fix also restores clean.
         ui_messages = VercelAIAdapter.dump_messages(
-            saved.messages,
+            _strip_tool_result_text(list(messages)),
             sdk_version=6,
             generate_message_id=_unique_ui_message_id,
         )
@@ -327,6 +461,74 @@ def register_session_routes(
         updated = await store.get(conversation_id=session_id)
         return conversation_store.summary_to_dict(updated.summary)
 
+    @router.patch("/api/sessions/{session_id}/selection")
+    async def select_session(
+        session_id: str, request: SessionSelectionRequest
+    ) -> dict[str, Any]:
+        """Record which agent and per-agent models this session runs under."""
+        return await record_session_selection(
+            sessions, session_id, request.agent, request.agents
+        )
+
+    @router.get("/api/sessions/{session_id}/agents")
+    async def get_session_agents(session_id: str) -> dict[str, Any]:
+        """A session's agent setting: which agent runs, each one's model.
+
+        ONE read gives the settings drawer everything it draws. ``agents``
+        is every agent there is — the built-in roster plus anything
+        installed or authored — each with its effective model and where
+        that value came from, so a row can show "chosen" against
+        "inherited" without a second call. ``models`` is the provider/model
+        catalog the dropdown searches.
+
+        The effective model is the session's own row when it has one,
+        else the project's persisted default, else the configured tier
+        default (empty).
+
+        :param session_id: The session being edited.
+        :return: ``{"active_agent", "agents", "models"}``.
+        :raises HTTPException: 404 for an unknown session.
+        """
+        from berg_agents.durable_management import conversation_store
+
+        store = conversation_store.get_store(sessions._harness_root_dir())
+        try:
+            saved = await store.get(conversation_id=session_id)
+        except LookupError:
+            raise HTTPException(
+                status_code=404, detail=f"Unknown session '{session_id}'."
+            ) from None
+
+        # The session's rows shadow the project defaults, so a row the
+        # session cleared reads as cleared rather than falling back.
+        chosen = dict(getattr(saved.summary, "agent_models", {}) or {})
+        active = getattr(saved.summary, "agent", "") or (
+            sessions.active_agent or ""
+        )
+        rows: list[dict[str, Any]] = []
+        for info in harness.get_agent_info():
+            agent_id = str(info.get("name") or info.get("id") or "")
+            if not agent_id:
+                continue
+            if agent_id in chosen:
+                model = chosen[agent_id]
+                source = "session"
+            elif agent_id in sessions.agent_models:
+                model = sessions.agent_models[agent_id]
+                source = "config"
+            else:
+                model = ""
+                source = "default"
+            rows.append({
+                "id": agent_id,
+                "name": str(info.get("description") or agent_id),
+                "model": model,
+                "source": source})
+        return {
+            "active_agent": active,
+            "agents": rows,
+            "models": provider_pairs()}
+
     @router.delete("/api/sessions/{session_id}")
     async def delete_session(session_id: str) -> dict[str, Any]:
         """Delete a server-side session and its transcript.
@@ -353,8 +555,10 @@ def register_session_routes(
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         # The durable JSONL transcript goes with the session: deleting
         # one and leaving the other would be a two-copies problem.
+        from berg_agents.durable_management import transcripts
+
         transcripts.delete_transcript(
-            session_id, projects.resolve_project(sessions._harness_root_dir())
+            session_id, resolve_project(sessions._harness_root_dir())
         )
         # And the gauge's last reading goes with it, so a reused id
         # cannot inherit a stale number.

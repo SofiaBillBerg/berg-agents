@@ -136,3 +136,6 @@ entities.json
 w*.txt
 /**/bak
 
+/berg_agents/berg_agents_repo_map.md
+/berg_agents/.repo_map_structure.json
+/output-deadcode.txt

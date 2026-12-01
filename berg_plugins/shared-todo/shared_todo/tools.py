@@ -23,10 +23,12 @@ These functions are exposed to the AI agent for todo list management.
 
 from __future__ import annotations
 
-from datetime import datetime
 import logging
+
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any
+
 
 logger = logging.getLogger(__name__)
 

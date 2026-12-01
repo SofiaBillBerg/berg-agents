@@ -46,6 +46,7 @@ import useSWR, { mutate } from "swr";
 
 import { getProviderData, switchProvider } from "../actions/providers";
 
+import { useSessionSelection } from "@/app/hooks/useSessionSelection";
 import { Alert, AlertTitle } from "@/components/ui/alert";
 import {
   Select,
@@ -73,12 +74,15 @@ export interface ProviderSelectorProps {
   activeProvider?: ActiveProviderState | null;
   providers?: ProviderItem[];
   onSwitch?: (selected: ActiveProviderState) => void;
+  /** The open conversation, whose recorded model this picker shows. */
+  sessionId?: string | null;
 }
 
 export function ProviderSelector({
   activeProvider: initialActiveProvider,
   providers: initialProviders,
-  onSwitch}: ProviderSelectorProps) {
+  onSwitch,
+  sessionId: sessionIdProp}: ProviderSelectorProps) {
   const hasProps = Boolean(initialProviders?.length && initialActiveProvider);
   const { data: fetched, error: fetchError } = useSWR<ProviderData>(
     hasProps ? null : PROVIDERS_KEY,
@@ -101,6 +105,18 @@ export function ProviderSelector({
   const activeProvider =
     switchedTo ?? initialActiveProvider ?? fetched?.active ?? null;
 
+  // The conversation's own recorded choice, so a resumed session shows
+  // and runs the model picked for it.
+  const { selection, record } = useSessionSelection(sessionIdProp);
+  // What the OPEN CONVERSATION runs on. Its own recorded choice names
+  // that; a session that has recorded none yet runs whatever the
+  // process-global selection names, which is what a fresh chat starts
+  // from - so an unset record must not read as "no model", which is
+  // what left the picker blank after a restart.
+  // The record wins when it names a model; otherwise the effective one
+  // is the process-global selection, which is what a conversation runs
+  // on until it records a choice of its own.
+  const shownModel = selection.model || (activeProvider?.model ?? "");
   const [shownFetchError, setShownFetchError] = useState<string | null>(null);
   if (fetchError && shownFetchError !== fetchError.message) {
     setShownFetchError(fetchError.message);
@@ -143,6 +159,11 @@ export function ProviderSelector({
         if (onSwitch) {
           onSwitch(newState);
         }
+        // The process-global switch routes the next turn; the
+        // conversation's record is what a resume restores. The model the
+        // history already records per response stays the record of what
+        // ran; this is the choice.
+        void record({ model });
       } else {
         setNotice({
           text: `Failed to switch: ${result.error || "Unknown error"}`,
@@ -158,9 +179,14 @@ export function ProviderSelector({
     }
   };
 
-  const selectedValue = activeProvider
-    ? `${activeProvider.provider}:${activeProvider.model}`
-    : null;
+  // A session's recorded model wins for display, so a resumed
+  // conversation shows the model it runs under rather than whatever the
+  // process-global switch last moved to.
+  const selectedValue = shownModel
+    ? `${activeProvider?.provider ?? ""}:${shownModel}`
+    : activeProvider
+      ? `${activeProvider.provider}:${activeProvider.model}`
+      : null;
 
   return (
     <div className="provider-selector flex items-center gap-2">

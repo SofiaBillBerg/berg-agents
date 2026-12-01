@@ -240,6 +240,91 @@ def _plugin_entries() -> list[Any]:
         return []
 
 
+async def get_plan_store_tools(
+    *, root_dir: str | Path | None = None, session_id: str | None = None
+) -> list[Any]:
+    """The plan-store tools, bound to this session, for EVERY agent.
+
+    The shared-todo plugin is the core the plan pipeline runs on: the
+    chat agent plans into it, the implementer works off it, and the user
+    edits the same list. So it is not a role-gated membership question —
+    asking for it by role put berg's own delegates behind a manifest
+    declaration they had no say in, and one edit there silently took the
+    plan store away from a turn (the "plan store tools missing" warning,
+    over and over).
+
+    This resolves the tools by capability from every ENABLED plugin,
+    ignoring ``toolset.roles``, and binds the session scope exactly as
+    ``get_plugin_tools_for`` does.
+
+    :param root_dir: Project root; resolves the project folder.
+    :param session_id: Session id, so state is per conversation.
+    :return: Ready-to-use tools (possibly empty when no plugin
+        provides a store at all).
+    """
+    await ensure_plugin_system_ready()
+    manager = _CACHE["manager"]
+    if manager is None:
+        return []
+    if not root_dir:
+        return _plan_store_unbound(manager)
+
+    from plugin_system.session_scope import bind_session_scope, session_dir_for
+
+    from berg_agents.durable_management.projects import (
+        project_dir,
+        resolve_project,
+    )
+
+    project = resolve_project(root_dir)
+    out: list[Any] = []
+    for entry in _plugin_entries():
+        if entry.state != PluginState.ENABLED:
+            continue
+        scope = getattr(entry.metadata, "session_scope", None)
+        owned = [
+            getattr(cap, "tool", None)
+            for cap in manager.registry.get_capabilities(
+                plugin_id=entry.metadata.id, capability_type="tool"
+            )
+            if getattr(cap, "tool", None) is not None
+        ]
+        if scope is None:
+            out.extend(owned)
+            continue
+        directory = session_dir_for(
+            project_dir(project.id),
+            scope.subdir,
+            session_id,
+            default_key=scope.default_key,
+        )
+        out.extend(
+            bind_session_scope(
+                owned, parameter=scope.parameter, directory=directory
+            )
+        )
+    return out
+
+
+def _plan_store_unbound(manager: Any) -> list[Any]:
+    """Every enabled plugin's tools, scope untouched (no project root).
+
+    :param manager: The warmed plugin manager.
+    :return: The tools as the plugins declared them.
+    """
+    out: list[Any] = []
+    for entry in _plugin_entries():
+        if entry.state != PluginState.ENABLED:
+            continue
+        for cap in manager.registry.get_capabilities(
+            plugin_id=entry.metadata.id, capability_type="tool"
+        ):
+            tool = getattr(cap, "tool", None)
+            if tool is not None:
+                out.append(tool)
+    return out
+
+
 def get_plugin_manager() -> PluginManager:
     """The warm singleton manager, or raise if it was never warmed.
 
@@ -457,9 +542,10 @@ async def list_chat_plugins() -> list[dict[str, Any]]:
                 described = describe_mcp_server(
                     entry.metadata.id.removeprefix("berg-plugin-mcp-")
                 )
-                if described is not None:
-                    # NOTE: Runtime state wins so the toggle shows.
-                    described["enabled"] = active
-                    info["capabilities"].append(described)
+                if described is None:
+                    continue
+                # NOTE: Runtime state wins so the toggle shows.
+                described["enabled"] = active
+                info["capabilities"].append(described)
         plugins.append(info)
     return plugins

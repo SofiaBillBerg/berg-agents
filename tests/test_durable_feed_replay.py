@@ -26,13 +26,16 @@ as a transcript looping the same thought.
 
 from __future__ import annotations
 
-from berg_agents.ui.durable_feed import _Replay  # ruff: ignore[import-private-name]
 from pydantic_ai.messages import (
     ModelResponse,
     PartStartEvent,
     TextPart,
     ThinkingPart,
     ToolCallPart,
+)
+
+from berg_agents.ui.durable_feed import (
+    _Replay,  # ruff: ignore[import-private-name]
 )
 
 
