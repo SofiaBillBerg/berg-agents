@@ -44,9 +44,16 @@ import {
   fetchActiveAgent,
   fetchAgents,
   storeActiveAgent} from "@/lib/backendCatalog";
+import { useSessionSelection } from "@/app/hooks/useSessionSelection";
 
 /** AgentSelector - header control for the active agent. */
-export default function AgentSelector() {
+export default function AgentSelector({
+  sessionId}: {
+  /** The open conversation, or null for a fresh chat. */
+  sessionId: string | null;
+}) {
+  // One reader for the conversation's recorded choice (see the hook).
+  const { selection, record } = useSessionSelection(sessionId);
   // One reader per catalog — the shared keys, so a change made on the
   // Agents page shows up here without a reload.
   const { data: agents = [] } = useSWR<AgentInfo[]>(
@@ -73,9 +80,23 @@ export default function AgentSelector() {
    *
    * @param name - The chosen agent, or "" to fall back to the default.
    */
+  // Which agent the picker shows: the OPEN CONVERSATION's own choice,
+  // and nothing else. The process-global pointer is what a fresh chat
+  // starts from, never what an open conversation runs under - merging the
+  // two showed a mixture after a reload, and the user's pick appeared to
+  // have been forgotten.
+  // The conversation's recorded agent wins when it names one; without a
+  // record the effective agent is the process-global pointer, which is
+  // what a fresh chat starts from.
+  const shown = selection.agent || active || "";
+
   const onChange = (name: string) => {
     const next = name === "" ? null : name;
     storeActiveAgent(next);
+    // The process-global pointer routes the next turn; the session's
+    // record is what a resume restores. Both, because they answer
+    // different questions.
+    void record({ agent: next ?? "" });
     // Optimistic: show the choice at once, then confirm it against the
     // server. `revalidate: false` keeps the PUT's own answer as the
     // final word instead of immediately re-fetching over it.
@@ -105,7 +126,7 @@ export default function AgentSelector() {
           ? `Active agent: ${active} - next message routes to it`
           : "Default chat agent"
       }
-      value={active ?? ""}
+      value={shown}
       onChange={(e) => onChange(e.target.value)}
     >
       <option value="">Default chat agent</option>

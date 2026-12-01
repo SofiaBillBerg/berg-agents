@@ -499,8 +499,8 @@ function ChatContent() {
               onChange={toggleAutoApproveEdits}
             />
           </label>
-          <AgentSelector />
-          <ProviderSelector />
+          <AgentSelector sessionId={aiChat.sessionId ?? null} />
+          <ProviderSelector sessionId={aiChat.sessionId ?? null} />
           <span title="Download this conversation as a Markdown file">
             <Button
               aria-label="Export conversation as markdown"
