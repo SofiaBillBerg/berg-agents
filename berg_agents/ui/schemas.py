@@ -91,28 +91,6 @@ class ResolvedModel(BaseModel):
     timeout_ms: int | None = None
 
 
-class AgentSettings(BaseModel):
-    """A session's agent setting: which agent runs, and each one's model.
-
-    One agent calls another during a session, so the choice is a MAP of
-    agent id to model id, not one pair. An agent absent from the map has
-    no choice of its own and keeps the tier default from configuration.
-
-    Only the rows a caller CHANGED are sent on write: the record merges,
-    so a half that is not sent keeps what the record already holds. An
-    empty value clears a row back to the default rather than pinning it
-    to the empty string.
-    """
-
-    #: Agent id this session runs as. "" is the default chat agent.
-    #: None leaves the recorded agent alone — the record is the truth, so
-    #: a picker that changes only a model must not clear the agent by
-    #: sending an empty half.
-    active_agent: str | None = None
-    #: agent id -> model id. An empty value clears that agent's row.
-    agents: dict[str, str] = Field(default_factory=dict)
-
-
 class ToolExecuteRequest(BaseModel):
     """Request to execute one tool synchronously.
 
@@ -179,3 +157,7 @@ class SessionSelectionRequest(BaseModel):
     active_agent: str | None = None
     #: agent id -> model id. An empty value clears that agent's row.
     agents: dict[str, str] = Field(default_factory=dict)
+    #: Whether other agents may message this session. None leaves the
+    #: recorded consent alone, so a picker that changes only a model must
+    #: not silently re-open or close the session to its peers.
+    discoverable: bool | None = None

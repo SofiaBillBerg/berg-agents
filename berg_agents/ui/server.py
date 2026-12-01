@@ -33,6 +33,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from berg_agents.agent_utilities.agent_card import DEFAULT_AGENT
 from berg_agents.config.paths import web_dist
 from berg_agents.config.settings import get_settings
 from berg_agents.core.harness import Harness
@@ -149,7 +150,7 @@ async def _lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         # Runtime capability authoring: the chat endpoint needs the live
         # instance to inject store.load_active() into every run, so it is
         # held on app state rather than rebuilt per request.
-        from berg_agents.agents.chat_agent import authored_capabilities_dir
+        from berg_agents.agents.build import authored_capabilities_dir
         from pydantic_ai_harness.capability_creation import CapabilityCreation
 
         app.state.authored_capabilities = CapabilityCreation(
@@ -223,7 +224,7 @@ def _boot_selection(
     }
     # The chat agent is the session's brain, so its row always has an
     # answer: the user's choice, else the configured default.
-    agent_models.setdefault("chat", resolved_model)
+    agent_models.setdefault(DEFAULT_AGENT, resolved_model)
     return (agent_models, read_active_agent(root_dir))
 
 

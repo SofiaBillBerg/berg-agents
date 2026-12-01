@@ -30,6 +30,7 @@ from dataclasses import replace
 import logging
 from typing import Any
 
+from berg_agents.agent_utilities.agent_card import DEFAULT_AGENT
 from berg_agents.agents.implementation import resolve_write_approval
 from berg_agents.capabilities.ask_user_repair import repair_questions
 from berg_agents.core.harness import Harness
@@ -669,7 +670,7 @@ async def _durable_step(
         agent=agent,
         agent_models={
             **sessions.agent_models,
-            "chat": model_id or sessions.agent_model("chat")},
+            DEFAULT_AGENT: model_id or sessions.agent_model(DEFAULT_AGENT)},
     )
     agent_obj = await build_agent(
         session_id=session_id, agent=agent, model_id=model_id
@@ -1015,7 +1016,7 @@ async def _adopt_session(
             subtitle=conversation_store.first_user_text(
                 body.get("messages") if isinstance(body, dict) else None
             ),
-            model=model_id or sessions.agent_model("chat"),
+            model=model_id or sessions.agent_model(DEFAULT_AGENT),
         )
         conversation_store.set_active_session(root_dir, session_id)
         # Durable append-only transcript: create the project record and
@@ -1024,7 +1025,7 @@ async def _adopt_session(
         ensure_transcript(
             session_id,
             resolve_project(root_dir),
-            model=model_id or sessions.agent_model("chat"),
+            model=model_id or sessions.agent_model(DEFAULT_AGENT),
         )
         # Refine the generated title with the intent once the first user
         # text is in hand: the session is created before any message
@@ -1246,37 +1247,36 @@ async def _build_turn_agent(
         ]]
     from berg_agents.durable_management import step_store
 
-    recording = step_store.persistence_capability(agent or "chat")
-    if agent:
-        entry = _harness().get_agent(agent)
-        return entry.build_agent(
+    recording = step_store.persistence_capability(agent or DEFAULT_AGENT)
+    # ONE path to build an agent: the registry card, whatever the selection.
+    # The default chat agent used to be built by calling its builder
+    # directly, which was a second construction path the card's own
+    # capabilities - coordination among them - never saw. The card adds the
+    # Peers capability for whichever agent is built, so both halves of the
+    # selection reach the same agents and the same foundation.
+    return (
+        _harness()
+        .get_agent(agent or DEFAULT_AGENT)
+        .build_agent(
             model_id=model_id or None,
             root_dir=root_dir,
             plugin_tools=plugin_tools,
+            session_id=session_id,
             capabilities=[recording],
         )
-    from berg_agents.agents.chat_agent import build_chat_agent
-
-    return build_chat_agent(
-        model_id or None,
-        root_dir=root_dir,
-        plugin_tools=plugin_tools,
-        session_id=session_id,
-        capabilities=[recording],
     )
 
 
-#: The one registry for this process, built on first use.
-_HARNESS_CACHE: dict[str, Any] = {}
-
-
 def _harness() -> Harness:
-    """The registry, built once per process."""
-    registry = _HARNESS_CACHE.get("registry")
-    if registry is None:
-        registry = Harness(enable_inference=False)
-        _HARNESS_CACHE["registry"] = registry
-    return registry
+    """The registry, shared once per process (see ``shared_harness``).
+
+    Inference-free: this registry addresses agents, it never runs a
+    model. It is the same object the agent-run tools use, so one toggle
+    in one place is one toggle everywhere.
+    """
+    from berg_agents.core.harness import shared_harness
+
+    return shared_harness()
 
 
 async def _session_selection(session_id: str) -> dict[str, Any]:
@@ -1726,7 +1726,7 @@ def register_chat_routes(
         # Model override via query param (the body is consumed by the adapter).
         model_id = (
             request.query_params.get("model")
-            or sessions.agent_model("chat")
+            or sessions.agent_model(DEFAULT_AGENT)
             or ""
         )
 

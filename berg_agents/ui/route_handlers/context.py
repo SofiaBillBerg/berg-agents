@@ -29,6 +29,7 @@ from pathlib import Path
 import re
 from typing import Any
 
+from berg_agents.agent_utilities.agent_card import DEFAULT_AGENT
 from berg_agents.ui.sessions import SessionManager
 from fastapi import APIRouter, HTTPException
 
@@ -121,7 +122,7 @@ def register_context_routes(
             "mcp_servers": list_servers(),
             "active": {
                 "provider": sessions.active_provider,
-                "model": sessions.agent_model("chat")}}
+                "model": sessions.agent_model(DEFAULT_AGENT)}}
 
     @router.get("/api/context/shared")
     async def shared_context_catalog() -> dict[str, Any]:

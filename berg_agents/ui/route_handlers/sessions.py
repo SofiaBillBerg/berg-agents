@@ -26,6 +26,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Literal
 
+from berg_agents.agent_utilities.agent_card import DEFAULT_AGENT
 from berg_agents.core.harness import Harness
 from berg_agents.durable_management.projects import resolve_project
 from berg_agents.ui import context_usage
@@ -116,7 +117,7 @@ def context_usage_for(
             **usage,
             # A session id alone is not usage: report the session's model
             # so the gauge can name what it is measuring.
-            "model": sessions.agent_model("chat")}
+            "model": sessions.agent_model(DEFAULT_AGENT)}
         if usage
         else None}
 
@@ -246,6 +247,7 @@ async def record_session_selection(
     session_id: str,
     agent: str | None,
     agent_models: dict[str, str] | None,
+    discoverable: bool | None = None,
 ) -> dict[str, Any]:
     """Write the session's own agent and per-agent models onto its record.
 
@@ -261,6 +263,9 @@ async def record_session_selection(
         recorded one alone. "" is the default chat agent.
     :param agent_models: Per-agent model choices to merge onto the
         recorded map; an empty value clears that agent's row.
+    :param discoverable: Whether other agents may message this session;
+        None leaves the recorded consent alone, so changing a model cannot
+        re-open or close the session to its peers.
     :return: The updated session summary, as the API returns it.
     :raises HTTPException: 404 for an unknown session.
     """
@@ -287,6 +292,12 @@ async def record_session_selection(
             sessions.agent_models[agent_id] = value
         else:
             sessions.agent_models.pop(agent_id, None)
+    if discoverable is not None:
+        from berg_agents.coordination.peers import set_peer_consent
+
+        set_peer_consent(
+            sessions._harness_root_dir(), session_id, bool(discoverable)
+        )
     return conversation_store.summary_to_dict(updated)
 
 
@@ -298,6 +309,19 @@ def register_session_routes(
     :param router: Router to attach endpoints to.
     :param sessions: Session store (root dir + per-agent models).
     """
+
+    @router.patch("/api/sessions/{session_id}/selection")
+    async def select_session(
+        session_id: str, request: SessionSelectionRequest
+    ) -> dict[str, Any]:
+        """Record which agent and per-agent models this session runs under."""
+        return await record_session_selection(
+            sessions,
+            session_id,
+            request.active_agent,
+            request.agents,
+            request.discoverable,
+        )
 
     @router.get("/api/sessions")
     async def list_sessions(q: str = "", limit: int = 100) -> dict[str, Any]:
@@ -355,7 +379,7 @@ def register_session_routes(
                 **usage,
                 # A session id alone is not usage: report the session's
                 # model so the gauge can name what it is measuring.
-                "model": sessions.agent_model("chat")}
+                "model": sessions.agent_model(DEFAULT_AGENT)}
             if usage
             else None}
 
@@ -461,15 +485,6 @@ def register_session_routes(
         updated = await store.get(conversation_id=session_id)
         return conversation_store.summary_to_dict(updated.summary)
 
-    @router.patch("/api/sessions/{session_id}/selection")
-    async def select_session(
-        session_id: str, request: SessionSelectionRequest
-    ) -> dict[str, Any]:
-        """Record which agent and per-agent models this session runs under."""
-        return await record_session_selection(
-            sessions, session_id, request.active_agent, request.agents
-        )
-
     @router.delete("/api/sessions/{session_id}")
     async def delete_session(session_id: str) -> dict[str, Any]:
         """Delete a server-side session and its transcript.
@@ -505,6 +520,21 @@ def register_session_routes(
         # cannot inherit a stale number.
         context_usage.forget(session_id)
         return {"ok": True}
+
+
+def _peer_discoverable(sessions: SessionManager, session_id: str) -> bool:
+    """Whether this session lets other agents message it.
+
+    Reads the same consent marker the peer network reads, so the toggle and
+    the network cannot disagree about the answer.
+
+    :param sessions: Session manager (workspace root).
+    :param session_id: The session being asked.
+    :return: True when peer messages are accepted.
+    """
+    from berg_agents.coordination.peers import _peer_consent
+
+    return _peer_consent(sessions._harness_root_dir(), session_id)
 
 
 def _provider_pairs() -> list[dict[str, Any]]:
@@ -602,4 +632,8 @@ def register_session_agent_routes(
         return {
             "active_agent": active,
             "agents": rows,
-            "models": _provider_pairs()}
+            "models": _provider_pairs(),
+            # Whether other agents in this project may message this session.
+            # The session's own consent, so it rides the session settings the
+            # drawer already reads rather than a second endpoint.
+            "discoverable": _peer_discoverable(sessions, session_id)}

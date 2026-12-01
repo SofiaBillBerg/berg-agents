@@ -40,6 +40,8 @@ from pathlib import Path
 import tempfile
 from typing import Any
 
+from berg_agents.agent_utilities.agent_card import DEFAULT_AGENT
+
 
 def _project_selection_path(root_dir: str | Path | None) -> Path | None:
     """This project's selection file, or None when no project resolved.
@@ -108,7 +110,7 @@ def _coerce_map(raw: Any) -> dict[str, str]:
         # The chat agent is the session's brain, and its key is the one
         # name that must never be dropped: a file that somehow lost it
         # would reset the app to the configured default on every restart.
-        if name and (value or name == "chat"):
+        if name and (value or name == DEFAULT_AGENT):
             out[name] = value
     return out
 

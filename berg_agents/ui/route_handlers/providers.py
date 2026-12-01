@@ -25,6 +25,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from berg_agents.agent_utilities.agent_card import DEFAULT_AGENT
 from berg_agents.ui.schemas import (
     ActiveProvider,
     ModelTier,
@@ -122,7 +123,7 @@ def register_provider_routes(
         """
         return ActiveProvider(
             provider=sessions.active_provider,
-            model=sessions.agent_model("chat"),
+            model=sessions.agent_model(DEFAULT_AGENT),
         )
 
     @router.get("/api/providers/resolve")
@@ -203,10 +204,10 @@ def register_provider_routes(
         :return: The activated provider.
         """
         sessions.active_provider = selection.provider
-        sessions.agent_models["chat"] = selection.model
+        sessions.agent_models[DEFAULT_AGENT] = selection.model
         # Persisted: the choice belongs to the project, not to this process.
         write_selection(
-            agents={"chat": selection.model},
+            agents={DEFAULT_AGENT: selection.model},
             root_dir=sessions._harness_root_dir(),
         )
         return selection

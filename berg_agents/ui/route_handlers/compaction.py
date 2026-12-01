@@ -34,6 +34,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from berg_agents.agent_utilities.agent_card import DEFAULT_AGENT
 from berg_agents.durable_management import conversation_store
 from berg_agents.providers.models import resolve_model_string
 from berg_agents.ui.schemas import SessionCompactRequest
@@ -73,7 +74,7 @@ def register_compaction_routes(
             result = await conversation_store.compact_session(
                 store,
                 session_id,
-                model=resolve_model_string(sessions.agent_model("chat")),
+                model=resolve_model_string(sessions.agent_model(DEFAULT_AGENT)),
                 focus=focus,
             )
         except LookupError:
