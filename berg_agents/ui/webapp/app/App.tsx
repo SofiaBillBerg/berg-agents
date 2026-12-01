@@ -47,6 +47,7 @@ import ContextGauge from "./components/ContextGauge.tsx";
 import ApprovalItem from "./components/ApprovalItem";
 import ThemeToggle from "./components/ThemeToggle.tsx";
 import ProviderSelector from "./components/ProviderSelector.tsx";
+import AgentSettingsDrawer from "./components/AgentSettingsDrawer.tsx";
 import AgentPanel from "./components/AgentPanel.tsx";
 import AgentSelector from "./components/AgentSelector.tsx";
 import RouterStatsPanel from "./components/RouterStatsPanel.tsx";
@@ -501,6 +502,10 @@ function ChatContent() {
           </label>
           <AgentSelector sessionId={aiChat.sessionId ?? null} />
           <ProviderSelector sessionId={aiChat.sessionId ?? null} />
+          {/* The per-agent model choices live in one drawer rather than
+              three process-global pickers: a chat's agents and their
+              models are its own, and one place is where they are set. */}
+          <AgentSettingsDrawer sessionId={aiChat.sessionId ?? null} />
           <span title="Download this conversation as a Markdown file">
             <Button
               aria-label="Export conversation as markdown"

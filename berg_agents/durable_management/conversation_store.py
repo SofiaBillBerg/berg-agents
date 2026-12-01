@@ -687,6 +687,11 @@ def summary_to_dict(summary: Any) -> dict[str, Any]:
         # resume runs what it ran rather than whatever the last chat
         # happened to select.
         "agent": summary.agent,
+        # The per-agent model choices this session made. An agent absent
+        # from the map keeps the tier default, so only what DIFFERS is
+        # here — and the settings drawer reads what it saved back from
+        # the PATCH answer rather than needing a second GET.
+        "agent_models": dict(getattr(summary, "agent_models", {}) or {}),
         "outcome": summary.outcome}
 
 

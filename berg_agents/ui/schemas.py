@@ -168,7 +168,14 @@ class SessionSelectionRequest(BaseModel):
     row back to the tier default rather than pinning it to the blank.
     """
 
-    #: Agent id this session runs as. "" is the default chat agent.
-    agent: str | None = None
+    #: Agent id this session runs as. "" is the default chat agent. None
+    #: leaves the recorded agent alone - the record is the truth, so a
+    #: picker that changes only a model must not clear the agent by
+    #: sending an empty half.
+    #:
+    #: Spelled ``active_agent`` to match what ``GET .../agents`` answers:
+    #: one name for one field, in both directions, so the client cannot
+    #: send a key the server ignores and believe it saved.
+    active_agent: str | None = None
     #: agent id -> model id. An empty value clears that agent's row.
     agents: dict[str, str] = Field(default_factory=dict)

@@ -467,7 +467,7 @@ def register_session_routes(
     ) -> dict[str, Any]:
         """Record which agent and per-agent models this session runs under."""
         return await record_session_selection(
-            sessions, session_id, request.agent, request.agents
+            sessions, session_id, request.active_agent, request.agents
         )
 
     @router.delete("/api/sessions/{session_id}")

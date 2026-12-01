@@ -166,6 +166,81 @@ export interface SessionSelection {
   model: string;
 }
 
+/** One agent as the settings drawer lists it. */
+export interface AgentModelRow {
+  /** Registry id: `chat`, `planner`, `implementation`, ... */
+  id: string;
+  /** Human-readable label for the row. */
+  name: string;
+  /** The model this agent effectively runs on; empty = configured default. */
+  model: string;
+  /** Where that value came from, so a row can show chosen vs inherited. */
+  source: "session" | "config" | "default";
+}
+
+/** What `GET /api/sessions/{id}/agents` answers, in one read. */
+export interface AgentSettings {
+  /** The agent this session runs as; "" is the default chat agent. */
+  activeAgent: string;
+  /** Every agent that exists, with its effective model. */
+  agents: AgentModelRow[];
+  /** The provider/model catalog the model dropdown searches. */
+  models: { name: string; model: string }[];
+}
+
+/** Read one conversation's agent settings in a single request. */
+export async function fetchAgentSettings(
+  sessionId: string,
+): Promise<AgentSettings> {
+  const resp = await fetch(
+    `${API_BASE}/api/sessions/${encodeURIComponent(sessionId)}/agents`,
+  );
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+  const data = (await resp.json()) as {
+    active_agent?: unknown;
+    agents?: unknown;
+    models?: unknown;
+  };
+  return {
+    activeAgent: typeof data.active_agent === "string" ? data.active_agent : "",
+    agents: Array.isArray(data.agents) ? (data.agents as AgentModelRow[]) : [],
+    models: Array.isArray(data.models)
+      ? (data.models as { name: string; model: string }[])
+      : []};
+}
+
+/**
+ * Record which agent this session runs as, and which model each agent uses.
+ *
+ * Only the rows that CHANGED are sent: the record merges, so a half left
+ * out keeps what the record already holds. An empty model clears that
+ * agent's row back to the configured default rather than pinning it to
+ * the blank — "not chosen" is a real state worth returning to.
+ *
+ * @param sessionId - The conversation the choice belongs to.
+ * @param change - The agent, the per-agent models, or both.
+ */
+export async function storeAgentSettings(
+  sessionId: string,
+  change: {
+    activeAgent?: string;
+    agents?: Record<string, string>;
+  },
+): Promise<void> {
+  const body: Record<string, unknown> = {};
+  if (change.activeAgent !== undefined) {
+    body.active_agent = change.activeAgent;
+  }
+  if (change.agents !== undefined) body.agents = change.agents;
+  await fetch(
+    `${API_BASE}/api/sessions/${encodeURIComponent(sessionId)}/selection`,
+    {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body)},
+  );
+}
+
 /** Read what a conversation recorded as its own choice. */
 export async function fetchSessionSelection(
   sessionId: string,
