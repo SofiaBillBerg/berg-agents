@@ -376,37 +376,3 @@ def attach_guardian_tools(agent: Any) -> None:
 
 #: Guardian's agent instance, built through the ONE entry point so the
 #: module-level convenience object and the registry build the same agent.
-def _guardian_instance(model_id: str | None = None) -> Any:
-    """Guardian, from the one assembly."""
-    from berg_agents.agents.build import build_agent
-
-    return build_agent("guardian", model_id=model_id)
-
-
-try:
-    guardian_agent = _guardian_instance()
-except Exception as exc:  # ruff: ignore[blind-except] - logged, falls back
-    logger.warning(
-        "Guardian agent: configured model unusable (%s); "
-        "falling back to the first declared model.",
-        exc,
-        exc_info=True,
-    )
-    from berg_agents.providers.registry import first_declared_model
-
-    guardian_agent = _guardian_instance(model_id=first_declared_model())
-
-__all__ = [
-    "ASK_BEFORE",
-    "AUTO_EXECUTE",
-    "HIGH_RISK_PATTERNS",
-    "HUMAN_LEADS",
-    "LOW_CONFIDENCE_THRESHOLD",
-    "MEDIUM_RISK_PATTERNS",
-    "NOTIFY_AFTER",
-    "GuardianDecision",
-    "GuardianDeps",
-    "assess_risk",
-    "decide_hitl",
-    "guard_review",
-    "guardian_agent"]

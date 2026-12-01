@@ -33,6 +33,13 @@ from typing import Any
 
 from berg_agents.agent_utilities.deps import AgentDeps
 from berg_agents.agents.guardian import GuardianDecision, GuardianDeps
+from berg_agents.agents.orchestrator import (
+    INSTRUCTIONS as ORCHESTRATOR_INSTRUCTIONS,
+)
+from berg_agents.agents.planner import (
+    _PLANNER_INSTRUCTIONS as PLANNER_INSTRUCTIONS,
+)
+from berg_agents.agents.planner import PLANNER_COMPLEXITY, PlannerDeps
 
 #: The agent used when nothing specific is chosen: the generalist, which
 #: talks with the user and calls on the others. An ordinary roster entry, so
@@ -206,6 +213,9 @@ class AgentProfile:
         default_factory=lambda: {"output": 3, "tools": 3}
     )
     tool_factory: Any | None = None
+    #: Whether ``run_command`` is offered to the model. The orchestrator
+    #: reads the repo, it does not shell out in the workspace.
+    allow_shell: bool = True
 
 
 def build_agent(
@@ -413,7 +423,9 @@ def _assemble(
     # no store of its own has no plan_task, so it is not built one.
     toolset = (
         WorkspaceToolset.staged(
-            root_dir, allow_shell=_shell_allowed(), plan_tools=plan_tools
+            root_dir,
+            allow_shell=_shell_allowed() if profile.allow_shell else False,
+            plan_tools=plan_tools,
         )
         if profile.workspace_tools
         else None
@@ -782,13 +794,30 @@ def _build_general(model_id: str | None, **kwargs: Any) -> Any:
     return _assemble(_GENERAL, model_id, **_shared(**kwargs))
 
 
-def _build_planner(model_id: str | None, **kwargs: Any) -> Any:
-    """Reads the repo to ground a plan; the plan itself is written by the
-    plan_task delegate, so the planner holds no store tools of its own.
-    """
-    from berg_agents.agents.planner import build_planner_agent
+def _attach_planner_tools(agent: Any) -> None:
+    """Berg's own planner tools (see planner.attach_planner_tools)."""
+    from berg_agents.agents.planner import attach_planner_tools
 
-    return build_planner_agent(model_id, **_shared(**kwargs))
+    attach_planner_tools(agent)
+
+
+def _planner_model_id(model_id: str | None) -> str | None:
+    """The planner's own tier, so an unpicked model is its complexity tier."""
+    from berg_agents.providers.tiers import model_for_complexity
+
+    return model_id or model_for_complexity(PLANNER_COMPLEXITY)
+
+
+def _build_planner(model_id: str | None, **kwargs: Any) -> Any:
+    """Reads the repo to ground a plan.
+
+    The plan itself is written by the plan_task delegate, so the planner
+    holds no store of its own - it reads the repo, decomposes and grades, and
+    hands the plan back. Its tools are berg's DEFAULT planner capability
+    (deterministic, offline, always present); a plugin such as shared-todo
+    enriches them with the shared store without either being required.
+    """
+    return _assemble(_PLANNER, _planner_model_id(model_id), **_shared(**kwargs))
 
 
 def _build_implementation(model_id: str | None, **kwargs: Any) -> Any:
@@ -820,20 +849,44 @@ def _build_guardian(model_id: str | None, **kwargs: Any) -> Any:
     return _assemble(_GUARDIAN, model_id, **_shared(**kwargs))
 
 
-def _build_orchestrator(model_id: str | None, **kwargs: Any) -> Any:
-    """Coordinates the others as their own runs. Its own instructions are
-    the coordination contract; a caller's would replace them, so none is
-    forwarded.
+def _attach_orchestrator_tools(agent: Any) -> None:
+    """The coordination tools the orchestrator answers through.
+
+    They arrive as built ``Tool`` objects rather than as closures, because
+    their descriptions and approval flags are declared where the tools are
+    defined - so this adds them to the agent's function toolset directly.
     """
-    from berg_agents.agents.orchestrator import build_orchestrator_agent
+    from berg_agents.agents.orchestrator import orchestrator_tools
 
-    shared = _shared(**kwargs)
-    shared.pop("instructions", None)
-    return build_orchestrator_agent(model_id, **shared)
+    for tool in orchestrator_tools():
+        agent._function_toolset.add_tool(tool)
 
 
-#: Roster name -> its builder. One table, so the roster and the buildable
-#: set cannot disagree about what exists.
+def _build_orchestrator(model_id: str | None, **kwargs: Any) -> Any:
+    """Coordinates the others as their own separately-owned runs.
+
+    Plans WITH the user and delegates the work, using its own read tools for
+    anything a read answers. No shared-context or MCP tools: it coordinates,
+    it does not carry a store.
+    """
+    return _assemble(_ORCHESTRATOR, model_id, **_shared(**kwargs))
+
+
+#: The orchestrator: coordinates rather than does. It reads the repo itself,
+#: carries the coordination tools, and runs no shell - its own instructions
+#: are the coordination contract, and a plugin's store is not its to write.
+_ORCHESTRATOR = AgentProfile(
+    name="orchestrator",
+    read_only=True,
+    allow_shell=False,
+    share_context_tools=False,
+    mcp_toolsets=False,
+    tool_guardrail=False,
+    instructions=ORCHESTRATOR_INSTRUCTIONS,
+    tool_factory=_attach_orchestrator_tools,
+)
+
+
 #: The generalist - and the default. No persona, the full capability set.
 _GENERAL = AgentProfile()
 
@@ -861,6 +914,23 @@ _GUARDIAN = AgentProfile(
     tool_guardrail=False,
 )
 
+
+#: The planner. Reads the repo, decomposes and grades - berg's own planner
+#: tools, no store of its own (the plan is written by the plan_task
+#: delegate), no MCP, no shared-context tools: it is a planner with or
+#: without any plugin installed, and a plugin enriches rather than enables.
+_PLANNER = AgentProfile(
+    name="planner",
+    deps_type=PlannerDeps,
+    read_only=True,
+    workspace_tools=False,
+    share_context_tools=False,
+    mcp_toolsets=False,
+    tool_guardrail=False,
+    instructions=PLANNER_INSTRUCTIONS,
+    tool_factory=_attach_planner_tools,
+    retries={"output": 2, "tools": 2},
+)
 
 _BUILDERS: dict[str, Any] = {
     DEFAULT_AGENT: _build_general,
