@@ -20,6 +20,47 @@ logger = logging.getLogger(__name__)
 _runs: dict[str, LiveRun] = {}
 
 
+def _strip_tool_result_text(messages: list[Any]) -> list[Any]:
+    """Drop prose parts that are really tool output, before recording.
+
+    A replayed pass - a parked run resumed from its record - hands the
+    model the calls it already made, and the toolset's results come back
+    folded into the response's own text: one assistant message carrying
+    93 KB of file contents next to the 25 tool calls that produced them.
+    Recorded that way, a restore renders it as agent prose, which is the
+    raw-JSON wall the transcript showed. Those results belong to the
+    request message answering the calls, never to the model's words, so
+    the part is not written.
+
+    :param messages: The pass's messages.
+    :return: The same messages with tool-result prose removed.
+    """
+    marker = "<function_results>"
+    for message in messages:
+        parts = getattr(message, "parts", None)
+        if not parts or getattr(message, "kind", None) != "response":
+            continue
+        kept = [
+            part for part in parts if not _is_tool_result_text(part, marker)
+        ]
+        if len(kept) != len(parts):
+            message.parts = kept
+    return messages
+
+
+def _is_tool_result_text(part: Any, marker: str) -> bool:
+    """Whether a part is tool output folded into a message's prose.
+
+    :param part: One message part.
+    :param marker: The toolset's own result-wrapper opening tag.
+    :return: True when the part is text and its content is tool output.
+    """
+    if type(part).__name__ != "TextPart":
+        return False
+    content = getattr(part, "content", None)
+    return isinstance(content, str) and marker in content
+
+
 class LiveRun:
     """One session's live turn: start, answer, steer, cancel, follow."""
 
@@ -32,6 +73,14 @@ class LiveRun:
         self.session_id = session_id
         #: Workspace root the turn's file tools and transcripts bind to.
         self.root_dir: str = "."
+        #: The conversation this turn continues, carrying usage and the
+        #: calls it is parked on, so a restart resumes rather than loses.
+        self.conversation: Any = None
+        #: The run's dependencies. ``chat_model`` on them is what the
+        #: agent's ``SelectModel`` answers with, so the model this
+        #: conversation recorded is read per request step and a change
+        #: made mid-run takes effect on the next one.
+        self.deps: Any = None
         self.task: asyncio.Task[None] | None = None
         #: Every native event this turn produced, in order. A late
         #: subscriber replays it, then follows the queue.
@@ -78,6 +127,66 @@ class LiveRun:
             self._run(agent, prompt, model_id, history)
         )
 
+    def resume(self, *, agent: Any, model_id: str = "", deferred: Any) -> None:
+        """Continue a parked turn from the decisions the user just made.
+
+        For a run this process no longer holds: the conversation carries
+        the calls it was parked on, and the answers resume it — the same
+        pass a live run would have taken, started from the durable half.
+
+        :param agent: The built agent (StepPersistence rides it).
+        :param model_id: Recorded with the outcome.
+        :param deferred: ``DeferredToolResults`` for the parked calls.
+        """
+        self.pending = {}
+        self._answers = {}
+        self.resumed.set()
+        self.state = "running"
+        self.task = asyncio.create_task(self._resume(agent, model_id, deferred))
+
+    async def _resume(self, agent: Any, model_id: str, deferred: Any) -> None:
+        """Drive the resumed pass to its end, as a live run would.
+
+        :param agent: The built agent.
+        :param model_id: Recorded with the outcome.
+        :param deferred: The decisions to resume with.
+        """
+        from pydantic_ai.messages import DeferredToolRequests
+
+        kwargs: dict[str, Any] = {
+            "output_type": [str, DeferredToolRequests],
+            "deferred_tool_results": deferred}
+        if self.conversation is not None:
+            # A conversation carries its own id; naming one as well is
+            # ambiguous.
+            kwargs["conversation"] = self.conversation
+        else:
+            kwargs["conversation_id"] = self.session_id
+        if self.deps is not None:
+            kwargs["deps"] = self.deps
+        try:
+            async with agent.run_stream_events(**kwargs) as events:
+                async for event in events:
+                    result = getattr(event, "result", None)
+                    if result is not None:
+                        break
+                    self.push(event)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # ruff: ignore[blind-except] - recorded
+            self.state = "failed"
+            self.detail = str(exc) or type(exc).__name__
+            self.outcome = {
+                "kind": "run",
+                "detail": self.detail,
+                "success": False}
+            self._done.set()
+            return
+        await self._finish_pass(result)
+        self.state = "done"
+        self.outcome = None
+        self._done.set()
+
     async def _run(
         self, agent: Any, prompt: str, model_id: str, history: Any
     ) -> None:
@@ -93,13 +202,24 @@ class LiveRun:
             DeferredToolResults,
         )
 
-        kwargs: dict[str, Any] = {
-            "conversation_id": self.session_id,
-            "output_type": [str, DeferredToolRequests]}
-        if history:
-            kwargs["message_history"] = list(history)
+        kwargs: dict[str, Any] = {"output_type": [str, DeferredToolRequests]}
+        if self.conversation is not None:
+            # Continue the session's own conversation - its usage and any
+            # calls it is parked on travel with it, which a rebuilt
+            # message list cannot carry. The conversation carries its own
+            # conversation_id, so passing one here too is ambiguous.
+            kwargs["conversation"] = self.conversation
+        else:
+            kwargs["conversation_id"] = self.session_id
+            if history:
+                kwargs["message_history"] = list(history)
+        if self.deps is not None:
+            kwargs["deps"] = self.deps
         current = prompt
         while not self.cancelled:
+            # Read the choice again before each pass: the user may have
+            # picked another model while this run was parked or working.
+            await self._refresh_recorded_model()
             try:
                 # The native event stream: every event this pass produces
                 # is pushed as it arrives, so the browser follows the turn
@@ -141,7 +261,10 @@ class LiveRun:
                 # The resume continues the SAME turn: the pass's history
                 # travels with it, or the provider is handed tool results
                 # for a conversation it cannot see.
-                kwargs["message_history"] = list(self.history)
+                if self.conversation is not None:
+                    kwargs["conversation"] = self.conversation
+                else:
+                    kwargs["message_history"] = list(self.history)
                 self.state = "running"
                 current = _steer_text(self)
                 continue
@@ -152,13 +275,35 @@ class LiveRun:
         self._done.set()
 
     async def _finish_pass(self, result: Any) -> None:
-        """Emit the pass's events, remember its history, and persist it.
+        """Take the pass's conversation, persist it, and keep the run resumable.
+
+        The conversation is what a later pass - or another process after a
+        restart - continues from, so the pass's usage and the calls it is
+        parked on ride the record, not just this object's memory. Without
+        them a restart leaves a parked run with no record that it was
+        waiting, and the card is gone.
 
         :param result: The agent result whose messages end this pass.
         """
-        messages = getattr(result, "all_messages", None)
-        self.history = list(messages()) if messages is not None else []
+        self.history = list(getattr(result, "all_messages", list)())
+        conversation = getattr(result, "conversation", None)
+        if conversation is not None:
+            self.conversation = conversation
+            await self._persist_state(conversation)
         await self._persist()
+
+    async def _persist_state(self, conversation: Any) -> None:
+        """Carry the conversation's usage and parked calls onto the record.
+
+        :param conversation: The pass's conversation.
+        """
+        try:
+            from berg_agents.durable_management import conversation_store
+
+            store = conversation_store.get_store(self.root_dir)
+            await store.save_conversation_state(self.session_id, conversation)
+        except Exception as exc:  # ruff: ignore[blind-except] - logged
+            logger.warning("conversation state skipped: %s", exc)
 
     async def _persist(self) -> None:
         """Write the pass's messages to the store, so a reload rebuilds it.
@@ -215,6 +360,28 @@ class LiveRun:
                     message="The user rejected this call."
                 )
         return {"approvals": approvals, "calls": results}
+
+    async def _refresh_recorded_model(self) -> None:
+        """Carry this conversation's recorded model onto the run's deps.
+
+        The record is the choice; the deps are what the agent's
+        ``SelectModel`` answers from. Reading it each pass is what lets a
+        pick made while the run is parked - or while it works - apply to
+        the next request instead of the build-time one.
+
+        Failure-isolated: an unreadable record leaves the run with the
+        model it already had, because a turn must not die over a read.
+        """
+        if self.deps is None:
+            return
+        try:
+            from berg_agents.durable_management import conversation_store
+
+            store = conversation_store.get_store(self.root_dir)
+            view = await store.get(conversation_id=self.session_id)
+            self.deps.chat_model = getattr(view.summary, "model", "") or ""
+        except Exception:  # ruff: ignore[blind-except] - a read blip keeps the current model
+            return
 
     # -- the run's acts ----------------------------------------------------
 
@@ -307,9 +474,10 @@ class LiveRun:
 
         A reconnecting reader joins rather than replays: the encoder
         consumes the event objects as it writes them, so a second pass
-        over the same objects emits ends without starts, and the reader's
-        message builder rejects the stream. A reload asks the store for
-        the transcript instead — that is what it is for.
+        over the same objects emits ends without starts and the reader's
+        message builder rejects the stream. The step store holds the
+        durable copy of this turn, and the sessions API replays a finished
+        turn from there - which is what a durable record is for.
 
         :return: Async iterator of pydantic-ai native events, from now on.
         """

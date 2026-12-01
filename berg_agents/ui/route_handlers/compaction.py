@@ -73,7 +73,7 @@ def register_compaction_routes(
             result = await conversation_store.compact_session(
                 store,
                 session_id,
-                model=resolve_model_string(sessions.active_model),
+                model=resolve_model_string(sessions.agent_model("chat")),
                 focus=focus,
             )
         except LookupError:

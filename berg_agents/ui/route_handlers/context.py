@@ -121,7 +121,7 @@ def register_context_routes(
             "mcp_servers": list_servers(),
             "active": {
                 "provider": sessions.active_provider,
-                "model": sessions.active_model}}
+                "model": sessions.agent_model("chat")}}
 
     @router.get("/api/context/shared")
     async def shared_context_catalog() -> dict[str, Any]:

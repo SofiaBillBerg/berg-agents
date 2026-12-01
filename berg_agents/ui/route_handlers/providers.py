@@ -27,12 +27,10 @@ from typing import Any
 
 from berg_agents.ui.schemas import (
     ActiveProvider,
-    DelegateModel,
     ModelTier,
     ProviderInfo,
     ProviderListResponse,
     ResolvedModel,
-    SpecialistModels,
     TierListResponse,
 )
 from berg_agents.ui.selection import write_selection
@@ -117,10 +115,14 @@ def register_provider_routes(
     async def get_active_provider() -> ActiveProvider:
         """Get the currently active provider/model pair.
 
+        The model is the CHAT agent's row: the session's own choice when
+        it has made one, else the project's persisted default.
+
         :return: Active provider response.
         """
         return ActiveProvider(
-            provider=sessions.active_provider, model=sessions.active_model
+            provider=sessions.active_provider,
+            model=sessions.agent_model("chat"),
         )
 
     @router.get("/api/providers/resolve")
@@ -193,70 +195,18 @@ def register_provider_routes(
     async def set_active_provider(selection: ActiveProvider) -> ActiveProvider:
         """Switch the active provider/model pair.
 
+        Writes the CHAT agent's row: the session's brain is one agent in
+        the map like every other, so this is one row's pick rather than a
+        process-global switch that happened to also be the chat model.
+
         :param selection: Provider/model to activate.
         :return: The activated provider.
         """
         sessions.active_provider = selection.provider
-        sessions.active_model = selection.model
-        # Persisted: the choice belongs to the user, not to this process.
-        write_selection(model=selection.model)
-        return selection
-
-    @router.get("/api/providers/delegate")
-    async def get_delegate_model() -> DelegateModel:
-        """Read the model delegated sub-agents run on.
-
-        Empty means the tier default from configuration is still in charge, so a
-        caller can tell "explicitly set to X" from "not chosen yet".
-
-        :return: The chosen model, or empty when the tier default applies.
-        """
-        return DelegateModel(model=sessions.delegate_model)
-
-    @router.post("/api/providers/delegate")
-    async def set_delegate_model(selection: DelegateModel) -> DelegateModel:
-        """Choose the model delegated sub-agents run on.
-
-        An empty string clears the choice, handing the model back to the tier
-        default. Cleared rather than rejected, because "not chosen" is a real
-        state worth being able to return to.
-
-        :param selection: Model to run delegated sub-agents on.
-        :return: The activated model.
-        """
-        sessions.delegate_model = selection.model.strip()
-        return DelegateModel(model=sessions.delegate_model)
-
-    @router.get("/api/providers/specialists")
-    async def get_specialist_models() -> SpecialistModels:
-        """Read the per-specialist model overrides.
-
-        Absent agents have no choice of their own: the delegation default
-        still applies, exactly as before this existed.
-
-        :return: The overrides, keyed by agent name.
-        """
-        return SpecialistModels(
-            models=getattr(sessions, "specialist_models", {}) or {}
+        sessions.agent_models["chat"] = selection.model
+        # Persisted: the choice belongs to the project, not to this process.
+        write_selection(
+            agents={"chat": selection.model},
+            root_dir=sessions._harness_root_dir(),
         )
-
-    @router.post("/api/providers/specialists")
-    async def set_specialist_models(
-        selection: SpecialistModels,
-    ) -> SpecialistModels:
-        """Choose which model each specialist runs on.
-
-        The map replaces wholesale — there is no per-agent endpoint to
-        drift from the collection — and every value is stripped, so a
-        blank entry clears that specialist back to the default rather
-        than pinning it to the empty string.
-
-        :param selection: The full override map, keyed by agent name.
-        :return: The overrides now in force.
-        """
-        sessions.specialist_models = {
-            agent.strip(): model.strip()
-            for agent, model in (selection.models or {}).items()
-            if agent.strip() and model.strip()
-        }
-        return SpecialistModels(models=sessions.specialist_models)
+        return selection

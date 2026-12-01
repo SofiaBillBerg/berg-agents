@@ -39,7 +39,10 @@ from berg_agents.ui.route_handlers.providers import register_provider_routes
 from berg_agents.ui.route_handlers.router_stats import (
     register_router_stats_routes,
 )
-from berg_agents.ui.route_handlers.sessions import register_session_routes
+from berg_agents.ui.route_handlers.sessions import (
+    register_session_agent_routes,
+    register_session_routes,
+)
 from berg_agents.ui.route_handlers.tools import register_tool_routes
 from berg_agents.ui.sessions import SessionManager
 from fastapi import APIRouter
@@ -74,6 +77,7 @@ def create_router(
     register_router_stats_routes(router, harness=harness)
     register_plugin_routes(router, sessions=sessions)
     register_session_routes(router, sessions=sessions)
+    register_session_agent_routes(router, harness=harness, sessions=sessions)
     register_tool_routes(router, harness=harness, sessions=sessions)
 
     register_provider_routes(router, sessions, providers)

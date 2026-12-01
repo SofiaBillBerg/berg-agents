@@ -91,22 +91,26 @@ class ResolvedModel(BaseModel):
     timeout_ms: int | None = None
 
 
-class DelegateModel(BaseModel):
-    """The model delegated sub-agents run on."""
+class AgentSettings(BaseModel):
+    """A session's agent setting: which agent runs, and each one's model.
 
-    model: str
+    One agent calls another during a session, so the choice is a MAP of
+    agent id to model id, not one pair. An agent absent from the map has
+    no choice of its own and keeps the tier default from configuration.
 
-
-class SpecialistModels(BaseModel):
-    """Per-specialist model overrides, keyed by agent name.
-
-    A specialist absent from the map has no choice of its own: the
-    delegation default still applies. The map replaces wholesale on
-    save, so the caller always sends the whole set — there is no
-    per-agent endpoint to drift from the collection.
+    Only the rows a caller CHANGED are sent on write: the record merges,
+    so a half that is not sent keeps what the record already holds. An
+    empty value clears a row back to the default rather than pinning it
+    to the empty string.
     """
 
-    models: dict[str, str] = Field(default_factory=dict)
+    #: Agent id this session runs as. "" is the default chat agent.
+    #: None leaves the recorded agent alone — the record is the truth, so
+    #: a picker that changes only a model must not clear the agent by
+    #: sending an empty half.
+    active_agent: str | None = None
+    #: agent id -> model id. An empty value clears that agent's row.
+    agents: dict[str, str] = Field(default_factory=dict)
 
 
 class ToolExecuteRequest(BaseModel):
@@ -150,3 +154,21 @@ class SessionRenameRequest(BaseModel):
     """Request to rename a session (explicit user title)."""
 
     title: str
+
+
+class SessionSelectionRequest(BaseModel):
+    """Request to record which agent and per-agent models a session runs under.
+
+    A conversation's choice is the session's own, so the pickers write it
+    here rather than to a process-global file: opening the session again
+    runs what it ran. The model the history already records per message
+    stays the record of what ran; this is the choice.
+
+    "" is the default chat agent, and an empty model clears that agent's
+    row back to the tier default rather than pinning it to the blank.
+    """
+
+    #: Agent id this session runs as. "" is the default chat agent.
+    agent: str | None = None
+    #: agent id -> model id. An empty value clears that agent's row.
+    agents: dict[str, str] = Field(default_factory=dict)

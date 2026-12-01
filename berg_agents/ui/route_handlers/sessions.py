@@ -470,6 +470,81 @@ def register_session_routes(
             sessions, session_id, request.agent, request.agents
         )
 
+    @router.delete("/api/sessions/{session_id}")
+    async def delete_session(session_id: str) -> dict[str, Any]:
+        """Delete a server-side session and its transcript.
+
+        :param session_id: Session identifier.
+        :return: Dict with ``ok``.
+        :raises HTTPException: 404 for unknown sessions, 409 when busy.
+        """
+        from berg_agents.durable_management import conversation_store
+        from pydantic_ai_harness.step_persistence.conversations import (
+            SessionConflict,
+        )
+
+        store = conversation_store.get_store(sessions._harness_root_dir())
+        try:
+            saved = await store.get(conversation_id=session_id)
+        except LookupError:
+            raise HTTPException(
+                status_code=404, detail=f"Unknown session '{session_id}'."
+            ) from None
+        try:
+            await store.delete(source=saved.summary)
+        except SessionConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        # The durable JSONL transcript goes with the session: deleting
+        # one and leaving the other would be a two-copies problem.
+        from berg_agents.durable_management import transcripts
+
+        transcripts.delete_transcript(
+            session_id, resolve_project(sessions._harness_root_dir())
+        )
+        # And the gauge's last reading goes with it, so a reused id
+        # cannot inherit a stale number.
+        context_usage.forget(session_id)
+        return {"ok": True}
+
+
+def _provider_pairs() -> list[dict[str, Any]]:
+    """The provider/model catalog, as ``/api/providers`` builds it.
+
+    Read per request rather than from the list the app was built with, so
+    a config edit - a new model, a renamed tag - is visible to the drawer
+    without a restart.
+
+    :return: ``[{"name", "model"}]`` pairs.
+    """
+    from berg_agents.config.settings import Settings
+    from berg_agents.providers.registry import list_models
+
+    settings = Settings()
+    if settings.provider_list:
+        return [
+            {"name": item.get("name", ""), "model": item.get("model", "")}
+            for item in settings.provider_list
+        ]
+    return [
+        {"name": m["provider"], "model": m["model"]}
+        for m in list_models(settings.model_dump())
+    ]
+
+
+def register_session_agent_routes(
+    router: APIRouter, *, harness: Harness, sessions: SessionManager
+) -> None:
+    """Register the session agent-settings endpoint the drawer reads.
+
+    Its own registration rather than one more route inside
+    ``register_session_routes``, which already owns the session
+    lifecycle: the settings drawer is a separate concern.
+
+    :param router: Router to attach endpoints to.
+    :param harness: Shared harness (the roster the drawer lists).
+    :param sessions: Session store (root dir + per-agent models).
+    """
+
     @router.get("/api/sessions/{session_id}/agents")
     async def get_session_agents(session_id: str) -> dict[str, Any]:
         """A session's agent setting: which agent runs, each one's model.
@@ -527,40 +602,4 @@ def register_session_routes(
         return {
             "active_agent": active,
             "agents": rows,
-            "models": provider_pairs()}
-
-    @router.delete("/api/sessions/{session_id}")
-    async def delete_session(session_id: str) -> dict[str, Any]:
-        """Delete a server-side session and its transcript.
-
-        :param session_id: Session identifier.
-        :return: Dict with ``ok``.
-        :raises HTTPException: 404 for unknown sessions, 409 when busy.
-        """
-        from berg_agents.durable_management import conversation_store
-        from pydantic_ai_harness.step_persistence.conversations import (
-            SessionConflict,
-        )
-
-        store = conversation_store.get_store(sessions._harness_root_dir())
-        try:
-            saved = await store.get(conversation_id=session_id)
-        except LookupError:
-            raise HTTPException(
-                status_code=404, detail=f"Unknown session '{session_id}'."
-            ) from None
-        try:
-            await store.delete(source=saved.summary)
-        except SessionConflict as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-        # The durable JSONL transcript goes with the session: deleting
-        # one and leaving the other would be a two-copies problem.
-        from berg_agents.durable_management import transcripts
-
-        transcripts.delete_transcript(
-            session_id, resolve_project(sessions._harness_root_dir())
-        )
-        # And the gauge's last reading goes with it, so a reused id
-        # cannot inherit a stale number.
-        context_usage.forget(session_id)
-        return {"ok": True}
+            "models": _provider_pairs()}

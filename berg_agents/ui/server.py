@@ -195,37 +195,36 @@ async def _lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
 
 def _boot_selection(
-    resolved_providers: list[dict[str, Any]], resolved_model: str
-) -> tuple[str, str | None]:
-    """The agent and model this process starts with.
+    resolved_providers: list[dict[str, Any]], resolved_model: str, root_dir: str
+) -> tuple[dict[str, str], str | None]:
+    """The agent->model defaults this process starts with.
 
-    The user's persisted choice wins over the configuration's default, so a
-    restart does not reset the chat surface's pickers. A model the
+    The user's persisted choices win over the configuration's defaults, so
+    a restart does not reset the chat surface's pickers. A model the
     configuration no longer lists is dropped rather than honored, and an
     agent the registry no longer has likewise — a stale choice must never
     make the first turn fail.
 
     :param resolved_providers: The provider/model pairs this app serves.
     :param resolved_model: The configuration's default model.
-    :return: ``(model, agent)`` — the agent is ``None`` for the default
-        chat agent.
+    :param root_dir: Workspace root the selection belongs to.
+    :return: ``(agent_models, active_agent)`` — the map's ``chat`` row
+        falls back to the configured default, and the agent is ``None``
+        for the default chat agent.
     """
-    from berg_agents.ui.selection import read_selection
+    from berg_agents.ui.selection import read_active_agent, read_selection
 
-    selection = read_selection()
+    selection = read_selection(root_dir)
     known_models = {str(item.get("model") or "") for item in resolved_providers}
-    model = resolved_model
-    if selection["model"] and (
-        not known_models or selection["model"] in known_models
-    ):
-        model = selection["model"]
-    agent = selection["agent"]
-    if agent is not None:
-        try:
-            Harness(enable_inference=False).get_agent(agent)
-        except KeyError:
-            agent = None
-    return (model, agent)
+    agent_models = {
+        agent: model
+        for agent, model in selection.items()
+        if model and (not known_models or model in known_models)
+    }
+    # The chat agent is the session's brain, so its row always has an
+    # answer: the user's choice, else the configured default.
+    agent_models.setdefault("chat", resolved_model)
+    return (agent_models, read_active_agent(root_dir))
 
 
 def create_app(
@@ -233,7 +232,6 @@ def create_app(
     *,
     providers: list[dict[str, Any]] | None = None,
     active_provider: str | None = None,
-    active_model: str | None = None,
     web_port: int = 8001,
 ) -> FastAPI:
     """Create the BergAgents FastAPI application.
@@ -242,7 +240,6 @@ def create_app(
         None so the app also works standalone.
     :param providers: Provider/model pairs; resolved from settings when None.
     :param active_provider: Active provider override.
-    :param active_model: Active model override.
     :param web_port: The port this app will serve on, from ``--port``. Forwarded
         to the workflow routes so the runtime's queue client points back at the
         port berg is actually on.
@@ -255,9 +252,7 @@ def create_app(
     # declared model (it may live under a different provider block,
     # in which case the provider follows the model); otherwise the
     # first model under the active provider is used.
-    if active_model is not None:
-        resolved_model = active_model
-    elif settings.default_model:
+    if settings.default_model:
         try:
             from berg_agents.providers.registry import (
                 resolve_model as _resolve_model,
@@ -297,14 +292,15 @@ def create_app(
             if pairs
             else [{"name": resolved_provider, "model": resolved_model}]
         )
-    # The user's last agent and model outlive the process: a restart, a reload
-    # or a fresh window starts from the choice rather than from defaults.
-    active_model, active_agent = _boot_selection(
-        resolved_providers, resolved_model
+    # The user's last agent and model choices outlive the process: a
+    # restart, a reload or a fresh window starts from them rather than
+    # from the configuration's defaults.
+    agent_models, active_agent = _boot_selection(
+        resolved_providers, resolved_model, settings.root_dir
     )
     sessions = SessionManager(
         active_provider=resolved_provider,
-        active_model=active_model,
+        agent_models=agent_models,
         active_agent=active_agent,
         root_dir=settings.root_dir,
     )

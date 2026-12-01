@@ -89,15 +89,20 @@ class AgentCard:
             from berg_agents.agents.orchestrator import build_orchestrator_agent
 
             return build_orchestrator_agent(**kwargs)
-        if self.name in {"curator", "router_agent"}:
+        if self.name in {"chat", "curator", "router_agent"}:
             # Chat-shaped agents today: a peer addresses the card and
             # the card answers through the same chat builder the spec
             # agents use. One path, not one per protocol or name.
+            # ``chat`` is the default agent itself, so it carries no
+            # persona: an empty active_agent is what the builder reads as
+            # "no agent selected", which is exactly what the default is.
             from berg_agents.agents.chat_agent import build_chat_agent
 
             return build_chat_agent(
-                active_agent=self.name,
-                active_agent_description=self.description,
+                active_agent="" if self.name == "chat" else self.name,
+                active_agent_description=(
+                    "" if self.name == "chat" else self.description
+                ),
                 **kwargs,
             )
         raise NotImplementedError(

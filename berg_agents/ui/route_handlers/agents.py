@@ -27,7 +27,7 @@ from __future__ import annotations
 from typing import Any
 
 from berg_agents.core.harness import Harness
-from berg_agents.ui.selection import write_selection
+from berg_agents.ui.selection import write_active_agent
 from berg_agents.ui.sessions import SessionManager
 from fastapi import APIRouter, HTTPException
 
@@ -81,8 +81,10 @@ def register_agent_routes(
                     status_code=404, detail=f"Unknown agent '{name}'."
                 )
         sessions.active_agent = name if isinstance(name, str) and name else None
-        # Persisted: the choice belongs to the user, not to this process.
-        write_selection(agent=sessions.active_agent)
+        # Persisted: the choice belongs to the project, not to this process.
+        write_active_agent(
+            sessions.active_agent, root_dir=sessions._harness_root_dir()
+        )
         return {"agent": sessions.active_agent}
 
     @router.get("/api/agents/{name}")

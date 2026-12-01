@@ -585,6 +585,21 @@ async def _durable_step(
 
     if deferred is not None:
         if run is None or run.state != "waiting":
+            # No live run: the process restarted while this turn was
+            # parked, or another process owns it. The conversation's own
+            # record carries the calls it is waiting on, so the answer
+            # resumes a run from there rather than being told the run
+            # died — which is what a restart used to do to a card.
+            resumed = await _resume_parked_turn(
+                sessions,
+                session_id=session_id,
+                deferred=deferred,
+                agent=agent,
+                model_id=model_id,
+                build_agent=build_agent,
+            )
+            if resumed is not None:
+                return resumed
             # Nothing is parked to answer: say so plainly instead of
             # failing the request, so the client can expire the card.
             raise StaleAnswerError("the run this answer belongs to has ended")
@@ -610,19 +625,58 @@ async def _durable_step(
     ):
         return run, None
 
-    # A fresh turn: mint the session, build its agent, run it here.
+    # A turn, on the session the client already names. The id it holds is
+    # the conversation it is in — a session the server minted for a new
+    # chat and the client adopted — so the turn belongs THERE. Minting a
+    # fresh id here left every message in its own empty session, which is
+    # what filled the history panel with duplicates and left the real
+    # conversation with nothing to restore.
     from berg_agents.durable_management import conversation_store
 
     root_dir = str(sessions._harness_root_dir())
-    project_id = conversation_store.project_name(root_dir)
-    new_id = conversation_store.mint_session_id(project_id)
-    run = register_live_run(LiveRun(new_id))
+    store = conversation_store.get_store(root_dir)
+    workspace = conversation_store.project_name(root_dir)
+    if session_id is None:
+        session_id = conversation_store.mint_session_id(workspace)
+        minted = session_id
+    else:
+        minted = None
+    # Record the choice this turn starts with, so the session carries it
+    # from here on: opening it again runs what it ran. A session the
+    # server already minted is read rather than re-created, so its title
+    # and its recorded model survive the turn.
+    try:
+        view = await store.get(conversation_id=session_id)
+        saved = view.summary
+    except LookupError:
+        saved = await conversation_store.ensure_session(
+            store, session_id, workspace=workspace, model=model_id
+        )
+    run = register_live_run(LiveRun(session_id))
     run.root_dir = root_dir
-    agent_obj = await build_agent(
-        session_id=new_id, agent=agent, model_id=model_id
+    # Continue the session's own conversation when it has one: its usage
+    # and the calls it is parked on travel with it, which is what makes a
+    # turn restart-resumable rather than a fresh message list.
+    try:
+        run.conversation = await store.conversation(session_id)
+    except Exception as exc:  # ruff: ignore[blind-except] - logged
+        logger.warning("conversation load skipped: %s", exc)
+    # The session's own choice is recorded here, at the turn that made it:
+    # its agent and the model each agent in the tree runs on. The map is
+    # what a resume restores, so a session reopened later runs what it ran.
+    await store.select(
+        source=saved,
+        agent=agent,
+        agent_models={
+            **sessions.agent_models,
+            "chat": model_id or sessions.agent_model("chat")},
     )
+    agent_obj = await build_agent(
+        session_id=session_id, agent=agent, model_id=model_id
+    )
+    run.deps = await _turn_deps(sessions, session_id, model_id)
     run.start(agent=agent_obj, prompt=text, model_id=model_id)
-    return run, new_id
+    return run, minted
 
 
 def _answers_from_deferred(deferred: Any) -> dict[str, dict[str, Any]]:
@@ -961,7 +1015,7 @@ async def _adopt_session(
             subtitle=conversation_store.first_user_text(
                 body.get("messages") if isinstance(body, dict) else None
             ),
-            model=model_id or sessions.active_model,
+            model=model_id or sessions.agent_model("chat"),
         )
         conversation_store.set_active_session(root_dir, session_id)
         # Durable append-only transcript: create the project record and
@@ -970,7 +1024,7 @@ async def _adopt_session(
         ensure_transcript(
             session_id,
             resolve_project(root_dir),
-            model=model_id or sessions.active_model,
+            model=model_id or sessions.agent_model("chat"),
         )
         # Refine the generated title with the intent once the first user
         # text is in hand: the session is created before any message
@@ -987,6 +1041,159 @@ async def _adopt_session(
         await _restore_session_selection(sessions, session_id)
     except Exception as exc:
         logger.warning("Session adoption skipped: %s", exc, exc_info=True)
+
+
+def _is_guard_pause(call: Any) -> bool:
+    """Whether a parked call is a runaway-guard pause, not a decision.
+
+    The guard parks a run and asks the user to step in; it records that
+    origin on the call. It is not a decision the user made, so an answer
+    cannot resume it, and treating it as one is what handed a fresh run
+    approvals for calls that were never decided.
+
+    :param call: A parked ``ToolCallPart``.
+    :return: True when the call was parked by the runaway guard.
+    """
+    origin = (getattr(call, "metadata", None) or {}).get("origin")
+    return isinstance(origin, str) and origin.startswith(
+        "berg-agents.runaway-guard"
+    )
+
+
+def _approval_results(calls: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """The answer set as ``DeferredToolResults.approvals``.
+
+    :param calls: ``{tool_call_id: {"kind", "approved", "reason", ...}}``
+        from the request body.
+    :return: The approval half, keyed by call id, for a resume.
+    """
+    from pydantic_ai.tools import ToolApproved, ToolDenied
+
+    out: dict[str, Any] = {}
+    for call_id, answer in calls.items():
+        if answer.get("kind") == "answer":
+            continue
+        reason = answer.get("reason")
+        if answer.get("approved"):
+            out[call_id] = ToolApproved()
+        elif reason:
+            out[call_id] = ToolDenied(message=str(reason))
+        else:
+            out[call_id] = ToolDenied(message="The user rejected this call.")
+    return out
+
+
+async def _resume_parked_turn(
+    sessions: SessionManager,
+    *,
+    session_id: str | None,
+    deferred: Any,
+    agent: str,
+    model_id: str,
+    build_agent: Any,
+) -> tuple[Any, str | None] | None:
+    """Resume a turn this process no longer holds, from its own record.
+
+    A run parked on a card survives a restart in one place: the
+    conversation's record, which carries the calls it is waiting on. An
+    answer that arrives with no live run to give it to starts a run from
+    that conversation and hands it the decisions — the same shape a live
+    run takes, from the durable half.
+
+    :param sessions: Session manager (active selection + workspace root).
+    :param session_id: The session the answer names.
+    :param deferred: The parsed answers.
+    :param agent: Registry name for the resumed run.
+    :param model_id: Model the resumed run continues on.
+    :param build_agent: Builds the agent for a turn.
+    :return: The run to follow and ``None``, or ``None`` when nothing is
+        recorded as parked — which is the caller's signal to 409.
+    """
+    if not session_id:
+        return None
+    from berg_agents.durable_management import conversation_store
+    from pydantic_ai.messages import DeferredToolResults
+
+    root_dir = str(sessions._harness_root_dir())
+    store = conversation_store.get_store(root_dir)
+    try:
+        conversation = await store.conversation(session_id)
+    except Exception as exc:  # ruff: ignore[blind-except] - logged
+        logger.warning("parked turn load skipped: %s", exc)
+        return None
+    parked = getattr(conversation, "deferred_tool_requests", None)
+    if parked is None:
+        return None
+    calls = _answers_from_deferred(deferred)
+    # The runaway guard parks a run ASKING the user to step in - it is not
+    # a decision the user made, so an answer cannot resume it. Only calls
+    # parked for a real decision resume; a guard pause stays parked and
+    # its card waits for the user, which is what the guard asked for.
+    resumable = [
+        call
+        for call in list(parked.approvals) + list(parked.calls)
+        if not _is_guard_pause(call)
+    ]
+    parked_ids = {str(getattr(call, "tool_call_id", "")) for call in resumable}
+    if not parked_ids or not parked_ids <= set(calls):
+        # Either nothing is parked (the run already ended, so the answer
+        # names calls that no longer wait - a stale 409, not a resume), or
+        # the answer decides only some of them. Resuming from a partial or
+        # spent answer hands pydantic-ai approvals for ids it no longer
+        # holds, and every call it then makes is denied as unanswered -
+        # which is what filled the transcript with "Denied read_file".
+        return None
+    run = register_live_run(LiveRun(session_id))
+    run.root_dir = root_dir
+    run.conversation = conversation
+    agent_obj = await build_agent(
+        session_id=session_id, agent=agent, model_id=model_id
+    )
+    run.deps = await _turn_deps(sessions, session_id, model_id)
+    run.resume(
+        agent=agent_obj,
+        model_id=model_id,
+        deferred=DeferredToolResults(
+            approvals=_approval_results(calls),
+            calls={
+                call_id: answer["result"]
+                for call_id, answer in calls.items()
+                if answer.get("kind") == "answer"
+            },
+        ),
+    )
+    return run, None
+
+
+async def _turn_deps(
+    sessions: SessionManager, session_id: str, model_id: str
+) -> Any:
+    """The dependencies one turn's run carries.
+
+    The model this conversation recorded rides them, because the agent's
+    ``SelectModel`` answers from the deps rather than from the build: a
+    pick made while the run is parked takes effect on the next request.
+
+    :param sessions: Session manager (active selection + workspace root).
+    :param session_id: The session this turn belongs to.
+    :param model_id: The model this request picked, used until the
+        session's record is readable.
+    :return: The configured :class:`AgentDeps`.
+    """
+    from berg_agents.agent_utilities.deps import AgentDeps
+
+    chosen = model_id
+    try:
+        from berg_agents.durable_management import conversation_store
+
+        store = conversation_store.get_store(str(sessions._harness_root_dir()))
+        view = await store.get(conversation_id=session_id)
+        chosen = getattr(view.summary, "model", "") or model_id
+    except Exception as exc:  # ruff: ignore[blind-except] - the request's pick stands
+        logger.warning("recorded model read skipped: %s", exc)
+    return AgentDeps(
+        workspace_root=str(sessions._harness_root_dir()), chat_model=chosen
+    )
 
 
 async def _build_turn_agent(
@@ -1012,11 +1219,31 @@ async def _build_turn_agent(
     :return: A configured pydantic-ai ``Agent``.
     """
     root_dir = str(sessions._harness_root_dir())
-    from plugin_system.chat_integration import get_plugin_tools_for
+    from plugin_system.chat_integration import (
+        get_plan_store_tools,
+        get_plugin_tools_for,
+    )
 
     plugin_tools = await get_plugin_tools_for(
         "chat", root_dir=root_dir, session_id=session_id
     )
+    # The plan store is core, not a role-gated membership: it is resolved
+    # for every agent so a manifest's role list can never take it away
+    # from a turn. The role-gated list still carries everything else.
+    # Deduped BY NAME: both loads bind the same plugin's tool to the same
+    # session, producing distinct objects with one name, and registering
+    # both is a name conflict in the toolset.
+    store_tools = await get_plan_store_tools(
+        root_dir=root_dir, session_id=session_id
+    )
+    named = {getattr(tool, "name", "") for tool in plugin_tools}
+    plugin_tools = [
+        *plugin_tools,
+        *[
+            tool
+            for tool in store_tools
+            if getattr(tool, "name", "") not in named
+        ]]
     from berg_agents.durable_management import step_store
 
     recording = step_store.persistence_capability(agent or "chat")
@@ -1027,7 +1254,6 @@ async def _build_turn_agent(
             root_dir=root_dir,
             plugin_tools=plugin_tools,
             capabilities=[recording],
-            session_id=session_id,
         )
     from berg_agents.agents.chat_agent import build_chat_agent
 
@@ -1053,16 +1279,16 @@ def _harness() -> Harness:
     return registry
 
 
-async def _session_selection(session_id: str) -> dict[str, str]:
-    """The agent and model this session's turns ran under.
+async def _session_selection(session_id: str) -> dict[str, Any]:
+    """The agent and per-agent models this session's turns ran under.
 
     A session records its selection on its conversation record, so
-    re-opening one — from history, a link, a fork — selects the same pair
+    re-opening one — from history, a link, a fork — selects the same map
     again rather than whatever the last chat happened to use. A session
-    that names neither leaves the current selection alone.
+    that names nothing leaves the current selection alone.
 
     :param session_id: The session's id.
-    :return: ``{"agent", "model"}`` — empty strings when unrecorded.
+    :return: ``{"agent", "agent_models"}`` — empty when unrecorded.
     """
     from berg_agents.durable_management import conversation_store
 
@@ -1070,35 +1296,44 @@ async def _session_selection(session_id: str) -> dict[str, str]:
         store = conversation_store.get_store()
         view = await store.get(conversation_id=session_id)
     except Exception:  # ruff: ignore[blind-except] - no record means no selection
-        return {"agent": "", "model": ""}
+        return {"agent": "", "agent_models": {}}
     return {
         "agent": getattr(view.summary, "agent", "") or "",
-        "model": getattr(view.summary, "model", "") or ""}
+        "agent_models": dict(getattr(view.summary, "agent_models", {}) or {})}
 
 
 async def _restore_session_selection(
     sessions: SessionManager, session_id: str
 ) -> None:
-    """Select the agent and model this session's durable run names.
+    """Select the agent and per-agent models this session's record names.
 
     A durable session runs what its record was started with, so opening one
-    — from history, a link, a fork — selects the same pair again rather than
+    — from history, a link, a fork — selects the same map again rather than
     whatever the last chat happened to use. A session whose record names
-    neither leaves the current selection alone.
+    nothing leaves the current selection alone.
 
     :param sessions: Session manager holding the active selection.
     :param session_id: The session's task id.
     """
     try:
-        from berg_agents.ui.selection import write_selection
+        from berg_agents.ui.selection import write_active_agent, write_selection
 
         selection = await _session_selection(session_id)
-        if selection["agent"] or selection["model"]:
-            sessions.active_agent = selection["agent"] or None
-            if selection["model"]:
-                sessions.active_model = selection["model"]
+        picked_models = selection["agent_models"]
+        picked_agent = selection["agent"]
+        if picked_agent:
+            sessions.active_agent = picked_agent
+        # The session's rows shadow the project defaults, so they replace
+        # the whole map rather than merging into it: a row the session
+        # cleared must read as cleared here, not fall back to the project.
+        if picked_models:
+            sessions.agent_models = dict(picked_models)
             write_selection(
-                agent=selection["agent"] or None, model=selection["model"]
+                agents=picked_models, root_dir=sessions._harness_root_dir()
+            )
+        if picked_agent:
+            write_active_agent(
+                picked_agent, root_dir=sessions._harness_root_dir()
             )
     except Exception as exc:
         logger.warning("Session selection restore skipped: %s", exc)
@@ -1490,7 +1725,9 @@ def register_chat_routes(
         """
         # Model override via query param (the body is consumed by the adapter).
         model_id = (
-            request.query_params.get("model") or sessions.active_model or ""
+            request.query_params.get("model")
+            or sessions.agent_model("chat")
+            or ""
         )
 
         # A durable session's id is its task id: an id the client holds is
