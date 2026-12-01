@@ -86,9 +86,9 @@ def build_orchestrator_agent(
     :param plugin_tools: Plugin tools for the workspace role.
     :return: The configured orchestrator agent.
     """
-    from berg_agents.providers.models import resolve_model_instance
+    from berg_agents.providers.models import resolve_agent_model
 
-    model = resolve_model_instance(model_id)
+    model, _extra_body = resolve_agent_model(model_id)
     return Agent(
         model,
         name=ORCHESTRATOR_AGENT_NAME,

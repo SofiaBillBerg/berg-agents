@@ -191,6 +191,32 @@ def resolve_model_request_settings(
     return extra
 
 
+def resolve_agent_model(
+    model_id: str | None = None, cfg: dict[str, Any] | None = None
+) -> tuple[OpenAIChatModel, dict[str, Any]]:
+    """Resolve a model and its per-model request options together.
+
+    Every agent builder used to call the two resolvers back to back, and
+    every one of them repeated the same two lines plus the same comment
+    about ``extra_body`` being request payload rather than client
+    construction. One call returns both halves, so a builder cannot
+    resolve the model and forget the options - or resolve them from two
+    different ``model_id`` values by accident.
+
+    :param model_id: Model id as declared under a provider's ``models``
+        map, or None/"" for the configured default.
+    :param cfg: Plain configuration override; the global settings when
+        None.
+    :return: ``(model, extra_body)`` - the ready-to-run model and the
+        options that ride the request. ``extra_body`` is empty when the
+        model declares none.
+    """
+    return (
+        resolve_model_instance(model_id, cfg),
+        resolve_model_request_settings(model_id, cfg),
+    )
+
+
 def resolve_model_instance(
     model_id: str | None = None, cfg: dict[str, Any] | None = None
 ) -> OpenAIChatModel:

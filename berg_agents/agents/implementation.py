@@ -43,8 +43,7 @@ from berg_agents.capabilities.registry import ToolCatalog
 from berg_agents.capabilities.turn_shape import build_turn_shape_capability
 from berg_agents.config.settings import TOOL_SELECTION_BLOCK, get_settings
 from berg_agents.providers.models import (
-    resolve_model_instance,
-    resolve_model_request_settings,
+    resolve_agent_model,
     resolve_model_string,
 )
 from berg_agents.providers.tiers import model_for_complexity
@@ -411,10 +410,7 @@ def build_implementation_agent(
     # OpenAI-compatible model instance - configuration only, no env lookups.
     if model_id is None:
         model_id = model_for_complexity(complexity, cfg)
-    model = resolve_model_instance(model_id, cfg)
-    # Per-model request options (e.g. a strict chat_template override)
-    # ride in extra_body; None when the model declares none.
-    extra_body = resolve_model_request_settings(model_id, cfg)
+    model, extra_body = resolve_agent_model(model_id, cfg)
 
     default_instructions = (
         "You are an implementation agent that EXECUTES code changes, not just plans them. "

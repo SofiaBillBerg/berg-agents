@@ -51,7 +51,7 @@ import re
 from typing import Any
 
 from berg_agents.core.interface import RiskLevel, TaskComplexity
-from berg_agents.providers.models import resolve_model_instance
+from berg_agents.providers.models import resolve_agent_model
 from pydantic import BaseModel
 from pydantic import Field as PydField
 from pydantic_ai import Agent, RunContext
@@ -350,7 +350,7 @@ def build_guardian_agent(
     """
     # Explicit model instance: construction reads configuration only,
     # never the process environment, and makes no network calls.
-    model = resolve_model_instance(model_id, cfg)
+    model, _extra_body = resolve_agent_model(model_id, cfg)
 
     agent: Agent[GuardianDeps, GuardianDecision] = Agent(
         model,

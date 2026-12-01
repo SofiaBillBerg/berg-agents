@@ -48,10 +48,7 @@ from berg_agents.core.interface import (
     TaskComplexity,
     TaskContext,
 )
-from berg_agents.providers.models import (
-    resolve_model_instance,
-    resolve_model_request_settings,
-)
+from berg_agents.providers.models import resolve_agent_model
 from berg_agents.providers.tiers import model_for_complexity
 from berg_agents.tools.tool_spec import fill_tool_inventory, specs_from_toolset
 from berg_agents.tools.workspace_toolset import WorkspaceFileSystem
@@ -438,9 +435,8 @@ def build_planner_agent(
     # stay optional while the complexity preference is kept.
     if model_id is None:
         model_id = model_for_complexity(PLANNER_COMPLEXITY, cfg)
-    # Per-model request options as extra_body (a strict chat template
-    # override, for example). Empty when the model declares none.
-    extra_body = resolve_model_request_settings(model_id, cfg)
+    # One call resolves the model and its request options together.
+    model, extra_body = resolve_agent_model(model_id, cfg)
     # The planner reads the repo through the harness's file tools, and
     # nothing else: read_only at the capability, so the mutating tools
     # are absent rather than merely discouraged. The store's write
@@ -452,7 +448,7 @@ def build_planner_agent(
     # implementation agent: an unparameterized call infers `object` for
     # the deps slot and contradicts the declared return type.
     agent: Agent[PlannerDeps, str] = Agent[PlannerDeps, str](
-        resolve_model_instance(model_id, cfg),
+        model,
         name=PLANNER_NAME,
         deps_type=PlannerDeps,
         # The tool inventory is derived from the very capability this

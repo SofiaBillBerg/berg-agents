@@ -225,10 +225,7 @@ def build_chat_agent(
     from berg_agents.config.paths import skills_dirs
     from berg_agents.config.settings import get_settings
     from berg_agents.core.shared_context import SECTIONS, SharedContext
-    from berg_agents.providers.models import (
-        resolve_model_instance,
-        resolve_model_request_settings,
-    )
+    from berg_agents.providers.models import resolve_agent_model
     from berg_agents.tools.mcp_toolsets import build_mcp_toolsets
     from berg_agents.tools.tool_spec import specs_from_toolset
     from berg_agents.tools.workspace_toolset import (
@@ -246,13 +243,13 @@ def build_chat_agent(
     from pydantic_ai_harness.guardrails import GuardrailResult, ToolGuardrail
     from pydantic_ai_harness.skills import Skills
 
-    # Resolve the model from .berg-agents - resolve_model_instance reads
-    # bergagents.jsonc and returns a fully-configured OpenAIChatModel.
-    model = resolve_model_instance(model_id or "")
-    # Per-model request options (a chat_template override for strict
-    # templates, for example) ride in extra_body: they are request
-    # payload, not client construction, so they cannot live on the model.
-    extra_body = resolve_model_request_settings(model_id or "")
+    # One call resolves the model AND its per-model request options:
+    # resolve_agent_model reads bergagents.jsonc and returns a
+    # fully-configured OpenAIChatModel alongside the options (a
+    # chat_template override for strict templates, for example) that ride
+    # the request as extra_body - request payload, not client
+    # construction, so they cannot live on the model.
+    model, extra_body = resolve_agent_model(model_id or "")
 
     # Build the system prompt from settings (config-driven, not hardcoded).
     settings = get_settings()
