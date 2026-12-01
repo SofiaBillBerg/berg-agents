@@ -95,52 +95,52 @@ def build_orchestrator_agent(
         instructions=INSTRUCTIONS,
         tools=[
             _tool(
-                "list_specialists",
-                "List the specialists available to delegate work to. Call "
-                "this before promising a specialist exists.",
-                specialists.list_specialists,
+                "list_agents",
+                "List the agents available to delegate work to. Call "
+                "this before promising an agent exists.",
+                specialists.list_agents,
             ),
             _tool(
-                "start_specialist",
-                "Start a specialist's turn as a task of its own. Returns its "
-                "run id, which is the handle for reporting, steering and "
-                "stopping it. Pass the whole task: the specialist does not "
-                "see this conversation.",
-                specialists.start_specialist,
+                "start_agent",
+                "Start an agent's turn as a task of its own. Returns its run "
+                "id, which is the handle for reporting, steering and stopping "
+                "it. Pass the whole task: the agent does not see this "
+                "conversation.",
+                specialists.start_agent,
                 # The user's authority releases a real run in the workspace,
                 # so starting one asks the user first.
                 requires_approval=True,
             ),
             _tool(
-                "specialist_state",
-                "Read what a specialist is doing: pending, working, waiting "
+                "agent_state",
+                "Read what an agent run is doing: pending, working, waiting "
                 "on a decision, or done.",
-                specialists.specialist_state,
+                specialists.agent_state,
             ),
             _tool(
-                "specialist_report",
-                "Read what a specialist said and did, from its durable "
-                "record. Use this to report back truthfully.",
-                specialists.specialist_report,
+                "agent_report",
+                "Read what an agent run said and did, from its durable record. "
+                "Use this to report back truthfully.",
+                specialists.agent_report,
             ),
             _tool(
-                "answer_specialist",
-                "Answer a specialist that is waiting on a decision. A steer "
+                "answer_agent",
+                "Answer an agent run that is waiting on a decision. A steer "
                 "travels with the decision and supersedes what it was about "
                 "to do.",
-                specialists.answer_specialist,
+                specialists.answer_agent,
                 # Approving releases a gate the user put there.
                 requires_approval=True,
             ),
             _tool(
-                "steer_specialist",
-                "Send the user's instruction to a specialist's turn.",
-                specialists.steer_specialist,
+                "steer_agent",
+                "Send the user's instruction to an agent's turn.",
+                specialists.steer_agent,
             ),
             _tool(
-                "stop_specialist",
-                "Stop a specialist when the user wants it to stop.",
-                specialists.stop_specialist,
+                "stop_agent",
+                "Stop an agent run when the user wants it to stop.",
+                specialists.stop_agent,
             )],
         capabilities=capabilities or [],
         toolsets=_orchestrator_toolsets(root_dir, plugin_tools),

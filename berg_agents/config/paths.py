@@ -234,6 +234,21 @@ def transcripts_dir(project_dir: Path) -> Path:
     return project_dir / "transcripts"
 
 
+def peers_dir(project_id: str) -> Path:
+    """A project's peer-inbox folder, one file per session.
+
+    Beside the transcripts it belongs with, under the project's own folder:
+    coordination messages are project-scoped state, and a per-recipient file
+    survives a restart so a message that arrived while no run was reading is
+    not lost.
+
+    :param project_id: Folder-safe project id (see
+        :func:`berg_agents.durable_management.projects.project_id_for`).
+    :return: Absolute path of the project's peers folder.
+    """
+    return project_dir(project_id) / "peers"
+
+
 #: Filename of the agent/model selection, under a project's folder.
 SELECTION_FILE = "selection.json"
 

@@ -558,6 +558,11 @@ def build_chat_agent(
     # parent can steer, ask, and stop. It sits beside the staged
     # delegates on purpose: the hand-rolled
     # implement_task is retired only once this path is verified live.
+    # Coordination arrives through the registry card, not from here: the card
+    # adds the one Peers capability for whichever agent is built, so this
+    # builder - like every other - does not assemble it its own way. The old
+    # delegation path below is retired once coordination is verified live;
+    # it is the duplicate, not this.
     agent_kwargs["capabilities"].extend(
         build_delegation_capabilities(
             plan_tools, agent_models=agent_models, durable=durable
