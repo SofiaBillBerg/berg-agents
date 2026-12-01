@@ -144,9 +144,9 @@ class SpecAgent:
             plugin tools, disabled sets, session id).
         :return: A configured ``Agent``.
         """
-        from berg_agents.agents.chat_agent import build_chat_agent
+        from berg_agents.agents.build import build_agent
 
-        return build_chat_agent(
+        return build_agent(
             self.model_id,
             instructions=self.instructions,
             active_agent=self.name,

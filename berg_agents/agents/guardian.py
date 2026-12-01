@@ -46,15 +46,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from dataclasses import field as dc_field
 import logging
-from pathlib import Path
 import re
 from typing import Any
 
 from berg_agents.core.interface import RiskLevel, TaskComplexity
-from berg_agents.providers.models import resolve_agent_model
 from pydantic import BaseModel
 from pydantic import Field as PydField
-from pydantic_ai import Agent, RunContext
+from pydantic_ai import RunContext
 
 logger = logging.getLogger(__name__)
 
@@ -322,44 +320,16 @@ _GUARDIAN_INSTRUCTIONS = (
 )
 
 
-def build_guardian_agent(
-    model_id: str | None = None,
-    cfg: dict[str, Any] | None = None,
-    capabilities: list[Any] | None = None,
-    root_dir: str | Path | None = None,
-    plugin_tools: list[Any] | None = None,
-) -> Agent[GuardianDeps, GuardianDecision]:
-    """Build the Guardian Pydantic AI agent.
+def attach_guardian_tools(agent: Any) -> None:
+    """Guardian's own tools, attached to the agent it is built with.
 
-    The model is always an explicit OpenAI-compatible instance
-    built by :func:`resolve_model_instance` - never a bare id -
-    so provider, base URL, and key resolve from the model.
+    They live at module level rather than as closures inside a builder
+    because the ONE assembly constructs every agent: a builder-private
+    closure cannot be named by a profile, and duplicating the assembly to
+    keep it private is the whole duplication this removes.
 
-    Args:
-        model_id: Model id as declared under a provider
-            ``models`` map. None selects the default.
-        cfg: Optional configuration override for resolution.
-        capabilities: Extra agent capabilities, e.g. the durable
-            host's checkpointing. None means none.
-        root_dir: Accepted for the shared builder signature; the
-            guardian has no workspace tools, so it is unused.
-
-    Returns:
-        A Pydantic AI Agent named "guardian" with the
-        risk-assessment tool and structured decisions.
+    :param agent: The guardian agent, already built.
     """
-    # Explicit model instance: construction reads configuration only,
-    # never the process environment, and makes no network calls.
-    model, _extra_body = resolve_agent_model(model_id, cfg)
-
-    agent: Agent[GuardianDeps, GuardianDecision] = Agent(
-        model,
-        name="guardian",
-        instructions=_GUARDIAN_INSTRUCTIONS,
-        deps_type=GuardianDeps,
-        output_type=GuardianDecision,
-        capabilities=capabilities or [],
-    )
 
     @agent.tool
     def assess_task_risk(
@@ -403,19 +373,19 @@ def build_guardian_agent(
             return "notify-after"
         return "auto-execute"
 
-    return agent
+
+#: Guardian's agent instance, built through the ONE entry point so the
+#: module-level convenience object and the registry build the same agent.
+def _guardian_instance(model_id: str | None = None) -> Any:
+    """Guardian, from the one assembly."""
+    from berg_agents.agents.build import build_agent
+
+    return build_agent("guardian", model_id=model_id)
 
 
-# Default agent instance for the harness.
-# Built at import: model string resolution is offline (configuration only, no network).
-# No model name is hardcoded here: the config is the only source. When
-# the configured model cannot be resolved the first declared model is
-# used instead, loudly, so a config typo is visible immediately.
 try:
-    guardian_agent: Agent[GuardianDeps, GuardianDecision] = (
-        build_guardian_agent()
-    )
-except Exception as exc:
+    guardian_agent = _guardian_instance()
+except Exception as exc:  # ruff: ignore[blind-except] - logged, falls back
     logger.warning(
         "Guardian agent: configured model unusable (%s); "
         "falling back to the first declared model.",
@@ -424,7 +394,7 @@ except Exception as exc:
     )
     from berg_agents.providers.registry import first_declared_model
 
-    guardian_agent = build_guardian_agent(first_declared_model())
+    guardian_agent = _guardian_instance(model_id=first_declared_model())
 
 __all__ = [
     "ASK_BEFORE",
@@ -437,7 +407,6 @@ __all__ = [
     "GuardianDecision",
     "GuardianDeps",
     "assess_risk",
-    "build_guardian_agent",
     "decide_hitl",
     "guard_review",
     "guardian_agent"]

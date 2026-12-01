@@ -22,6 +22,14 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+#: The agent used when nothing specific is chosen: the generalist, which
+#: talks with the user and calls on the others. An ordinary roster entry, so
+#: a user's own agent can be the default too - which is why this is a value
+#: rather than a branch. Lives beside the roster card because both are
+#: dependency-light naming, and a UI module reading it must not pull the
+#: whole agent stack in with it.
+DEFAULT_AGENT = "general"
+
 
 @dataclass
 class AgentCard:
@@ -64,47 +72,34 @@ class AgentCard:
         module, so a module-level import would close a cycle.
 
         :param kwargs: Forwarded to the builder (``root_dir``,
-            ``plugin_tools``, ``model_id``).
+            ``plugin_tools``, ``model_id``, ``session_id``).
         :return: A configured pydantic-ai ``Agent``.
         :raises NotImplementedError: When the card names something that is
             not an agent today.
         """
-        if self.name == "guardian":
-            from berg_agents.agents.guardian import build_guardian_agent
+        # Coordination is a FOUNDATION, not a role: every agent carries the
+        # same Peers capability, so this is where it is added rather than in
+        # six builders' bodies. ONE place, and the session id is what makes a
+        # coordinated run separately owned - its own identity as a sender, its
+        # own inbox, its own consent - rather than a child bound to whoever
+        # started it. Binding it twice with two inboxes raises, so this really
+        # is the only call site.
+        session_id = kwargs.pop("session_id", None)
+        if session_id:
+            from berg_agents.coordination.capabilities import peers_capability
 
-            return build_guardian_agent(**kwargs)
-        if self.name == "implementation":
-            from berg_agents.agents.implementation import (
-                build_implementation_agent,
-            )
+            kwargs["capabilities"] = [
+                *(kwargs.get("capabilities") or []),
+                peers_capability(session_id, kwargs.get("root_dir"))]
+        # ONE entry point, whichever agent this card names. The card used
+        # to dispatch by name itself - a second registry that had to agree
+        # with the real one about which agents exist, and did not: it knew
+        # "guardian"/"implementation"/... while `agents.build` knows the same
+        # list again, differently. Now there is one table and one dispatch.
+        from berg_agents.agents.build import build_agent
 
-            return build_implementation_agent(
-                complexity=self.preferred_complexity, **kwargs
-            )
-        if self.name == "planner":
-            from berg_agents.agents.planner import build_planner_agent
+        return build_agent(self.name, _card=self, **kwargs)
 
-            return build_planner_agent(**kwargs)
-        if self.name == "orchestrator":
-            from berg_agents.agents.orchestrator import build_orchestrator_agent
-
-            return build_orchestrator_agent(**kwargs)
-        if self.name in {"chat", "curator", "router_agent"}:
-            # Chat-shaped agents today: a peer addresses the card and
-            # the card answers through the same chat builder the spec
-            # agents use. One path, not one per protocol or name.
-            # ``chat`` is the default agent itself, so it carries no
-            # persona: an empty active_agent is what the builder reads as
-            # "no agent selected", which is exactly what the default is.
-            from berg_agents.agents.chat_agent import build_chat_agent
-
-            return build_chat_agent(
-                active_agent="" if self.name == "chat" else self.name,
-                active_agent_description=(
-                    "" if self.name == "chat" else self.description
-                ),
-                **kwargs,
-            )
         raise NotImplementedError(
             f"Agent {self.name!r} is not an agent: no builder to "
             "address it over A2A yet."

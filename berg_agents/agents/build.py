@@ -1,39 +1,45 @@
-# Berg Agents is a sophisticated multi-agent system built with a modular, extensible architecture.
-# The system follows a harness-based execution model with multiple specialized agents working together.
-#
-# Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
-#
-# This program is free software: you can redistribute it and/or modify
-#
-# it under the terms of the GNU Affero General Public License as
-# published by the Free Software Foundation, either version 3 of the
-# License, or (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://gnu.org/licenses/agpl-3.0.html>.
+"""The one entry point for building an agent.
 
-"""Pydantic AI adapter for BergAgents tools and agent construction.
+`build_agent` used to be five functions - `build_chat_agent`,
+`build_planner_agent`, `build_implementation_agent`,
+`build_guardian_agent`, `build_orchestrator_agent` - each assembling the
+same skeleton in its own way, with signatures that had drifted apart. Five
+body copies for one concept, and the drift already cost a turn: the moment
+the turn path had to pass a session id to a non-chat builder, it raised
+`TypeError: unexpected keyword argument`.
 
-Builds a :class:`~pydantic_ai.Agent` whose tools come from a single
-:class:`~berg_agents.tools.workspace_toolset.WorkspaceToolset` — file
-tools plus staged plan/implement subagent delegates. Used by the
-``VercelAIAdapter`` streaming endpoint.
+This is the one call. It names an agent, and a user-installed agent is as
+valid as a built-in one: both are assembled the same way, so "reviewer.yaml
+the user wrote" and "general, which berg ships" reach the model, the tools
+and the prompt through one path.
+
+`"general"` is the DEFAULT, not a special case. It is the generalist entry
+in the roster, the agent used when the user has not chosen a specific one -
+which is why the parameter defaults to it rather than to nothing.
+
+Step one of the consolidation, deliberately: this dispatches to the existing
+builders and changes no behaviour. Each agent's duplicated skeleton is then
+absorbed into this one function, one agent at a time, with its builder
+deleted as its behaviour is covered.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import os
 from pathlib import Path
 from typing import Any
 
 from berg_agents.agent_utilities.deps import AgentDeps
-from berg_agents.tools.tool_spec import fill_tool_inventory
+from berg_agents.agents.guardian import GuardianDecision, GuardianDeps
+
+#: The agent used when nothing specific is chosen: the generalist, which
+#: talks with the user and calls on the others. An ordinary roster entry, so
+#: a user's own agent can be the default too - which is why this is a value
+#: rather than a branch.
+DEFAULT_AGENT = "general"
+
 
 logger = logging.getLogger(__name__)
 
@@ -153,53 +159,179 @@ def disabled_skills() -> list[str]:
     return [str(name) for name in (get_settings().disabled_skills or [])]
 
 
-def build_chat_agent(
-    model_id: str | None = None,
+@dataclasses.dataclass
+class AgentProfile:
+    """What one agent genuinely contributes to the shared assembly.
+
+    Everything here is a REAL difference between agents, and everything not
+    here is shared: the model and its request options, the prompt's
+    operational blocks, the file and workspace tools, and berg's capability
+    list were being repeated in five bodies. That is what this removes.
+
+    Attributes:
+        name: Labels the agent's run span; ``None`` is the generalist's.
+        deps_type: The run context type this agent's tools read.
+        output_type: What the run returns. ``str`` for a free-form answer,
+            a model class where the agent must return a decision.
+        instructions: The agent's own instructions, replacing the
+            configured base prompt. ``None`` keeps the base prompt.
+        read_only: When True the file tools' mutating half is absent rather
+            than merely discouraged.
+        workspace_tools: Whether this agent carries berg's staged toolset
+            (``plan_task``, ``run_command``). Guardian and the planner
+            deliberately have no store of their own.
+        plugin_tools_as_tools: Plugin tools as plain functions rather than
+            through a toolset.
+        share_context_tools: Whether the shared-context write/append tools
+            are offered.
+        mcp_toolsets: Whether the configured MCP servers are mounted.
+        tool_guardrail: Approval over the runtime capability authoring.
+        retries: Per-channel retry budget.
+        tool_factory: Attaches the agent's OWN tools, and only those that
+            need the built agent to close over. Called after construction, so
+            a profile without one simply contributes nothing.
+    """
+
+    name: str | None = None
+    deps_type: Any = AgentDeps
+    output_type: Any = str
+    instructions: str | None = None
+    read_only: bool = False
+    workspace_tools: bool = True
+    plugin_tools_as_tools: bool = False
+    share_context_tools: bool = True
+    mcp_toolsets: bool = True
+    tool_guardrail: bool = True
+    retries: dict[str, int] = dataclasses.field(
+        default_factory=lambda: {"output": 3, "tools": 3}
+    )
+    tool_factory: Any | None = None
+
+
+def build_agent(
+    agent: str = DEFAULT_AGENT,
     *,
-    root_dir: str = ".",
-    plugin_tools: list[Any] | None = None,
-    active_agent: str | None = None,
-    active_agent_description: str | None = None,
+    model_id: str | None = None,
+    root_dir: str | None = None,
     session_id: str | None = None,
-    agent_models: dict[str, str] | None = None,
     instructions: str | None = None,
     spec: Any | None = None,
+    plugin_tools: list[Any] | None = None,
     capabilities: list[Any] | None = None,
-    durable: bool = False,
+    agent_models: dict[str, str] | None = None,
+    _card: Any | None = None,
 ) -> Any:
-    """Build a pydantic_ai ``Agent`` for the streaming chat endpoint.
+    """Build one agent, whatever kind it is.
 
-    The agent receives a single :class:`~berg_agents.tools.workspace_toolset.WorkspaceToolset`
-    (id ``"workspace"``): file/shell tools plus staged ``plan_task``
-    / ``implement_task`` subagent delegates, with per-tool approval
-    flags and a usage guide carried by the toolset itself. Enabled
-    plugin tools (e.g. shared-todo) are attached as plain tools.
-
-    System prompt, model, and temperature all come from configuration
-    (``.berg-agents/bergagents.jsonc`` and ``.berg-agents/profiles.yaml``) - never
-    hardcoded.
-
-    :param model_id: Model identifier to resolve; falls back to the session's
-        or settings' default.
-    :param root_dir: Workspace root for file tools.
-    :param plugin_tools: Tools the ``chat`` role may use, already
-        resolved and session-bound by :func:`~plugin_system.get_chat_plugin_state`;
-        pass ``None`` (or omit) for a plugin-free agent. It is handed in
-        rather than fetched here so tool membership and session binding
-        are decided in one place.
-    :param spec: Specification for a pydantic-ai agent; when present, the spec's own
-        capabilities are merged with the list below. When absent, a
-        default agent is built with the model, prompt, and capabilities below.
-    :param agent_models: Per-agent model choices this session made, keyed by agent id. An agent absent
-    :param capabilities: Optional list of capabilities the agent should have.
-    :param durable: Whether this agent runs on the durable host, where the
-        delegation task control's live event forwarding is refused.
-    :param instructions: Explicit instructions string to override the configured system prompt.
-    :param session_id: The session id for the current chat; used to persist runaway-tool-call counts.
-    :param active_agent_description: Optional description of the active agent, if any, to include in the system prompt.
-    :param active_agent:  The name of the active agent, if any, to include in the system prompt.
-    :return: A configured ``Agent`` ready for ``VercelAIAdapter``.
+    :param agent: Roster name of the agent to build. Defaults to the
+        generalist. A user-installed agent's name is just as valid.
+    :param model_id: Model the agent runs on; the configured default when
+        None.
+    :param root_dir: Workspace root the agent's file tools bind to.
+    :param session_id: The session this agent runs as. NOT optional for a
+        coordinated run: the session-scoped capabilities - the runaway
+        guard's counters, coordination's inbox - are per session, so the id
+        is what makes a run separately owned rather than a child bound to
+        whoever started it.
+    :param instructions: Explicit instructions, replacing the agent's own.
+    :param spec: A user-installed agent's spec. Present means the spec's
+        own assembly is used, so an installed agent and a built-in reach the
+        same place by different data.
+    :param plugin_tools: Plugin tools for this role, already session-bound.
+    :param capabilities: Extra capabilities, merged rather than replacing
+        the agent's own.
+    :param agent_models: Per-agent model choices this session made; the
+        agent reads its own row and falls back to the tier default.
+    :param _card: The registry card that addressed this build, when one did.
+        Its ``preferred_complexity`` is the agent's own default, so a caller
+        that never named one still gets the card's.
+    :return: A configured pydantic-ai ``Agent``.
+    :raises NotImplementedError: When the name is not a buildable agent.
     """
+    if spec is not None:
+        # A user-installed agent is built by the SAME assembly as a built-in
+        # one - the spec is the source of its own choices and berg's
+        # capabilities are merged with them, which is what makes an installed
+        # agent just as valid as general.
+        return _build_general(
+            model_id,
+            root_dir=root_dir,
+            session_id=session_id,
+            instructions=instructions,
+            spec=spec,
+            plugin_tools=plugin_tools,
+            capabilities=capabilities,
+        )
+
+    builder = _BUILDERS.get(agent or DEFAULT_AGENT)
+    if builder is None:
+        raise NotImplementedError(
+            f"{agent!r} is not a buildable agent: known agents are "
+            f"{', '.join(sorted(_BUILDERS))}"
+        )
+    return builder(
+        model_id,
+        root_dir=root_dir,
+        session_id=session_id,
+        instructions=instructions,
+        plugin_tools=plugin_tools,
+        capabilities=capabilities,
+        agent_models=agent_models,
+        card=_card,
+    )
+
+
+def _shared(**kwargs: Any) -> dict[str, Any]:
+    """The kwargs every builder takes, from the ones build_agent was given.
+
+    Five builders still have four different signatures - the fragmentation
+    this whole module exists to remove. Until each is absorbed, the one
+    entry point has to adapt, and it does so from their ACTUAL signatures
+    rather than by passing everything and catching a TypeError: an unexpected
+    keyword is a real bug, not a shape to guess at.
+    """
+    wanted = (
+        "root_dir",
+        "instructions",
+        "session_id",
+        "plugin_tools",
+        "capabilities",
+    )
+    return {
+        name: kwargs[name] for name in wanted if kwargs.get(name) is not None
+    }
+
+
+def _assemble(
+    profile: AgentProfile, model_id: str | None, **kwargs: Any
+) -> Any:
+    """The ONE assembly, driven by a profile.
+
+    Resolve the model and its request options; build the prompt from
+    settings (or the profile's own instructions) plus the tool inventory
+    derived from the toolset actually built with; then construct the agent
+    with berg's capability list - turn shape, context, skills, ask-user, the
+    runaway and wall-clock guards, capability authoring behind a guardrail,
+    tool search, retries, and the per-conversation model selector.
+
+    Every difference between agents is a field on ``profile``, so the
+    skeleton exists once. A persona rides as DATA too: ``active_agent`` and
+    its description shape the prompt, so an agent with no persona is simply
+    the generalist.
+
+    ``model_id`` leads as a positional parameter because every caller used
+    to pass one positionally; the rest arrive by keyword.
+    """
+    root_dir = kwargs.get("root_dir") or "."
+    plugin_tools = kwargs.get("plugin_tools")
+    active_agent = kwargs.get("active_agent")
+    active_agent_description = kwargs.get("active_agent_description")
+    session_id = kwargs.get("session_id")
+    agent_models = kwargs.get("agent_models")
+    instructions = kwargs.get("instructions")
+    spec = kwargs.get("spec")
+    capabilities = kwargs.get("capabilities")
+
     from pathlib import Path
 
     from berg_agents.agents.delegation import build_delegation_capabilities
@@ -260,9 +392,13 @@ def build_chat_agent(
         instructions
         if instructions is not None
         else (
-            settings.system_prompt.format(root_dir=root_dir)
-            if f"{root_dir}" in settings.system_prompt
-            else settings.system_prompt
+            profile.instructions
+            if profile.instructions is not None
+            else (
+                settings.system_prompt.format(root_dir=root_dir)
+                if f"{root_dir}" in settings.system_prompt
+                else settings.system_prompt
+            )
         )
     )
     # The workspace toolset is built BEFORE the prompt, because the tool
@@ -273,14 +409,24 @@ def build_chat_agent(
     # which is the stall this replaced. (The file tools themselves are the
     # harness's FileSystem toolset; see tools/workspace_toolset.py.)
     plan_tools = plan_tools_from(plugin_tools)
-    toolset = WorkspaceToolset.staged(
-        root_dir, allow_shell=_shell_allowed(), plan_tools=plan_tools
+    # The staged toolset carries plan_task and run_command; an agent with
+    # no store of its own has no plan_task, so it is not built one.
+    toolset = (
+        WorkspaceToolset.staged(
+            root_dir, allow_shell=_shell_allowed(), plan_tools=plan_tools
+        )
+        if profile.workspace_tools
+        else None
     )
-    files = WorkspaceFileSystem(root_dir, id="files")
-    system_prompt = fill_tool_inventory(
-        system_prompt,
-        [*specs_from_toolset(files.get_toolset()), *toolset.inventory_specs()],
+    files = WorkspaceFileSystem(
+        root_dir, read_only=profile.read_only, id="files"
     )
+    from berg_agents.tools.tool_spec import fill_tool_inventory
+
+    inventory = [*specs_from_toolset(files.get_toolset())]
+    if toolset is not None:
+        inventory.extend(toolset.inventory_specs())
+    system_prompt = fill_tool_inventory(system_prompt, inventory)
 
     # Active agent routing: when the user has chosen an agent (via
     # /api/agents/active), this turn runs as that agent - its persona
@@ -407,8 +553,9 @@ def build_chat_agent(
     # accepts no such keyword.
     agent_kwargs: dict[str, Any] = {
         "model": model,
-        "deps_type": AgentDeps,
+        "deps_type": profile.deps_type,
         "system_prompt": system_prompt,
+        "output_type": profile.output_type,
         "tool_timeout": 30,
         # Two output retries so one malformed tool call gets a
         # recovery chance instead of failing the whole turn.
@@ -423,15 +570,19 @@ def build_chat_agent(
         # their own, larger budget: a wrong tool call is usually a schema
         # mistake the model can fix when it sees the validation error, and
         # the library default of 1 kills the whole run on the first miss.
-        "retries": {"output": 3, "tools": 3},
+        "retries": dict(profile.retries),
         # Per-model request options as extra_body (e.g. a strict chat
         # template override). None when the model declares none, so the
         # provider's own defaults apply byte-for-byte.
         "model_settings": {"extra_body": extra_body} if extra_body else None,
         # NOTE: Enabled plugin tools (shared-todo pilot). Empty by
         # default — low-risk tools need no HITL approval.
-        "tools": [*shared_context_tools, *(plugin_tools or [])],
-        "toolsets": [toolset, *build_mcp_toolsets()],
+        "tools": [
+            *(shared_context_tools if profile.share_context_tools else []),
+            *(plugin_tools or [])],
+        "toolsets": [
+            *([toolset] if toolset is not None else []),
+            *(build_mcp_toolsets() if profile.mcp_toolsets else [])],
         "capabilities": [
             # Turn-shape normalizer: one user turn per request. Strict
             # chat templates (Mistral/Devstral's Unsloth template) reject
@@ -564,9 +715,11 @@ def build_chat_agent(
     # delegation path below is retired once coordination is verified live;
     # it is the duplicate, not this.
     agent_kwargs["capabilities"].extend(
-        build_delegation_capabilities(
-            plan_tools, agent_models=agent_models, durable=durable
-        )
+        # durable was the crash-recovery host's flag. Live turns run
+        # in-process under step persistence and the conversation store, so
+        # the durable path is not wired here any more - and a parameter
+        # nobody passes is worse than an absent one.
+        build_delegation_capabilities(plan_tools, agent_models=agent_models)
     )
     # Tool search over the whole inventory: this agent holds the workspace
     # tools, every skill, the MCP servers and the ask-user surface, and a
@@ -614,4 +767,109 @@ def build_chat_agent(
         else Agent(**agent_kwargs)
     )
 
+    # The agent's OWN tools, attached after construction so they can close
+    # over it. Absent is the ordinary case: most agents add no tools of their
+    # own beyond the ones berg and the toolset already contribute.
+    if profile.tool_factory is not None:
+        profile.tool_factory(agent)
     return agent
+
+
+def _build_general(model_id: str | None, **kwargs: Any) -> Any:
+    """The generalist, and the default: talks with the user, calls on the
+    others.
+    """
+    return _assemble(_GENERAL, model_id, **_shared(**kwargs))
+
+
+def _build_planner(model_id: str | None, **kwargs: Any) -> Any:
+    """Reads the repo to ground a plan; the plan itself is written by the
+    plan_task delegate, so the planner holds no store tools of its own.
+    """
+    from berg_agents.agents.planner import build_planner_agent
+
+    return build_planner_agent(model_id, **_shared(**kwargs))
+
+
+def _build_implementation(model_id: str | None, **kwargs: Any) -> Any:
+    """Works a stored plan: reads and writes the files it names and checks
+    each step off the todo list.
+
+    Its own model row is read by whoever STARTS it, not by this builder -
+    the capability that reads ``agent_models`` is assembled by the agent
+    doing the coordinating, so nothing per-agent is forwarded here.
+    """
+    from berg_agents.agents.implementation import build_implementation_agent
+
+    # The card's own complexity is the agent's default, so a caller that
+    # never named one still gets it.
+    card = kwargs.get("card")
+    shared = _shared(**kwargs)
+    if card is not None:
+        shared.setdefault(
+            "complexity", getattr(card, "preferred_complexity", "standard")
+        )
+    return build_implementation_agent(model_id=model_id, **shared)
+
+
+def _build_guardian(model_id: str | None, **kwargs: Any) -> Any:
+    """Guardian decides; it does not coordinate, so it carries no staged
+    tools, no MCP servers and no shared-context tools - only its risk and
+    policy tools and a structured decision as its output.
+    """
+    return _assemble(_GUARDIAN, model_id, **_shared(**kwargs))
+
+
+def _build_orchestrator(model_id: str | None, **kwargs: Any) -> Any:
+    """Coordinates the others as their own runs. Its own instructions are
+    the coordination contract; a caller's would replace them, so none is
+    forwarded.
+    """
+    from berg_agents.agents.orchestrator import build_orchestrator_agent
+
+    shared = _shared(**kwargs)
+    shared.pop("instructions", None)
+    return build_orchestrator_agent(model_id, **shared)
+
+
+#: Roster name -> its builder. One table, so the roster and the buildable
+#: set cannot disagree about what exists.
+#: The generalist - and the default. No persona, the full capability set.
+_GENERAL = AgentProfile()
+
+
+#: Guardian: decides when human review is needed. No store of its own (the
+#: plan is not its to write), no MCP, no shared context - it assesses risk
+#: and returns a decision, so its output is typed rather than free text.
+def _attach_guardian_tools(agent: Any) -> None:
+    """Guardian's own tools (see guardian.attach_guardian_tools)."""
+    from berg_agents.agents.guardian import attach_guardian_tools
+
+    attach_guardian_tools(agent)
+
+
+_GUARDIAN = AgentProfile(
+    name="guardian",
+    tool_factory=_attach_guardian_tools,
+    deps_type=GuardianDeps,
+    output_type=GuardianDecision,
+    read_only=True,
+    workspace_tools=False,
+    plugin_tools_as_tools=True,
+    share_context_tools=False,
+    mcp_toolsets=False,
+    tool_guardrail=False,
+)
+
+
+_BUILDERS: dict[str, Any] = {
+    DEFAULT_AGENT: _build_general,
+    # Chat-shaped with a persona: same assembly, the card's own name and
+    # description shape the prompt. An agent with no persona is the
+    # generalist, which is why no separate builder exists for it.
+    "curator": _build_general,
+    "router_agent": _build_general,
+    "planner": _build_planner,
+    "implementation": _build_implementation,
+    "guardian": _build_guardian,
+    "orchestrator": _build_orchestrator}

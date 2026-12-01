@@ -126,8 +126,8 @@ class Harness:
         # roster is what every agent in it can be chosen from - including
         # the one a fresh chat already runs as.
         self._agents: dict[str, Any] = {
-            "chat": AgentCard(
-                name="chat",
+            "general": AgentCard(
+                name="general",
                 description=(
                     "The default chat agent: talks with the user and "
                     "calls on the others when the work needs them"
