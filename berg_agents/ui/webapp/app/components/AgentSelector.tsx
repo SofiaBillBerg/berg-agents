@@ -124,7 +124,7 @@ export default function AgentSelector({
       title={
         active
           ? `Active agent: ${active} - next message routes to it`
-          : "Default chat agent"
+          : "General"
       }
       value={shown}
       onChange={(e) => onChange(e.target.value)}

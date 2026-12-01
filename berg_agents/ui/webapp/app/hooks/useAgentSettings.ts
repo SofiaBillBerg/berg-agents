@@ -37,24 +37,29 @@ export interface AgentSettingsDraft {
   rows: AgentModelRow[];
   /** The catalog the dropdown searches. */
   catalog: { name: string; model: string }[];
+  /** Whether other agents in this project may message this session. */
+  discoverable: boolean;
 }
 
 const EMPTY: AgentSettingsDraft = {
   activeAgent: "",
   models: {},
   rows: EMPTY_ROWS,
-  catalog: []};
+  catalog: [],
+  discoverable: true};
 
 function toDraft(data: {
   activeAgent: string;
   agents: AgentModelRow[];
   models: { name: string; model: string }[];
+  discoverable: boolean;
 }): AgentSettingsDraft {
   return {
     activeAgent: data.activeAgent,
     models: Object.fromEntries(data.agents.map((row) => [row.id, row.model])),
     rows: data.agents,
-    catalog: data.models};
+    catalog: data.models,
+    discoverable: data.discoverable};
 }
 
 /**
@@ -72,6 +77,8 @@ export function useAgentSettings(sessionId: string | null): {
   setModel: (agentId: string, model: string) => void;
   /** Point this conversation at another agent. */
   setActiveAgent: (agentId: string) => void;
+  /** Open or close this session to other agents' messages. */
+  setDiscoverable: (discoverable: boolean) => void;
   /** Write only what changed, then refresh what the record holds. */
   save: () => Promise<void>;
 } {
@@ -117,6 +124,12 @@ export function useAgentSettings(sessionId: string | null): {
         { revalidate: false },
       );
     },
+    setDiscoverable: (discoverable) => {
+      void mutate(
+        (prev: typeof data) => (prev ? { ...prev, discoverable } : prev),
+        { revalidate: false },
+      );
+    },
     save: async () => {
       if (!current || !data) return;
       const changed: Record<string, string> = {};
@@ -127,11 +140,19 @@ export function useAgentSettings(sessionId: string | null): {
         }
       }
       const agentChanged = draft.activeAgent !== data.activeAgent;
-      if (Object.keys(changed).length === 0 && !agentChanged) return;
+      const consentChanged = draft.discoverable !== data.discoverable;
+      if (
+        Object.keys(changed).length === 0 &&
+        !agentChanged &&
+        !consentChanged
+      ) {
+        return;
+      }
       setSaving(true);
       try {
         await storeAgentSettings(current, {
           ...(agentChanged ? { activeAgent: draft.activeAgent } : {}),
+          ...(consentChanged ? { discoverable: draft.discoverable } : {}),
           agents: changed});
         // Re-read the record: what it holds is the truth the next turn
         // runs under, so the drawer shows what was saved rather than

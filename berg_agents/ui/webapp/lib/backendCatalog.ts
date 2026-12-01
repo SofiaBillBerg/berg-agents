@@ -186,6 +186,8 @@ export interface AgentSettings {
   agents: AgentModelRow[];
   /** The provider/model catalog the model dropdown searches. */
   models: { name: string; model: string }[];
+  /** Whether other agents in this project may message this session. */
+  discoverable: boolean;
 }
 
 /** Read one conversation's agent settings in a single request. */
@@ -200,13 +202,17 @@ export async function fetchAgentSettings(
     active_agent?: unknown;
     agents?: unknown;
     models?: unknown;
+    discoverable?: unknown;
   };
   return {
     activeAgent: typeof data.active_agent === "string" ? data.active_agent : "",
     agents: Array.isArray(data.agents) ? (data.agents as AgentModelRow[]) : [],
     models: Array.isArray(data.models)
       ? (data.models as { name: string; model: string }[])
-      : []};
+      : [],
+    // Absent means accepting, the server's default: a session nobody has
+    // been asked has refused nothing.
+    discoverable: data.discoverable !== false};
 }
 
 /**
@@ -225,6 +231,7 @@ export async function storeAgentSettings(
   change: {
     activeAgent?: string;
     agents?: Record<string, string>;
+    discoverable?: boolean;
   },
 ): Promise<void> {
   const body: Record<string, unknown> = {};
@@ -232,6 +239,11 @@ export async function storeAgentSettings(
     body.active_agent = change.activeAgent;
   }
   if (change.agents !== undefined) body.agents = change.agents;
+  // Consent rides the same save: omitted leaves the recorded value alone,
+  // so changing a model can never re-open or close the session to its peers.
+  if (change.discoverable !== undefined) {
+    body.discoverable = change.discoverable;
+  }
   await fetch(
     `${API_BASE}/api/sessions/${encodeURIComponent(sessionId)}/selection`,
     {

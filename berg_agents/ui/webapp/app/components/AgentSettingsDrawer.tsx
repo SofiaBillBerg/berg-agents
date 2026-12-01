@@ -26,6 +26,7 @@ import { RiCheckLine, RiCloseLine, RiSettings3Line } from "@remixicon/react";
 import { useAgentSettings } from "@/app/hooks/useAgentSettings";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Switch } from "@/components/ui/switch";
 import {
   Drawer,
   DrawerClose,
@@ -92,7 +93,7 @@ function ActiveAgentPicker({
         <Select
           aria-label="Agent this chat runs as"
           className="w-56 text-xs"
-          placeholder="Default chat agent"
+          placeholder="General"
           selectedKey={active || null}
           onSelectionChange={(key) => {
             if (key == null) return;
@@ -236,8 +237,14 @@ function AgentRow({
 }
 
 export function AgentSettingsDrawer({ sessionId }: AgentSettingsDrawerProps) {
-  const { draft, error, saving, setModel, setActiveAgent, save } =
-    useAgentSettings(sessionId);
+  const {
+    draft,
+    error,
+    saving,
+    setModel,
+    setActiveAgent,
+    setDiscoverable,
+    save} = useAgentSettings(sessionId);
   const [open, setOpen] = React.useState(false);
   const rows = draft.rows;
 
@@ -313,6 +320,21 @@ export function AgentSettingsDrawer({ sessionId }: AgentSettingsDrawerProps) {
                 needs a key you have not configured will not appear until its
                 provider does.
               </p>
+              {/* This session's own consent. Off, and no other agent in
+                  this project can message it - the peer list drops it and a
+                  send to it is refused, so the switch is the boundary rather
+                  than a hint. */}
+              <label className="flex items-center justify-between gap-3 border-t py-3">
+                <span className="text-xs">
+                  Make this session discoverable for other agents
+                </span>
+                <Switch
+                  aria-label="Make this session discoverable for other agents"
+                  isSelected={draft.discoverable}
+                  size="sm"
+                  onChange={setDiscoverable}
+                />
+              </label>
             </>
           )}
         </div>
