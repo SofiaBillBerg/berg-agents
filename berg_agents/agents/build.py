@@ -318,9 +318,27 @@ def build_agent(
 
     builder = _BUILDERS.get(agent or DEFAULT_AGENT)
     if builder is None:
-        raise NotImplementedError(
-            f"{agent!r} is not a buildable agent: known agents are "
-            f"{', '.join(sorted(_BUILDERS))}"
+        # Not a built-in. A user-installed agent is the remaining case, and
+        # it is resolved by NAME through this same entry point - which is
+        # what "an installed agent is just as valid as general" has to mean.
+        # Without it the agent appeared in the roster and the selector, and
+        # then failed here with "not a buildable agent": selectable, but not
+        # buildable. Every path that reaches for an agent by name would hit
+        # that wall.
+        spec = _spec_for(agent)
+        if spec is None:
+            raise NotImplementedError(
+                f"{agent!r} is not a buildable agent: known agents are "
+                f"{', '.join(sorted(_BUILDERS))}"
+            )
+        return _build_general(
+            model_id,
+            root_dir=root_dir,
+            session_id=session_id,
+            instructions=instructions,
+            spec=spec,
+            plugin_tools=plugin_tools,
+            capabilities=capabilities,
         )
     return builder(
         model_id,
@@ -972,6 +990,30 @@ def _drop_spec_declared(
     return {
         key: value for key, value in agent_kwargs.items() if key not in drop
     }
+
+
+def _spec_for(agent: str | None) -> Any | None:
+    """A user-installed agent's spec, by name - or None for a built-in.
+
+    Reads the spec directories the server reads, so the ONE entry point
+    answers for a user's agent exactly as it does for a built-in: no
+    second lookup, no caller that has to know which kind of agent it is
+    holding.
+
+    :param agent: The agent name to look up.
+    :return: The ``AgentSpec``, or None when no spec declares this name.
+    """
+    if not agent:
+        return None
+    try:
+        from berg_agents.agent_utilities import specs
+
+        for spec_agent in specs.load_specs() + specs.load_profile_specs():
+            if spec_agent.name == agent:
+                return spec_agent.spec
+    except Exception as exc:  # ruff: ignore[blind-except] - naming only
+        logger.debug("spec lookup for %s failed: %s", agent, exc)
+    return None
 
 
 def _build_general(model_id: str | None, **kwargs: Any) -> Any:

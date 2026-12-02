@@ -275,6 +275,32 @@ def _iter_model_kwargs(
     return resolved
 
 
+def _is_prefixed(provider: str, model_id: str, asked: str) -> bool:
+    """Whether *asked* is this provider's prefixed spelling of *model_id*.
+
+    Two spellings of one model exist in practice, and both have to work:
+
+    * the key as the config writes it (``gemma-4-31b-it``, or a key that
+      already carries its prefix like ``logfare/auto``), and
+    * ``provider/model`` - the spelling the UI shows a user, in the header
+      as ``provider (model)`` and in the model picker.
+
+    Matching only the config's own key made the second fail whenever the
+    key happened to be bare: ``logfare/auto`` resolved because that is
+    literally its key, while ``logfare/gemma-4-31b-it`` did not, because
+    its key is bare. So whether a user's spelling worked depended on how
+    the config was typed rather than on what they meant - and a spec
+    written from the UI's own display failed with "not declared in any
+    provider block".
+
+    :param provider: The provider block being considered.
+    :param model_id: The key as the config declares it.
+    :param asked: The id the caller resolved.
+    :return: True when *asked* is the prefixed spelling of this model.
+    """
+    return asked == f"{provider}/{model_id}"
+
+
 def resolve_model(
     model_id: str | None, cfg: dict[str, Any] | None = None
 ) -> dict[str, Any]:
@@ -296,7 +322,7 @@ def resolve_model(
 
     if model_id:
         for (pname, mid), kwargs in table.items():
-            if mid == model_id:
+            if mid == model_id or _is_prefixed(pname, mid, model_id):
                 display = kwargs.pop("_display_name", None)
                 return {
                     "model": mid,
