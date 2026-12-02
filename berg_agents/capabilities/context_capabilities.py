@@ -64,7 +64,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 logger = logging.getLogger(__name__)
 
@@ -116,6 +116,243 @@ def _fallback_context_window() -> int | None:
     except Exception as exc:  # Defensive: compaction must never break.
         logger.debug("context_window config unreadable: %s", exc)
     return None
+
+
+#: Where a model's own context window is declared in its provider block:
+#: ``providers.<name>.models.<model id>.limit.context``.
+_LIMIT_KEY = "limit"
+_CONTEXT_LIMIT_KEY = "context"
+#: The model's output ceiling in the same block. Read with the window so
+#: the declared block is read faithfully, but NOT consumed by compaction
+#: (see `_model_context_window`).
+_OUTPUT_LIMIT_KEY = "output"
+
+
+class ModelLimit(NamedTuple):
+    """A model's declared ``limit`` block, both fields, as written.
+
+    The two numbers mean different things and are NOT interchangeable:
+
+    * ``context`` is the window the model can carry in one request, the
+      INGOING side - how much history can be sent before anything has to
+      give. This is what compaction resolves its fraction against.
+    * ``output`` is the ceiling on what the model can EMIT in one
+      response, the OUTGOING side. Gemma can hold 262144 but can only
+      produce 16384.
+
+    Reading them as a pair (rather than a bare tuple) is what keeps the
+    two from being swapped: a plain ``(int, int)`` reads as two contexts,
+    which is how a correct reading came to look like a wrong one.
+    """
+
+    #: The declared context window in tokens, or None when absent.
+    context: int | None
+
+    #: The declared output ceiling in tokens, or None when absent.
+    output: int | None
+
+
+def _model_limit(model_id: str | None) -> ModelLimit | None:
+    """The ``limit`` block THIS model declares, both fields, or None.
+
+    An openai-compatible endpoint's window cannot be read from the
+    runtime - there is no local ``num_ctx`` to ask, and the pricing
+    registry does not know a deployment's alias - so the harness falls
+    back to the config's global number and the gauge reports
+    ``resolved: false``, a guess that says so. For a model whose limits
+    are declared in config, that guess is unnecessary.
+
+    Declaring them is opt-in, model by model, exactly as pydantic-ai's
+    agent specs allow, so nothing changes for a model that has not.
+
+    :param model_id: The model this agent runs on, or None.
+    :return: The declared limits, or None when the model declares no
+        ``limit`` block at all (or none was named).
+    """
+    if not model_id:
+        return None
+    try:
+        from berg_agents.config.settings import get_settings
+
+        entry = _models_by_id(get_settings()).get(model_id)
+    except Exception as exc:  # Defensive: compaction must never break.
+        logger.debug("model limit unreadable for %s: %s", model_id, exc)
+        return None
+    if not isinstance(entry, dict):
+        return None
+    limit = entry.get(_LIMIT_KEY)
+    if not isinstance(limit, dict):
+        return None
+    return ModelLimit(
+        _positive_int(limit.get(_CONTEXT_LIMIT_KEY)),
+        _positive_int(limit.get(_OUTPUT_LIMIT_KEY)),
+    )
+
+
+def _positive_int(raw: Any) -> int | None:
+    """A config number as a positive int, or None when it is not one.
+
+    Accepts a numeric string too, so config stays forgiving - a window
+    written as ``"262144"`` reads the same as ``262144``. Anything else
+    (zero, negative, a word, missing) is None, which callers treat as
+    "not declared" rather than as a value.
+
+    :param raw: The raw config value.
+    :return: The positive int, or None.
+    """
+    if isinstance(raw, bool):  # a bool is an int in Python; not a window
+        return None
+    if isinstance(raw, int) and raw > 0:
+        return raw
+    if isinstance(raw, str) and raw.strip().isdigit():
+        value = int(raw.strip())
+        return value if value > 0 else None
+    return None
+
+
+def _model_context_window(model_id: str | None) -> int | None:
+    """The context window THIS model declares - the compaction input.
+
+    One number, taken from the model's ``limit.context``: how much
+    history the model can carry in one request. That is the ONLY limit
+    compaction consumes.
+
+    ``limit.output`` is deliberately NOT passed here. It is the ceiling
+    on what the model can EMIT - Gemma holds 262144 but produces 16384 -
+    and compaction's token budget is a different quantity entirely:
+    feeding the output ceiling in made compaction escalate after a
+    fraction of the real window, which is the opposite of what a
+    declared context is for.
+
+    :param model_id: The model this agent runs on, or None.
+    :return: The declared context window in tokens, or None when this
+        model declares no ``limit.context``.
+    """
+    limit = _model_limit(model_id)
+    return limit.context if limit is not None else None
+
+
+def _models_by_id(settings: Any) -> dict[str, Any]:
+    """Every model entry in config, under every id it answers to.
+
+    Two spellings of one model exist and BOTH must resolve: the config
+    declares ``gemma-4-31b-it`` under its provider's ``models`` map,
+    while the id the agent actually runs on is the provider-prefixed
+    ``logfare/gemma-4-31b-it`` - that is what the selection carries and
+    what reaches this lookup. Indexing only the config's own spelling
+    made every lookup miss, which read as "the code does not read the
+    config" when it was reading the wrong key: observed with a config
+    that declares a window and a lookup that answered ``None``.
+
+    A model is therefore indexed under its bare name AND under
+    ``<provider>/<name>`` for the block that declares it, so either
+    spelling finds it.
+
+    :param settings: The loaded settings object.
+    :return: ``{model_id: entry}`` across every provider block.
+    """
+    found: dict[str, Any] = {}
+    providers = settings.model_dump().get("providers") or {}
+    if not isinstance(providers, dict):
+        return found
+    for provider_name, block in providers.items():
+        if not isinstance(block, dict):
+            continue
+        models = block.get("models")
+        if not isinstance(models, dict):
+            continue
+        for model_id, entry in models.items():
+            name = str(model_id)
+            found[name] = entry
+            # The provider-prefixed spelling the agent runs under.
+            found[f"{provider_name}/{name}"] = entry
+    return found
+
+
+def _declared_window_for(model_id: str) -> int | None:
+    """Look the model's declared window up in the providers block.
+
+    Split out of :func:`_model_context_window` so that function stays a
+    small guarded read: the guards belong at the edge, the lookup in its
+    own body, and a raise inside the lookup is handled identically to a
+    raise anywhere else in the chain.
+
+    :param model_id: The model to look up.
+    :return: The declared window in tokens, or None when none is declared.
+    """
+    try:
+        from berg_agents.config.settings import get_settings
+
+        models = _models_by_id(get_settings())
+    except Exception as exc:  # Defensive: compaction must never break.
+        logger.debug(
+            "model context window unreadable for %s: %s", model_id, exc
+        )
+        return None
+    entry = models.get(model_id)
+    if not isinstance(entry, dict):
+        return None
+    limit = entry.get(_LIMIT_KEY)
+    if not isinstance(limit, dict):
+        return None
+    raw = limit.get(_CONTEXT_LIMIT_KEY)
+    if isinstance(raw, int) and raw > 0:
+        return raw
+    # A numeric string keeps config forgiving.
+    if isinstance(raw, str) and raw.strip().isdigit():
+        value = int(raw.strip())
+        return value if value > 0 else None
+    return None
+
+
+class ContextWindow(NamedTuple):
+    """The two window numbers, NAMED, because two bare ints lie.
+
+    Returning a plain ``(int, int)`` made the pair read as
+    ``(context, output)`` - the same shape a model's ``limit`` block has -
+    so a correct answer looked like a wrong one: a model whose config
+    says ``context: 262144, output: 16384`` appeared to have a 262144
+    output. Neither number is output, and one of them is not this
+    model's window at all, so the shape must say which is which rather
+    than leaving the reader to guess from position.
+    """
+
+    #: The GLOBAL fallback from ``context_window.fallback``: the guess
+    #: used when the request model cannot be resolved at all.
+    fallback: int
+
+    #: THIS model's declared ``limit.context``, or None when it has
+    #: declared none - in which case the harness's own resolution runs
+    #: and this is an override it will not apply.
+    model_window: int | None
+
+
+def _window_for(model_id: str | None) -> ContextWindow:
+    """The window compaction should use, and whether it is per-model.
+
+    Two numbers, two meanings, kept APART on purpose:
+
+    * ``fallback`` is the config's GLOBAL ``context_window.fallback`` —
+      the guess used when the request model cannot be resolved at all;
+    * ``model_window`` is THIS model's declared ``limit.context`` — the
+      real window, used instead of guessing.
+
+    They are not the same setting and must not be merged: reading a
+    model's declared window is additive, so a model that declares one
+    changes how compaction resolves WITHOUT redefining what the global
+    fallback means. Collapsing them (returning the declared window as
+    both) looked tidier and silently rewrote the other setting - the
+    gauge would have reported a model-specific number as the global
+    fallback, and a sub-agent or a second model in the same turn would
+    have inherited a window declared for someone else.
+
+    :param model_id: The model this agent runs on.
+    :return: The global fallback and this model's declared window (None
+        when it declares none).
+    """
+    return ContextWindow(
+        _configured_fallback(), _model_context_window(model_id)
+    )
 
 
 #: Fraction of the context window at which escalation kicks in.
@@ -181,7 +418,7 @@ def _decision_api_origin(raw_url: str) -> str:
     return f"{parts.scheme}://{parts.netloc}"
 
 
-def _relevance_tier() -> list[Any]:
+def _relevance_tier(window: ContextWindow) -> list[Any]:
     """The ``RelevanceCompaction`` tier, or [] when no judge is configured.
 
     Judged compaction sits between the cheap no-LLM tiers and the
@@ -198,11 +435,14 @@ def _relevance_tier() -> list[Any]:
     try:
         from pydantic_ai_harness.compaction import RelevanceCompaction
 
+        fallback_window = window.fallback
+        model_window = window.model_window
         return [
             RelevanceCompaction(
                 decision_model,
                 max_fraction=_TARGET_FRACTION,
-                fallback_context_window=_configured_fallback(),
+                context_window=model_window,
+                fallback_context_window=fallback_window,
                 # Reduce rather than summarize when the judge is the only
                 # entropy-free tool available; the SummarizingCompaction
                 # tier above still runs afterward if more is needed.
@@ -325,8 +565,14 @@ def build_compaction() -> Any:
     return None
 
 
-def build_compaction_capabilities() -> list[Any]:
+def build_compaction_capabilities(model_id: str | None = None) -> list[Any]:
     """Build tiered compaction plus usage reporting (never raises).
+
+    :param model_id: The model the agent runs on. Its DECLARED context
+        window (``providers.<name>.models.<id>.limit.context``) becomes
+        the authoritative window for the fraction triggers, so a
+        deployment the harness cannot read a window from still compacts
+        against a real number instead of a global guess.
 
     Tiers run cheap-to-expensive and the orchestrator re-measures after
     each, stopping as soon as the history fits the budget:
@@ -355,6 +601,7 @@ def build_compaction_capabilities() -> list[Any]:
     :return: Zero or more ``AbstractCapability`` instances, ordered
         compaction-first.
     """
+    window = _window_for(model_id)
     capabilities: list[Any] = []
     try:
         from pydantic_ai_harness.compaction import (
@@ -383,7 +630,7 @@ def build_compaction_capabilities() -> list[Any]:
                         DeduplicateFileReads(file_key=_workspace_file_key),
                         ClearToolResults(max_tokens=1, keep_pairs=3),
                         ClampOversizedMessages(max_part_tokens=40_000),
-                        *(_relevance_tier() or []),
+                        *(_relevance_tier(window) or []),
                         SummarizingCompaction(
                             # Inherits the running agent's model; reached
                             # only when cheaper tiers fall short.
@@ -396,7 +643,8 @@ def build_compaction_capabilities() -> list[Any]:
                     # and a 1M one alike. The fallback covers local
                     # endpoints the pricing registry does not know.
                     target_fraction=_TARGET_FRACTION,
-                    fallback_context_window=_configured_fallback(),
+                    context_window=window.model_window,
+                    fallback_context_window=window.fallback,
                 ),
                 # Emergency last resort: trim to the newest turns with
                 # no model call, so an errored summarization degrades to
@@ -410,7 +658,8 @@ def build_compaction_capabilities() -> list[Any]:
             # Trigger at the same fraction the tiers target; resolved
             # against the model's window with the same local fallback.
             max_fraction=_TARGET_FRACTION,
-            fallback_context_window=_configured_fallback(),
+            context_window=window.model_window,
+            fallback_context_window=window.fallback,
         )
 
         # Ordering is load-bearing:
@@ -434,11 +683,25 @@ def build_compaction_capabilities() -> list[Any]:
                 max_per_run=_COMPACT_MAX_PER_RUN,
             ),
             ReportContextUsage(
-                fallback_context_window=_configured_fallback(),
+                # The gauge must resolve the SAME window the compaction
+                # strategy does, or it reports a different number than the
+                # one being compacted against - and a model that DECLARES
+                # its window in config still gets "resolved: false, this
+                # percentage is a guess", which is what the context bar
+                # showed: 0, on a session that plainly had context.
+                context_window=window.model_window,
+                fallback_context_window=window.fallback,
                 id="chat-report_context_usage",
             ),
             WarnNearLimits(
-                max_context_fraction=0.9, id="chat-warn_near_limits"
+                max_context_fraction=0.9,
+                # The same declared window the strategy and the gauge
+                # use: a warn that resolved a different number would
+                # tell the model to wrap up at a threshold nothing else
+                # agrees with.
+                context_window=window.model_window,
+                fallback_context_window=window.fallback,
+                id="chat-warn_near_limits",
             )])
     except Exception as exc:
         logger.warning("Compaction capabilities unavailable: %s", exc)
@@ -557,7 +820,9 @@ def build_persistence_capabilities(root_dir: Path) -> list[Any]:
     return capabilities
 
 
-def build_context_capabilities(root_dir: Path) -> list[Any]:
+def build_context_capabilities(
+    root_dir: Path, model_id: str | None = None
+) -> list[Any]:
     """All context capabilities for the chat agent (never raises).
 
     Order is load-bearing: compaction first (it rewrites history
@@ -569,7 +834,7 @@ def build_context_capabilities(root_dir: Path) -> list[Any]:
     :return: Ready-to-attach capability list (possibly empty).
     """
     capabilities: list[Any] = []
-    capabilities.extend(build_compaction_capabilities())
+    capabilities.extend(build_compaction_capabilities(model_id))
     memory = build_memory_capability(root_dir)
     if memory is not None:
         capabilities.append(memory)

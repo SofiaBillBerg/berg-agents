@@ -358,6 +358,13 @@ def _shared(**kwargs: Any) -> dict[str, Any]:
         "active_agent_description",
         "cfg",
         "complexity",
+        # A user-installed agent's own spec. Absent from this list, the
+        # spec stopped here: _assemble never saw it, so Agent.from_spec
+        # was never reached, and every field the spec declared beyond
+        # name/model/instructions - retries, model_settings,
+        # tool_timeout, end_strategy, output - was silently dropped.
+        # That is the whole of why a spec agent felt vanilla.
+        "spec",
     )
     return {
         name: kwargs[name] for name in wanted if kwargs.get(name) is not None
@@ -697,7 +704,13 @@ def _assemble(
             # compaction rewrites history persistently while Memory's
             # injected block is request-only.
             *(
-                build_context_capabilities(Path(root_dir))
+                # The model this agent runs on, so compaction's fraction
+                # triggers resolve against the window that model DECLARES
+                # in config (providers.<name>.models.<id>.limit.context)
+                # instead of the global fallback, which is wrong for
+                # every model at once and leaves the gauge reporting
+                # "resolved: false - this number is a guess".
+                build_context_capabilities(Path(root_dir), model_id)
                 if profile.context_capabilities
                 else []
             ),
@@ -886,8 +899,16 @@ def _assemble(
     # from_spec takes the spec first and merges the spec's own
     # capabilities with berg's list above; the model is always berg's
     # provider-registry instance, never a provider-name string.
+    # A spec's own choices win over berg's defaults for the same field:
+    # the spec is the source of the agent's decisions. Folded into one
+    # expression so _assemble keeps a single construction site.
+    kwargs_for_construction = (
+        _drop_spec_declared(spec, agent_kwargs)
+        if spec is not None
+        else agent_kwargs
+    )
     agent = (
-        Agent.from_spec(spec, **agent_kwargs)
+        Agent.from_spec(spec, **kwargs_for_construction)
         if spec is not None
         else Agent(**agent_kwargs)
     )
@@ -898,6 +919,59 @@ def _assemble(
     if profile.tool_factory is not None:
         profile.tool_factory(agent)
     return agent
+
+
+#: The fields berg always passes, and the spec field each one stands for.
+#: The spec's own spelling wins when it declared the field; berg's value
+#: is the default for every agent that declared none. Only fields berg
+#: actually passes are listed - a field it never passes needs no guard,
+#: and adding one would be a second place to keep in step.
+_SPEC_FIELD_TO_BUILDER_ARG: dict[str, str] = {
+    "retries": "retries",
+    "model_settings": "model_settings",
+    "tool_timeout": "tool_timeout",
+    "end_strategy": "end_strategy",
+    "deps_schema": "deps_type",
+    "output_schema": "output_type",
+    "instructions": "instructions"}
+
+
+def _drop_spec_declared(
+    spec: Any, agent_kwargs: dict[str, Any]
+) -> dict[str, Any]:
+    """The builder's kwargs, minus the ones this spec already declared.
+
+    A spec that writes ``retries: 5`` means five. berg's ``retries`` is
+    the default for agents with no opinion of their own, so it must not
+    be passed over the top of a declared one - and it must still be
+    passed for everything else, or berg's defaults stop applying to
+    agents that never declared a field.
+
+    :param spec: The spec being built from.
+    :param agent_kwargs: The builder's kwargs, to be filtered.
+    :return: The kwargs with the spec's declared fields removed.
+    """
+    try:
+        # ``model_fields_set`` is the current name; the old
+        # ``__fields_set__`` is deprecated and warned on every call, and
+        # a deprecated attribute in the build path is a future breakage.
+        declared = set(
+            getattr(spec, "model_fields_set", None)
+            or getattr(spec, "__fields_set__", None)
+            or ()
+        )
+    except Exception:  # ruff: ignore[blind-except] - no fields, keep all
+        return agent_kwargs
+    drop = {
+        arg
+        for spec_field, arg in _SPEC_FIELD_TO_BUILDER_ARG.items()
+        if spec_field in declared and arg in agent_kwargs
+    }
+    if not drop:
+        return agent_kwargs
+    return {
+        key: value for key, value in agent_kwargs.items() if key not in drop
+    }
 
 
 def _build_general(model_id: str | None, **kwargs: Any) -> Any:

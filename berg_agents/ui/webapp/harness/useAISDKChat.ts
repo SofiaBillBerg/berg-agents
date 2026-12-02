@@ -515,6 +515,33 @@ export function useAISDKChat(): UseAISDKChatReturn {
   // effect only ever rejects approvals, it never re-sends.
   const lastSentTextRef = useRef<string | null>(null);
 
+  // A send that never went out loses its words twice over: the box was
+  // cleared when the send was issued, and if the turn fails before the
+  // message enters the conversation the text is nowhere - not in the
+  // transcript, not in the box. The user then retypes a message they
+  // already wrote, which reads as the app eating their input. Hand the
+  // text back, and only when it really is lost: an error AND no user
+  // message in the list carrying it. When the message DID reach the
+  // transcript, restoring it would duplicate it, so that case is
+  // excluded rather than assumed.
+  //
+  // Reading the SDK's error here is an adjustment from an external
+  // system, the documented use of an effect - not a render sync.
+  useEffect(() => {
+    const lost = lastSentTextRef.current;
+    if (!lost || !error) return;
+    const stillThere = uiMessages.some(
+      (m) =>
+        m.role === "user" &&
+        (m.parts ?? []).some((p) => p.type === "text" && p.text === lost),
+    );
+    if (stillThere) return;
+    // Handed back once: a second appearance of the same error would
+    // overwrite whatever the user has started typing since.
+    lastSentTextRef.current = null;
+    setInput(lost);
+  }, [error, uiMessages, setInput]);
+
   // handleInputChange for a textarea/input - reads e.target.value.
   const handleInputChange = (
     e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>,
