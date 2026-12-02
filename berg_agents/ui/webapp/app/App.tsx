@@ -377,10 +377,28 @@ function ChatContent() {
           {sessionTitle && (
             <span
               className="truncate text-xs text-muted-foreground max-w-64"
-              title={`Session: ${sessionTitle}${sessionId ? ` (${sessionId.slice(0, 8)})` : ""}`}
+              title={`Session: ${sessionTitle}${sessionId ? ` (${sessionId}…)` : ""}`}
             >
               {sessionTitle}
             </span>
+          )}
+          {/* The session's id, in full, one click away. It is the address
+              of this conversation - what every diagnostic, every curl and
+              every log line names - so it belongs on screen rather than in
+              DevTools. The whole header used to carry it only truncated in
+              a tooltip, which meant a user asking "which session is this?"
+              had to dig it out of the browser's storage. */}
+          {sessionId && (
+            <button
+              className="shrink-0 rounded px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
+              title={`Session id — click to copy\n${sessionId}`}
+              type="button"
+              onClick={() => {
+                void navigator.clipboard?.writeText(sessionId);
+              }}
+            >
+              {sessionId.slice(0, 8)}… ⧉
+            </button>
           )}
           {/* Status lives inline in the title row so the transcript
               keeps the pixels (was its own row before). */}

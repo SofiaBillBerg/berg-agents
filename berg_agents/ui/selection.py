@@ -125,16 +125,33 @@ def read_selection(root_dir: str | Path | None = None) -> dict[str, str]:
         to configuration.
     """
     for path in _selection_paths(root_dir):
-        if not path.is_file():
-            continue
-        try:
-            raw: Any = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        chosen = _coerce_map(raw)
+        chosen, _active = _read_file(path)
         if chosen:
             return chosen
     return {}
+
+
+def _read_file(path: Path) -> tuple[dict[str, str], str | None]:
+    """One selection file as ``(agents, active_agent)``.
+
+    Both halves are read together because both are written together: a
+    writer that read only one would rebuild the file without the other.
+
+    :param path: The file to read.
+    :return: The agent->model map and the active agent, either empty
+        when the file holds none of them.
+    """
+    if not path.is_file():
+        return {}, None
+    try:
+        raw: Any = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}, None
+    if not isinstance(raw, dict):
+        return {}, None
+    agent = raw.get("active_agent")
+    active = str(agent).strip() if isinstance(agent, str) else None
+    return _coerce_map(raw), (active or None)
 
 
 def read_active_agent(root_dir: str | Path | None = None) -> str | None:
@@ -150,17 +167,64 @@ def read_active_agent(root_dir: str | Path | None = None) -> str | None:
     :return: The agent id, or None when the default chat agent applies.
     """
     for path in _selection_paths(root_dir):
-        if not path.is_file():
-            continue
-        try:
-            raw: Any = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if isinstance(raw, dict) and raw.get("active_agent"):
-            agent = str(raw["active_agent"]).strip()
-            if agent:
-                return agent
+        _agents, active = _read_file(path)
+        if active:
+            return active
     return None
+
+
+def _write_file(
+    path: Path, *, agents: dict[str, str], active_agent: str | None
+) -> None:
+    """Write both halves of the choice in one atomic replace.
+
+    The two keys are written by the SAME writer on purpose: they are one
+    choice stored in two keys, so a writer that rebuilt the file from
+    one half alone dropped the other. A crash mid-write must never leave
+    half a choice.
+
+    :param path: The file to write.
+    :param agents: The agent->model map to store.
+    :param active_agent: The agent the surface runs as, or None.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {"agents": agents, "active_agent": active_agent}
+    handle, tmp = tempfile.mkstemp(dir=str(path.parent), suffix=".tmp")
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as file:
+            json.dump(payload, file)
+        Path(tmp).replace(path)
+    finally:
+        if Path(tmp).exists():
+            Path(tmp).unlink(missing_ok=True)
+
+
+def _merge_from_disk(
+    root_dir: str | Path | None, agents: dict[str, str] | None
+) -> tuple[dict[str, str], str | None]:
+    """The stored choice with ``agents`` merged into it.
+
+    Both halves are read from the file that will be written, so a value
+    inherited from the global fallback is carried into the project file
+    rather than silently read from one place and written to another.
+
+    :param root_dir: Workspace root the choice belongs to.
+    :param agents: Rows to merge; an empty value clears that row.
+    :return: The merged map and the stored active agent.
+    """
+    path = _write_path(root_dir)
+    current, active = _read_file(path)
+    merged = dict(current)
+    for agent, model in (agents or {}).items():
+        name = str(agent).strip()
+        if not name:
+            continue
+        value = str(model).strip()
+        if value:
+            merged[name] = value
+        else:
+            merged.pop(name, None)
+    return merged, active
 
 
 def write_active_agent(
@@ -171,18 +235,8 @@ def write_active_agent(
     :param agent: The agent id, or None for the default chat agent.
     :param root_dir: Workspace root; None falls back to the CWD.
     """
-    current = read_selection(root_dir)
-    path = _write_path(root_dir)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {"agents": current, "active_agent": agent}
-    handle, tmp = tempfile.mkstemp(dir=str(path.parent), suffix=".tmp")
-    try:
-        with os.fdopen(handle, "w", encoding="utf-8") as file:
-            json.dump(payload, file)
-        Path(tmp).replace(path)
-    finally:
-        if Path(tmp).exists():
-            Path(tmp).unlink(missing_ok=True)
+    agents, _active = _merge_from_disk(root_dir, None)
+    _write_file(_write_path(root_dir), agents=agents, active_agent=agent)
 
 
 def write_selection(
@@ -196,26 +250,5 @@ def write_selection(
     :param root_dir: Workspace root the choice belongs to; None falls
         back to the CWD.
     """
-    current = read_selection(root_dir)
-    merged = dict(current)
-    for agent, model in (agents or {}).items():
-        name = str(agent).strip()
-        if not name:
-            continue
-        value = str(model).strip()
-        if value:
-            merged[name] = value
-        else:
-            merged.pop(name, None)
-    path = _write_path(root_dir)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {"agents": merged}
-    # Atomic replace: a crash mid-write must never leave half a choice.
-    handle, tmp = tempfile.mkstemp(dir=str(path.parent), suffix=".tmp")
-    try:
-        with os.fdopen(handle, "w", encoding="utf-8") as file:
-            json.dump(payload, file)
-        Path(tmp).replace(path)
-    finally:
-        if Path(tmp).exists():
-            Path(tmp).unlink(missing_ok=True)
+    merged, active = _merge_from_disk(root_dir, agents)
+    _write_file(_write_path(root_dir), agents=merged, active_agent=active)

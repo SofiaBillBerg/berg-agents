@@ -50,6 +50,87 @@ const FOLLOW_POLL_LIVE_MS = 3000;
 /** How often it samples an idle session (it must notice a new run). */
 const FOLLOW_POLL_IDLE_MS = 15000;
 
+/** The run status as the server sends it, untyped. */
+interface RunStatusPayload {
+  live?: unknown;
+  boot?: unknown;
+  generation?: unknown;
+  state?: unknown;
+  detail?: unknown;
+  outcome?: unknown;
+  hint?: unknown;
+}
+
+/** What a settled run means to this tab, once the shapes agree. */
+interface SettledRun {
+  /** Identifies the settled run, so one is reported once. */
+  fingerprint: string;
+  /** Whether the run failed, which is what the dialog reports. */
+  failed: boolean;
+  /** The server's own reason, verbatim and in full. */
+  detail: string;
+  /** The server's recovery hint when it offers one. */
+  hint?: string;
+}
+
+/**
+ * Read a settled run out of the server's status payload.
+ *
+ * Two fields name the same thing on two layers, and only one of them was
+ * read: the server answers `state: "failed"` as a string AND an
+ * `outcome` object (`{kind, detail, success}`). The watch compared
+ * `outcome` against the string "failed", so every object read as null
+ * and a failed run looked EXACTLY like an idle one — no dialog, no
+ * transcript reload, and the user was shown nothing about a turn that
+ * had died with a reason. The failure was in the record and unreadable.
+ *
+ * `null` means nothing settled here: an idle-clean session, or one whose
+ * run has left the journal grace window.
+ *
+ * @param status - The parsed status payload.
+ * @returns The settled run, or null when none is readable.
+ */
+function readSettledRun(status: RunStatusPayload): SettledRun | null {
+  const generation =
+    typeof status.generation === "number" ? status.generation : 0;
+  const state = typeof status.state === "string" ? status.state : "";
+  const outcome = status.outcome;
+  const outcomeSuccess =
+    typeof outcome === "object" && outcome !== null
+      ? (outcome as { success?: unknown }).success
+      : undefined;
+  const outcomeDetail =
+    typeof outcome === "object" && outcome !== null
+      ? (outcome as { detail?: unknown }).detail
+      : undefined;
+  const detail =
+    (typeof status.detail === "string" && status.detail) ||
+    (typeof outcomeDetail === "string" && outcomeDetail) ||
+    "";
+  // A settled run is either named by its state or by an outcome object.
+  const settled =
+    Boolean(state && state !== "running" && state !== "waiting") ||
+    outcomeSuccess === true ||
+    outcomeSuccess === false;
+  if (generation === 0 && !state && !settled) {
+    return null;
+  }
+  if (!settled) {
+    return null;
+  }
+  const hint =
+    typeof status.hint === "string" && status.hint ? status.hint : undefined;
+  return {
+    fingerprint: [
+      String(status.boot ?? ""),
+      String(status.generation ?? ""),
+      state || (outcomeSuccess === false ? "failed" : "done"),
+      detail.slice(0, 160)].join("|"),
+    failed: state === "failed" || outcomeSuccess === false,
+    detail,
+    hint};
+}
+
 /** What the hook needs from the chat hook's own render. */
 export interface UseRunWatchDeps {
   /** Active session id, or null when none is adopted yet. */
@@ -178,9 +259,8 @@ export function useRunWatch(deps: UseRunWatchDeps): RunWatch {
             // which carries an outcome.
             const generation =
               typeof status.generation === "number" ? status.generation : 0;
-            const outcome =
-              typeof status.outcome === "string" ? status.outcome : null;
-            if (generation === 0 && outcome === null) {
+            const settled = readSettledRun(status);
+            if (generation === 0 && settled === null) {
               if (isFollowingRef.current) {
                 // A followed run whose settled status is gone
                 // entirely: a throttled background tab slept
@@ -197,13 +277,9 @@ export function useRunWatch(deps: UseRunWatchDeps): RunWatch {
                   session: sessionId,
                   fingerprint: ""};
               }
-            } else if (outcome !== null) {
+            } else if (settled !== null) {
               // A run's settled fingerprint.
-              const fingerprint = [
-                String(status.boot ?? ""),
-                String(status.generation ?? ""),
-                String(status.outcome ?? ""),
-                String(status.detail ?? "").slice(0, 160)].join("|");
+              const fingerprint = settled.fingerprint;
               const known = settledRunRef.current;
               if (known === null && !isFollowingRef.current) {
                 // The settled run predates this tab's watch of
@@ -236,15 +312,11 @@ export function useRunWatch(deps: UseRunWatchDeps): RunWatch {
                   settledRunRef.current = {
                     session: sessionId,
                     fingerprint};
-                  if (outcome === "failed") {
+                  if (settled.failed) {
                     setFailureNotice({
                       kind: "run",
-                      detail:
-                        typeof status.detail === "string" ? status.detail : "",
-                      hint:
-                        typeof status.hint === "string" && status.hint
-                          ? status.hint
-                          : undefined});
+                      detail: settled.detail,
+                      hint: settled.hint});
                   }
                 }
               }
@@ -301,16 +373,16 @@ export function useRunWatch(deps: UseRunWatchDeps): RunWatch {
           `${apiBase}/api/chat/status?session=${encodeURIComponent(sessionId)}`,
         );
         if (!resp.ok || cancelled) return;
-        const s = (await resp.json()) as {
-          outcome?: unknown;
-          detail?: unknown;
-          hint?: unknown;
-        };
-        if (cancelled || s.outcome !== "failed") return;
+        const s = (await resp.json()) as RunStatusPayload;
+        const settled = readSettledRun(s);
+        // The string comparison this used to make (`outcome !== "failed"`)
+        // never matched the OBJECT the server sends, so a run this very
+        // client sent could fail with a full reason and say nothing.
+        if (cancelled || settled === null || !settled.failed) return;
         setFailureNotice({
           kind: "run",
-          detail: typeof s.detail === "string" ? s.detail : "",
-          hint: typeof s.hint === "string" && s.hint ? s.hint : undefined});
+          detail: settled.detail,
+          hint: settled.hint});
       } catch {
         // Status unreachable - the journal text in the transcript
         // is the durable record; the dialog is the transient notice.

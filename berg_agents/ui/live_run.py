@@ -61,6 +61,230 @@ def _is_tool_result_text(part: Any, marker: str) -> bool:
     return isinstance(content, str) and marker in content
 
 
+#: How long a named call's arguments may run in the operator's note.
+_MAX_NAMED_ARGS_CHARS = 80
+
+
+def _short_args(call: Any) -> str:
+    """A call's arguments in one short line, for naming it to the model.
+
+    A name plus the key it touched: ``read_file(/path/a.py)``. Enough for
+    the model to know WHICH call went unverified and re-run it, without
+    echoing a whole argument blob into the prompt.
+
+    :param call: The unanswered ``ToolCallPart``.
+    :return: The call's arguments, truncated.
+    """
+    import json
+
+    try:
+        raw = json.dumps(getattr(call, "args", None) or {}, default=str)
+    except Exception:  # ruff: ignore[blind-except] - naming only
+        raw = "{...}"
+    if len(raw) > _MAX_NAMED_ARGS_CHARS:
+        return f"{raw[: _MAX_NAMED_ARGS_CHARS - 3]}..."
+    return raw
+
+
+def close_unprocessed_tool_calls(
+    conversation: Any, known_returns: Any
+) -> list[str]:
+    """Close out tool calls a crashed pass left unanswered.
+
+    A turn interrupted between "the model called these tools" and "their
+    results came back" leaves calls with no answer in the history, and
+    pydantic-ai then REFUSES every later turn: "Cannot provide a new user
+    prompt when the message history contains unprocessed tool calls."
+    That is not a rare state - it is what a reloaded dev server, a crash
+    or a stopped run leaves behind - and it blocked every send from then
+    on, which reads to the user as the chat dying silently.
+
+    The remedy is the one the error itself names, taken in the order that
+    preserves work: a call whose result was already RECORDED is closed
+    with that result, so the model keeps what it read. A call whose
+    result was never recorded is closed with a note saying so.
+
+    The return value is the part that matters more than the repair. Making
+    the history consistent makes the turn LEGAL; it does not make the
+    model acknowledge the gap. Observed: 25 calls closed, 22 with real
+    results and 3 without, and the next pass reported the work finished
+    without re-running anything - the 22 real results outweighed the 3
+    notes in the model's reading. So the names of the calls closed WITHOUT
+    a recorded result are returned, and the caller names them to the model
+    expressly: tool-return prose is one voice among many, an operator
+    instruction is the one the model will not argue with.
+
+    :param conversation: The session's conversation, mutated in place.
+    :param known_returns: ``{tool_call_id: ToolReturnPart}`` recovered
+        from the transcript and any earlier pass.
+    :return: Human-readable names of the calls closed without a recorded
+        result; empty when every closed call had one.
+    """
+    from pydantic_ai.messages import ModelRequest, ToolCallPart, ToolReturnPart
+
+    messages = list(getattr(conversation, "messages", None) or [])
+    if not messages:
+        return []
+    answered: set[str] = set()
+    for message in messages:
+        if getattr(message, "kind", "") != "request":
+            continue
+        for part in getattr(message, "parts", None) or []:
+            call_id = getattr(part, "tool_call_id", None)
+            if isinstance(part, ToolReturnPart) and call_id:
+                answered.add(call_id)
+    # Only the LAST assistant message can hold unprocessed calls: an
+    # earlier one is always followed by the request that answered it.
+    open_calls: list[ToolCallPart] = []
+    for message in reversed(messages):
+        if getattr(message, "kind", "") != "response":
+            continue
+        for part in getattr(message, "parts", None) or []:
+            if not isinstance(part, ToolCallPart):
+                continue
+            if getattr(part, "tool_call_id", None) in answered:
+                continue
+            open_calls.append(part)
+        break
+    if not open_calls:
+        return []
+    returns: list[ToolReturnPart] = []
+    unverified: list[str] = []
+    for call in open_calls:
+        call_id = str(getattr(call, "tool_call_id", ""))
+        recorded = known_returns.get(call_id) if known_returns else None
+        if recorded is not None:
+            returns.append(recorded)
+            continue
+        unverified.append(
+            f"{getattr(call, 'tool_name', 'tool')}({_short_args(call)})"
+        )
+        # The result was never recorded: say so DIRECTIVELY, not as an
+        # aside. The wording here is the whole fix. A soft note ("re-run
+        # it if you still need it") reads as optional next to the pass's
+        # own prose claiming the work was done - which is exactly what
+        # happened: the model reported a file as written on the strength
+        # of prose it had written before the call was ever answered. The
+        # note has to name the work UNVERIFIED and forbid reporting it.
+        returns.append(
+            ToolReturnPart(
+                tool_name=getattr(call, "tool_name", "tool"),
+                content=(
+                    "[berg] TOOL RESULT LOST - the previous turn was "
+                    "interrupted before this call returned, so its output "
+                    "was never recorded. Its result is UNKNOWN and the work "
+                    "it performed is UNVERIFIED: do NOT assume this call "
+                    "succeeded, and do NOT report it as done. Re-run the "
+                    "call (or the work it stood for) and confirm the "
+                    "outcome before telling the user anything about it."
+                ),
+                tool_call_id=call_id,
+            )
+        )
+    conversation.messages = [*messages, ModelRequest(parts=[*returns])]
+    logger.info(
+        "Closed %d unprocessed tool call(s) on session %s (%d without a "
+        "recorded result)",
+        len(returns),
+        conversation.conversation_id,
+        len(unverified),
+    )
+    return unverified
+
+
+def _unbounded_usage() -> Any:
+    """No request limit for a turn - the session's whole history counts.
+
+    pydantic-ai's default is ``request_limit=50``, and berg carries usage
+    CUMULATIVELY on the conversation (it is what a resumed turn reports
+    from), so that default is not "50 calls this turn" - it is "50 calls
+    EVER, and then this session is dead". A session that has done real
+    work dies with
+
+        "The next request would exceed the request_limit of 50"
+
+    and every later send in it fails the same way, permanently. There is
+    no model error to fix and nothing the user can do but start over,
+    which is a session deleted for arithmetic rather than for a reason.
+
+    A limit that kills the conversation is worse than no limit: the
+    runaway and wall-clock guards are what bound a loop, and the user
+    holding Stop is what bounds everything else.
+
+    :return: ``UsageLimits`` with no request cap.
+    """
+    from pydantic_ai.usage import UsageLimits
+
+    return UsageLimits(request_limit=None)
+
+
+def _describe_model(model_id: str) -> str:
+    """Name the model a turn ran on, with where its endpoint is.
+
+    A bare "Connection error." tells the user nothing they can act on.
+    The questions that matter are which model, under which provider, at
+    which URL — and each of those fails differently: an unset env var
+    leaves the literal ``{env:VAR}`` as the URL, a typo names a provider
+    that does not exist, a local model that is not loaded refuses the
+    connection. The detail names all three so the answer does not have
+    to be guessed from a log nobody can open.
+
+    :param model_id: The model id this turn resolved, or "" for none.
+    :return: A short human-readable clause, or "" when nothing resolved.
+    """
+    if not model_id:
+        return ""
+    try:
+        from berg_agents.providers.registry import resolve_model
+
+        resolved = resolve_model(model_id)
+        base_url = str(resolved.get("base_url") or "")
+        # An unresolved placeholder is its own failure and reads as one:
+        # the endpoint was never substituted, usually an unset env var
+        # or a config typo in the ${env:VAR} syntax.
+        suspicious = "{env:" in base_url or not base_url
+        location = f" at {base_url}" if base_url else ""
+        if suspicious:
+            location += (
+                " <- this is an UNRESOLVED placeholder, not an endpoint: "
+                "check the ${env:VAR} spelling and that the variable is set"
+            )
+        return f'model "{model_id}" via provider "{resolved.get("_provider") or resolved.get("provider") or "openai"}"{location}'
+    except Exception as exc:  # ruff: ignore[blind-except] - naming only
+        # An unresolvable model is the most useful failure of all: it
+        # means no provider declares this id.
+        return (
+            f'model "{model_id}" (not resolvable: {type(exc).__name__}: {exc})'
+        )
+
+
+def _failure_detail(exc: Exception, model_id: str, session_id: str) -> str:
+    """A failure a developer can act on, not a one-word message.
+
+    Keeps the original error verbatim — it is the primary fact — and
+    appends what was being attempted when it happened, so the same
+    "Connection error." is distinguishable from "this model is not
+    declared", "this endpoint is unset" and "the key was refused".
+
+    :param exc: The exception the pass raised.
+    :param model_id: The model the turn ran on.
+    :param session_id: The session, so the failure can be found again.
+    :return: The detail to record and to show.
+    """
+    raw = str(exc) or type(exc).__name__
+    described = _describe_model(model_id)
+    scope = [
+        part
+        for part in (
+            described,
+            f"session {session_id}" if session_id else "",
+            f"{type(exc).__name__}",
+        )
+        if part
+    ]
+    return f"{raw} [{'; '.join(scope)}]"
+
+
 class LiveRun:
     """One session's live turn: start, answer, steer, cancel, follow."""
 
@@ -155,7 +379,9 @@ class LiveRun:
 
         kwargs: dict[str, Any] = {
             "output_type": [str, DeferredToolRequests],
-            "deferred_tool_results": deferred}
+            # A resumed pass is the same conversation with the same
+            # cumulative usage, so it needs the same unbounded budget.
+            "usage_limits": _unbounded_usage()}
         if self.conversation is not None:
             # A conversation carries its own id; naming one as well is
             # ambiguous.
@@ -175,7 +401,7 @@ class LiveRun:
             raise
         except Exception as exc:  # ruff: ignore[blind-except] - recorded
             self.state = "failed"
-            self.detail = str(exc) or type(exc).__name__
+            self.detail = _failure_detail(exc, model_id, self.session_id)
             self.outcome = {
                 "kind": "run",
                 "detail": self.detail,
@@ -202,7 +428,11 @@ class LiveRun:
             DeferredToolResults,
         )
 
-        kwargs: dict[str, Any] = {"output_type": [str, DeferredToolRequests]}
+        kwargs: dict[str, Any] = {
+            "output_type": [str, DeferredToolRequests],
+            # The session's usage is cumulative, so the library default
+            # would become a per-session death (see _unbounded_usage).
+            "usage_limits": _unbounded_usage()}
         if self.conversation is not None:
             # Continue the session's own conversation - its usage and any
             # calls it is parked on travel with it, which a rebuilt
@@ -237,7 +467,11 @@ class LiveRun:
                 raise
             except Exception as exc:  # ruff: ignore[blind-except] - recorded
                 self.state = "failed"
-                self.detail = str(exc) or type(exc).__name__
+                # Named, not bare: see _failure_detail. The exception's
+                # own text is kept verbatim and what was being attempted
+                # rides with it, so "Connection error." is readable as a
+                # specific cause instead of a generic one.
+                self.detail = _failure_detail(exc, model_id, self.session_id)
                 self.outcome = {
                     "kind": "run",
                     "detail": self.detail,

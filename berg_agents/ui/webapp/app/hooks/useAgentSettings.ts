@@ -9,10 +9,14 @@
  * slow or too weak. Mixing them would let a model edit change the live
  * agent by accident.
  *
- * The drawer edits a DRAFT and writes only what changed, because the
- * record merges: a row left alone keeps what the record holds, and an
- * empty value clears a row back to the configured default. Sending the
- * whole map instead would clear every row the drawer never showed.
+ * The drawer edits a DRAFT, and the draft is LOCAL STATE rather than the
+ * SWR cache. That is not a style choice - it is the difference between
+ * saving and silently doing nothing. When the draft lived in the same SWR
+ * cache the record was loaded into, `save()` diffed the new value against
+ * itself, found every row "unchanged", sent an empty PATCH and returned
+ * before the request. The drawer showed the pick; the revalidation that
+ * followed wiped it. The server's copy is the baseline to diff against, so
+ * it must stay untouched until the record is re-read after a save.
  */
 
 "use client";
@@ -66,9 +70,51 @@ function toDraft(data: {
  * One conversation's agent settings, with the writer for them.
  *
  * @param sessionId - The open conversation, or null for a fresh chat.
- * @returns The loaded settings, a setter for one row, and a `save` that
- *   writes only the rows that differ from the record.
+ * @returns The draft, a setter per field, and a `save` that writes only
+ *   what differs from the record the draft was seeded from.
  */
+/**
+ * What a draft would write, given the record it was seeded from.
+ *
+ * Pure on purpose. The bug that made every save a no-op lived in exactly this
+ * diff: when the draft and the baseline were the same object - the draft was
+ * the SWR cache the record loaded into - every row compared equal, the change
+ * set came back empty, and `save` returned before it sent anything. Isolating
+ * the diff makes that failure visible instead of something you only discover
+ * by pressing Save twenty times.
+ *
+ * @param draft - The drawer's current draft.
+ * @param record - The settings as the server holds them.
+ * @returns The rows to write plus the agent and consent changes — each
+ *   omitted when there is nothing to send for it.
+ */
+export function draftChanges(
+  draft: AgentSettingsDraft,
+  record: {
+    activeAgent: string;
+    agents: AgentModelRow[];
+    discoverable: boolean;
+  },
+): {
+  agents: Record<string, string>;
+  activeAgent?: string;
+  discoverable?: boolean;
+} {
+  const agents: Record<string, string> = {};
+  for (const row of record.agents) {
+    const model = (draft.models[row.id] ?? "").trim();
+    if (model !== (row.model ?? "")) {
+      agents[row.id] = model;
+    }
+  }
+  const activeAgentChanged = draft.activeAgent !== record.activeAgent;
+  const discoverableChanged = draft.discoverable !== record.discoverable;
+  return {
+    agents,
+    ...(activeAgentChanged ? { activeAgent: draft.activeAgent } : {}),
+    ...(discoverableChanged ? { discoverable: draft.discoverable } : {})};
+}
+
 export function useAgentSettings(sessionId: string | null): {
   draft: AgentSettingsDraft;
   error: Error | null;
@@ -79,85 +125,69 @@ export function useAgentSettings(sessionId: string | null): {
   setActiveAgent: (agentId: string) => void;
   /** Open or close this session to other agents' messages. */
   setDiscoverable: (discoverable: boolean) => void;
-  /** Write only what changed, then refresh what the record holds. */
+  /** Write only what changed, then re-seed the draft from the record. */
   save: () => Promise<void>;
 } {
   const current = sessionId ?? "";
+  // The record as the SERVER holds it, and the baseline every save diffs
+  // against. Nothing else writes it.
   const { data, error, mutate } = useSWR(
     current ? ["agent-settings", current] : null,
     () => fetchAgentSettings(current),
   );
 
-  // The draft is derived per render rather than held in state: SWR is the
-  // source of truth, and a second copy would drift from it the moment
-  // another writer moved the record.
+  const [draft, setDraft] = React.useState<AgentSettingsDraft>(EMPTY);
   const [saving, setSaving] = React.useState(false);
+  // The session the draft was seeded from, so switching conversations
+  // re-seeds instead of leaving the previous one's edits on screen.
+  const [seeded, setSeeded] = React.useState("");
 
-  // The draft is derived per render rather than held in state: SWR is the
-  // source of truth, and a second copy would drift from it the moment
-  // another writer moved the record.
-  const draft = data ? toDraft(data) : EMPTY;
+  // Seeding from fetched data is an ADJUSTMENT during render, not an effect:
+  // React's own pattern for "derive local state when a source changes". It
+  // also means switching conversations re-seeds synchronously, so the
+  // previous conversation's unsaved edits never paint for a frame.
+  if (data && seeded !== current) {
+    setSeeded(current);
+    setDraft(toDraft(data));
+  }
 
   return {
     draft,
     error: error ?? null,
     saving,
     setModel: (agentId, model) => {
-      void mutate(
-        (prev: typeof data) =>
-          prev
-            ? {
-                ...prev,
-                agents: prev.agents.map((row) =>
-                  row.id === agentId
-                    ? { ...row, model, source: "session" as const }
-                    : row,
-                )}
-            : prev,
-        { revalidate: false },
-      );
+      setDraft((prev) => ({
+        ...prev,
+        models: { ...prev.models, [agentId]: model }}));
     },
     setActiveAgent: (agentId) => {
-      void mutate(
-        (prev: typeof data) =>
-          prev ? { ...prev, activeAgent: agentId } : prev,
-        { revalidate: false },
-      );
+      setDraft((prev) => ({ ...prev, activeAgent: agentId }));
     },
     setDiscoverable: (discoverable) => {
-      void mutate(
-        (prev: typeof data) => (prev ? { ...prev, discoverable } : prev),
-        { revalidate: false },
-      );
+      setDraft((prev) => ({ ...prev, discoverable }));
     },
     save: async () => {
       if (!current || !data) return;
-      const changed: Record<string, string> = {};
-      for (const row of data.agents) {
-        const model = (draft.models[row.id] ?? "").trim();
-        if (model !== (row.model ?? "")) {
-          changed[row.id] = model;
-        }
-      }
-      const agentChanged = draft.activeAgent !== data.activeAgent;
-      const consentChanged = draft.discoverable !== data.discoverable;
+      const change = draftChanges(draft, data);
       if (
-        Object.keys(changed).length === 0 &&
-        !agentChanged &&
-        !consentChanged
+        Object.keys(change.agents).length === 0 &&
+        change.activeAgent === undefined &&
+        change.discoverable === undefined
       ) {
         return;
       }
       setSaving(true);
       try {
-        await storeAgentSettings(current, {
-          ...(agentChanged ? { activeAgent: draft.activeAgent } : {}),
-          ...(consentChanged ? { discoverable: draft.discoverable } : {}),
-          agents: changed});
-        // Re-read the record: what it holds is the truth the next turn
-        // runs under, so the drawer shows what was saved rather than
-        // what was asked for.
-        await mutate();
+        await storeAgentSettings(current, change);
+        // Re-read the record: what it holds is the truth the next turn runs
+        // under, so the drawer shows what was SAVED rather than what was
+        // asked for - and the draft re-seeds from it, or a rejected row
+        // would stay on screen looking saved.
+        const saved = await mutate();
+        const fresh = Array.isArray(saved) ? saved[0] : undefined;
+        if (fresh) {
+          setDraft(toDraft(fresh));
+        }
       } finally {
         setSaving(false);
       }

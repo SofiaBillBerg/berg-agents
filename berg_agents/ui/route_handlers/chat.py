@@ -60,7 +60,6 @@ from pydantic_ai.ui.vercel_ai.request_types import (
     ToolApprovalRespondedPart,
     ToolOutputAvailablePart,
 )
-from pydantic_ai.usage import UsageLimits
 from pydantic_ai_harness.ask_user import TOOL_NAME as ASK_USER_TOOL_NAME
 from pydantic_ai_harness.ask_user import (
     AskUserAnswer,
@@ -84,12 +83,6 @@ MAX_TOOL_RESULT_CHARS = 100_000
 
 _MAX_EMPTY_STREAM_ATTEMPTS = 2
 
-#: Usage limits for one chat pass — one user turn, not the session, which
-#: resumes as a new pass. Unbounded, a model that re-plans each tool
-#: cycle runs until the user hits Stop.
-_CHAT_USAGE_LIMITS = UsageLimits(request_limit=25)
-
-
 #: A tool part's type, in either spelling the client may send: the AI
 #: SDK's static form (``tool-<name>``) or the dynamic form
 #: (``dynamic-tool`` plus ``toolName``).
@@ -102,6 +95,53 @@ def _is_tool_part(kind: object) -> bool:
     return isinstance(kind, str) and (
         kind.startswith(_TOOL_PART_PREFIX) or kind == _DYNAMIC_TOOL_TYPE
     )
+
+
+def _recorded_tool_returns(session_id: str, root_dir: str) -> dict[str, Any]:
+    """Every tool result the session already recorded, by call id.
+
+    An interrupted turn leaves calls whose results ARE in the transcript
+    but not in the conversation record (the pass died between the two
+    writes). Recovering them from the append-only copy is what lets the
+    next turn close those calls out with the results the tools actually
+    returned, instead of telling the model to re-read everything.
+
+    :param session_id: The session to read.
+    :param root_dir: Workspace root, for the transcript's location.
+    :return: ``{tool_call_id: ToolReturnPart}``, empty when no transcript
+        holds any.
+    """
+    try:
+        from berg_agents.durable_management import transcripts
+        from berg_agents.durable_management.conversation_store import (
+            split_session_id,
+        )
+        from pydantic_ai.messages import ToolReturnPart
+
+        project = resolve_project(root_dir)
+        unique, _suffix = split_session_id(session_id)
+        # A transcript is named either way - some ids carry the project
+        # suffix, some are a bare uuid - so both are tried.
+        for name in dict.fromkeys([session_id, unique]):
+            recovered = transcripts.restore_messages(
+                transcripts.read_transcript(name, project)
+            )
+            found: dict[str, ToolReturnPart] = {}
+            for message in recovered:
+                if getattr(message, "kind", "") != "request":
+                    continue
+                for part in getattr(message, "parts", None) or []:
+                    if not isinstance(part, ToolReturnPart):
+                        continue
+                    call_id = getattr(part, "tool_call_id", None)
+                    if call_id:
+                        found[str(call_id)] = part
+            if found:
+                return found
+        return {}
+    except Exception as exc:  # ruff: ignore[blind-except] - logged
+        logger.warning("Recorded tool returns unreadable: %s", exc)
+        return {}
 
 
 def _normalise_tool_parts(body: bytes) -> bytes:
@@ -662,6 +702,49 @@ async def _durable_step(
         run.conversation = await store.conversation(session_id)
     except Exception as exc:  # ruff: ignore[blind-except] - logged
         logger.warning("conversation load skipped: %s", exc)
+    if run.conversation is not None:
+        # A turn interrupted mid-tool-loop leaves calls with no answer,
+        # and pydantic-ai refuses every later prompt until they are
+        # closed out. The transcript is the append-only copy of what DID
+        # return, so it is where the recorded results are recovered from;
+        # calls with no recorded result are closed with a note saying so
+        # rather than a fabricated success (see
+        # ``close_unprocessed_tool_calls``).
+        try:
+            from berg_agents.ui.live_run import close_unprocessed_tool_calls
+
+            recovered = _recorded_tool_returns(session_id, root_dir)
+            unverified = close_unprocessed_tool_calls(
+                run.conversation, recovered
+            )
+            if unverified:
+                # The closing-out is part of the turn's own history, so it
+                # is persisted before the pass runs: without this the same
+                # calls are closed again on every send.
+                await store.save_conversation_state(
+                    session_id, run.conversation
+                )
+                # And the gap is stated to the model in the OPERATOR's
+                # words, not left as prose in a tool return. Observed
+                # failure: 25 calls closed, 3 with no recorded result, and
+                # the next pass reported the work finished without
+                # re-running anything - the 22 real results outvoted the 3
+                # notes. A directive attached to the turn's own prompt is
+                # read differently from a tool result it can rationalise.
+                verification_note = (
+                    "[berg] The previous turn in this session was interrupted "
+                    "before it finished. These tool calls returned NO result "
+                    "and were never verified: "
+                    f"{'; '.join(unverified)}. "
+                    "Their effects are UNKNOWN - do not assume they succeeded "
+                    "and do not report any work they stood for as done. "
+                    "Re-run them (or the work they stood for) and confirm the "
+                    "outcome before answering."
+                )
+                prompt_parts = [text, verification_note] if text else []
+                text = "\n\n".join(part for part in prompt_parts if part)
+        except Exception as exc:  # ruff: ignore[blind-except] - logged
+            logger.warning("tool-call close-out skipped: %s", exc)
     # The session's own choice is recorded here, at the turn that made it:
     # its agent and the model each agent in the tree runs on. The map is
     # what a resume restores, so a session reopened later runs what it ran.

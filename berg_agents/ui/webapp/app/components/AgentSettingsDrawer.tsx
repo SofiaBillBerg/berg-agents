@@ -105,7 +105,10 @@ function ActiveAgentPicker({
           </SelectTrigger>
           <Autocomplete filter={contains}>
             <SelectPopover className="w-72">
-              <SelectInput />
+              {/* Labelled: an unlabelled SearchField warns on every
+                  render of this row, and leaves the model search box
+                  unnamed for a screen reader. */}
+              <SelectInput aria-label="Search agents" />
               <SelectList
                 className="max-h-56"
                 renderEmptyState={() => (
@@ -210,7 +213,7 @@ function AgentRow({
               the SelectInput takes text that goes nowhere. */}
           <Autocomplete filter={contains}>
             <SelectPopover className="w-72">
-              <SelectInput />
+              <SelectInput aria-label={`Search models for ${label}`} />
               <SelectList
                 key={`list-${nonce}`}
                 className="max-h-64"

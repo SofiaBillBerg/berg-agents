@@ -18,8 +18,7 @@
 """Context endpoints.
 
 Extracted from ``create_router`` — one concern per module. Covers the
-config-driven context catalog (memory/skills/MCP) and the shared
-Shared Context API that backs the in-app editor.
+config-driven context catalog (memory/skills/MCP) and the Shared Context API that backs the in-app editor.
 """
 
 from __future__ import annotations

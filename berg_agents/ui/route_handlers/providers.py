@@ -89,7 +89,7 @@ def register_provider_routes(
 
     @router.get("/api/tiers")
     async def list_tiers() -> TierListResponse:
-        """List the routing tiers and the models each offers, best first.
+        """List the routing tiers and the models each offers, the best first.
 
         Read from configuration, as ``/api/providers`` is: a tier list is edited
         in ``bergagents.jsonc`` and should be visible without a restart. This is
@@ -174,7 +174,7 @@ def register_provider_routes(
             base_url=str(resolved.get("base_url", "")),
             # Normalized exactly as ``resolve_model_instance`` normalizes it:
             # a placeholder empty string is not a credential, and sending one
-            # as a bearer yields opaque 401s instead of clean keyless behaviour.
+            # as a bearer yields opaque 401s instead of clean keyless behavior.
             api_key=(
                 raw_key.strip().strip("'\"").strip()
                 if isinstance(raw_key, str)

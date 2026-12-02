@@ -107,7 +107,12 @@ export function ProviderSelector({
 
   // The conversation's own recorded choice, so a resumed session shows
   // and runs the model picked for it.
-  const { selection, record } = useSessionSelection(sessionIdProp);
+  // The conversation's recorded model, for display only. Writing it here
+  // was removed: `/api/providers/active` (above) already records the pick
+  // on the general agent's row, and the second call sent the flat
+  // `{agent, model}` body this server no longer reads - it looked like a
+  // write and was a no-op.
+  const { selection } = useSessionSelection(sessionIdProp);
   // What the OPEN CONVERSATION runs on. Its own recorded choice names
   // that; a session that has recorded none yet runs whatever the
   // process-global selection names, which is what a fresh chat starts
@@ -159,11 +164,6 @@ export function ProviderSelector({
         if (onSwitch) {
           onSwitch(newState);
         }
-        // The process-global switch routes the next turn; the
-        // conversation's record is what a resume restores. The model the
-        // history already records per response stays the record of what
-        // ran; this is the choice.
-        void record({ model });
       } else {
         setNotice({
           text: `Failed to switch: ${result.error || "Unknown error"}`,
