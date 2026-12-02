@@ -75,5 +75,7 @@ packages = ["shared_todo"]
 "ui/dist" = "shared_todo/ui/dist"
 
 [tool.uv.sources]
-berg-agents = { path = "/home/sofiabillberg/code-projects/berg-agents" }
+# berg-agents = { path = "/home/sofiabillberg/code-projects/berg-agents" }
 # berg-agents = { path = "/home/sofiabillberg/code-projects/berg-agents/dist/berg_agents-0.1.0.tar.gz" }
+
+berg-agents = { workspace = true }

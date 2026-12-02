@@ -136,7 +136,7 @@ torch = [{ index = "pytorch-cpu", marker = "sys_platform != 'linux'" },
     { index = "pytorch-cu130", marker = "sys_platform == 'linux'" }]
 torchvision = [{ index = "pytorch-cpu", marker = "sys_platform != 'linux'" },
     { index = "pytorch-cu130", marker = "sys_platform == 'linux'" }]
-berg-plugin-shared-todo = { path = "berg_plugins/shared-todo" , editable = true }
+berg-plugin-shared-todo = { workspace = true, editable = true }
 plugin-system = { workspace = true }
 
 
@@ -162,7 +162,7 @@ index-strategy = "unsafe-best-match"
 
 [tool.uv.workspace]
 members = ["plugin_system",
-    "."]
+    ".", "berg_plugins/shared-todo"]
 
 
 [tool.uv]
@@ -268,7 +268,7 @@ skip_glob = ["_build",
     ".ipynb_checkpoints",
     "*support-libs"]
 sort_reexports = true # sort re-exports (e.g., `from . import module`) separately from regular imports,.
-src_paths = ["berg_agents", "plugin_system"] # treat these directories as source paths,
+src_paths = ["berg_agents", "plugin_system", "berg_plugins/shared-todo"] # treat these directories as source paths,
 
 
 [tool.ruff.format]
@@ -281,7 +281,7 @@ indent-style = "space"
 skip-magic-trailing-comma = true
 
 [tool.ruff]
-src = ["berg_agents", "plugin_system"]
+src = ["berg_agents", "plugin_system", "berg_plugins/shared-todo"]
 extend-exclude = ["_build",
     ".venv",
     "*cache*",
@@ -385,7 +385,7 @@ ignore-words-list = ["mlflow",
 "en-core-web-sm==3.8.0" = "@ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl"
 
 [tool.zuban]
-files = ["berg_agents/**/*.py", "plugin_system/**/*.py"]
+files = ["berg_agents/**/*.py", "plugin_system/**/*.py", "berg_plugins/shared-todo/**/*.py"]
 disallow_any_generics = false
 disallow_untyped_defs = false
 enable_error_code = ["ignore-without-code", "redundant-expr", "truthy-bool"]
@@ -403,7 +403,7 @@ mode = "default"
 
 [tool.pyrefly]
 project-includes = ["berg_agents/"]
-search-path = ["./stubs", "berg_agents/", "plugin_system"]
+search-path = ["./stubs", "berg_agents/", "plugin_system", "berg_plugins/shared-todo"]
 python-interpreter-path = ".venv/bin/python"
 # pyrefly mis-detects Pydantic v2 models and requires `model_config` as a
 # constructor argument; this only affects FileObject (a @dataclass) here.
