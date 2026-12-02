@@ -32,6 +32,7 @@ from typing import Any
 import uuid
 
 from berg_agents.agent_utilities.agent_card import AgentCard
+from berg_agents.agents.build import build_agent
 from berg_agents.agents.curator import curate_task, curation_confidence
 from berg_agents.agents.guardian import (
     GuardianDecision,
@@ -41,7 +42,6 @@ from berg_agents.agents.guardian import (
 from berg_agents.agents.implementation import (
     OUTPUT_RETRIES,
     AgentDeps,
-    build_implementation_agent,
     estimate_confidence,
     plan_steps_for,
     resolve_implementation_model,
@@ -686,14 +686,14 @@ class Harness:
             return None, None
         requested = _requested_model_id(metadata)
         try:
-            agent = build_implementation_agent(
+            agent = build_agent(
+                "implementation",
                 complexity=complexity.value,
                 model_id=requested,
                 cfg=self._model_cfg,
                 instructions=(
                     "You are a planning assistant. Read the user's request, decide exact real file paths to write/edit/delete, respond ONLY a JSON array with tool/path/summary. Do NOT echo description as summary. No prose."
                 ),
-                read_only=True,
             )
             prompt = (
                 f"Task: {description}\n\nDeclare the exact mutating "
@@ -734,7 +734,7 @@ class Harness:
         The explicit model override in
         ``metadata["requested_model"]`` wins; otherwise the
         complexity default (then the registry default) applies via
-        ``build_implementation_agent``. Must run in a
+        ``build_agent``. Must run in a
         synchronous context (CLI, worker thread, tests) -
         never from a running event loop.
 
@@ -786,12 +786,12 @@ class Harness:
             # Chat mode runs a read-only agent: no mutating tools
             # are registered, so the model cannot change files
             # without going through the HITL gate above.
-            agent = build_implementation_agent(
+            agent = build_agent(
+                "implementation",
                 complexity=complexity.value,
                 model_id=requested,
                 cfg=self._model_cfg,
                 instructions=chat_instructions,
-                read_only=chat_mode,
             )
         except (KeyError, ValueError, TypeError) as exc:
             raise _ModelUnavailableError(

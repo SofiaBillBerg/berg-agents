@@ -357,12 +357,10 @@ def build_compaction_capabilities() -> list[Any]:
     """
     capabilities: list[Any] = []
     try:
-        from berg_agents.capabilities.stable_toolsets import (
-            StableCompactOnRequest,
-        )
         from pydantic_ai_harness.compaction import (
             ClampOversizedMessages,
             ClearToolResults,
+            CompactOnRequest,
             DeduplicateFileReads,
             FallbackCompaction,
             ReportContextUsage,
@@ -429,7 +427,7 @@ def build_compaction_capabilities() -> list[Any]:
         # double-compact with the strategy above.
         capabilities.extend([
             compaction,
-            StableCompactOnRequest(
+            CompactOnRequest(
                 compaction,
                 id="chat-compact_on_request",
                 min_tokens=_COMPACT_MIN_TOKENS,
@@ -536,22 +534,19 @@ def build_persistence_capabilities(root_dir: Path) -> list[Any]:
     """
     capabilities: list[Any] = []
     try:
-        from berg_agents.capabilities.stable_toolsets import (
-            StableConversationSearch,
-        )
-
         # Conversation search reads the SAME store the runs record into —
         # berg's own Postgres — so a search answers from the turns that
         # actually ran. The recording side is the agent's own
         # StepPersistence; this half only reads.
         from berg_agents.durable_management.step_store import step_store
         from pydantic_ai_harness.conversation_search import (
+            ConversationSearch,
             SnapshotHistorySource,
         )
 
         store = step_store()
         capabilities.append(
-            StableConversationSearch(
+            ConversationSearch(
                 SnapshotHistorySource(store),
                 scope="conversation",
                 id="chat-conversation_search",

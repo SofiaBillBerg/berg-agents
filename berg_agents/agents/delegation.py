@@ -60,10 +60,10 @@ def build_delegation_capabilities(
         unavailable (the staged delegates carry the turn alone).
     """
     try:
+        from berg_agents.agents.build import build_agent
         from berg_agents.agents.implementation import (
             _resolve_child_approvals,
             _writes_gated,
-            build_implementation_agent,
         )
         from pydantic_ai.capabilities import HandleDeferredToolCalls
         from pydantic_ai.usage import UsageLimits
@@ -106,7 +106,8 @@ def build_delegation_capabilities(
         "Ask only when you cannot reasonably continue; a step the task "
         "answers outright is yours to do."
     )
-    implementer = build_implementation_agent(
+    implementer = build_agent(
+        DELEGATE_NAME,
         plugin_tools=list((plan_tools or {}).values()),
         # None keeps the tier default, so a session that never chose still
         # behaves exactly as it did; a chosen model takes priority over it.

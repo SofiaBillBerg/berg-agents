@@ -239,6 +239,77 @@ def _build_one_toolset(name: str, entry: Any) -> Any:
         return None
 
 
+#: Prefix an MCP server's plugin id carries in the plugin registry.
+_MCP_PLUGIN_PREFIX = "berg-plugin-mcp-"
+
+
+def user_disabled_servers() -> set[str]:
+    """The MCP servers the user has switched OFF, as the registry knows them.
+
+    The user's choice is the single source of truth for whether a server
+    runs, and it is expressed in two places that carry the SAME choice:
+
+    * the configuration's ``enabled: false``, which warmup syncs into
+      plugin state (``sync_mcp_config_states``), and
+    * the toggle in the UI, which writes plugin state directly.
+
+    Reading the registry therefore answers both, and answers them
+    consistently - which is the point. The alternative, a caller passing
+    an ``exclude`` list it remembered to build, is how the choice got
+    ignored: the one real call site passed none at all, so every
+    configured server was built and the user's "off" meant nothing while
+    the config and the UI both showed it as off.
+
+    A server nobody has an opinion about is not in this set, so the
+    default stays "configured means on" and a toggle is what turns one
+    off.
+
+    :return: Server names to withhold; empty when nothing is switched off.
+    """
+    try:
+        from plugin_system.chat_integration import get_plugin_manager
+
+        manager = get_plugin_manager()
+    except Exception:  # ruff: ignore[blind-except] - no manager, no choice
+        # Not warmed yet (a standalone call, a test, an import): the
+        # config is then the only readable expression of the choice, so
+        # fall back to reading it directly rather than assuming "on".
+        return _config_disabled_servers()
+    try:
+        entries = manager.registry.list_plugins()
+    except Exception:  # ruff: ignore[blind-except] - registry unreadable
+        return _config_disabled_servers()
+    off: set[str] = set()
+    for entry in entries:
+        plugin_id = getattr(entry.metadata, "id", "")
+        if not str(plugin_id).startswith(_MCP_PLUGIN_PREFIX):
+            continue
+        if str(getattr(entry, "state", "")).lower() in {
+            "disabled",
+            "disabled_by_config"}:
+            off.add(str(plugin_id).removeprefix(_MCP_PLUGIN_PREFIX))
+    return off
+
+
+def _config_disabled_servers() -> set[str]:
+    """Servers the configuration marks ``enabled: false``, read directly.
+
+    The fallback when the plugin system is not warm: it reads the same
+    choice, from the place it is written.
+
+    :return: Server names withheld by configuration.
+    """
+    try:
+        config = _load_config()
+    except Exception:  # ruff: ignore[blind-except] - unreadable config
+        return set()
+    return {
+        str(name)
+        for name, entry in config.items()
+        if isinstance(entry, dict) and entry.get("enabled", True) is False
+    }
+
+
 def build_mcp_toolsets(
     *, refresh: bool = False, exclude: frozenset[str] = frozenset()
 ) -> list[Any]:
@@ -251,26 +322,42 @@ def build_mcp_toolsets(
     resilient wrapper degrades a dead server to "no tools" rather
     than failing the turn.
 
-    Enablement lives in plugin state, not the configuration flag: every
-    configured server builds unless listed in *exclude*. The chat
-    loader syncs ``enabled: false`` configuration entries to disabled plugin
-    state at warmup, so the configuration kill-switch keeps working through
-    the same mechanism as the UI toggles.
+    The user's choice decides what builds: a server the user switched
+    OFF - through the configuration's ``enabled: false`` or the UI toggle,
+    which are the same choice read from the same registry - is not built,
+    EVER, whether or not the caller remembered to pass an exclude list.
+
+    That last clause is the whole change. The exclusion used to be the
+    caller's job, and the one real call site passed nothing, so every
+    configured server was built and started: a server the config said
+    was disabled and the UI showed as disabled still spawned its
+    subprocess and spent its context. A choice the user made must not
+    depend on a caller remembering.
 
     :param refresh: Rebuild instead of reusing cached toolsets.
-    :param exclude: Server keys to withhold (disabled plugin toggles).
+    :param exclude: Extra server keys to withhold, on top of the ones the
+        user has already switched off (a narrower build for one caller).
         Filtering applies on top of the full cache, so toggling needs
         no rebuild and never disturbs live transports.
     :return: Toolsets ready for ``Agent(toolsets=[...])``.
     """
+    # The user's own off-switch, honoured here rather than left to the
+    # caller (see the docstring): a disabled server is not handed to an
+    # agent, and its subprocess is never started for it.
+    withhold = set(exclude or ()) | user_disabled_servers()
     cache = _STATE[_CACHE_KEY]
     if cache and not refresh:
         # NOTE: Exclusion filters the cached build (see docstring).
-        return [ts for name, ts in cache.items() if name not in exclude]
+        return [ts for name, ts in cache.items() if name not in withhold]
 
     toolsets: dict[str, Any] = {}
     for name, entry in _load_config().items():
         if not isinstance(entry, dict):
+            continue
+        if name in withhold:
+            # The user switched this one off: not built, and its server
+            # never started. Starting it "anyway because the covenant
+            # happened to be called" is the behaviour being removed.
             continue
         # NOTE: No config `enabled` check here — enablement is plugin
         # state (see docstring); the loader syncs config-off servers
@@ -282,8 +369,6 @@ def build_mcp_toolsets(
         logger.info("MCP toolset ready: %s", name)
     _STATE[_CACHE_KEY] = toolsets
     _STATE[_NAMES_KEY] = sorted(toolsets)
-    if exclude:
-        return [ts for name, ts in toolsets.items() if name not in exclude]
     return list(toolsets.values())
 
 

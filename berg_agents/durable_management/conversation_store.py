@@ -39,6 +39,7 @@ import re
 from typing import Any
 from uuid import uuid4
 
+from berg_agents.agent_utilities.agent_card import DEFAULT_AGENT
 from berg_agents.config.paths import project_name as paths_project_name
 from berg_agents.config.paths import resolve_config_dir
 from berg_agents.durable_management import postgres
@@ -506,9 +507,14 @@ class SessionStore:
         updated = dataclasses.replace(
             source,
             agent=source.agent if agent is None else agent,
-            # The chat agent's row is what the legacy single-model field
-            # answers, so the two can never disagree.
-            model=merged_models.get("chat", source.model),
+            # The DEFAULT agent's row is what the single-model field answers,
+            # so the two can never disagree. The key is the CONSTANT, not a
+            # literal: when the default agent was renamed from "chat" to
+            # "general" this literal kept reading a key nothing writes any
+            # more, so every pick fell through to the old model - the chat
+            # ran the model it was built with, and the header showed
+            # "Select provider", no matter how often the drawer saved.
+            model=merged_models.get(DEFAULT_AGENT, source.model),
             agent_models=merged_models,
         )
         record = dataclasses.replace(

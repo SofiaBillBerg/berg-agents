@@ -34,36 +34,16 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from pathlib import Path
 import threading
-from typing import Any, Literal, cast
+from typing import Any, Literal
 
 from berg_agents.agent_utilities.deps import AgentDeps, FileChange
 from berg_agents.capabilities.registry import ToolCatalog
-from berg_agents.capabilities.turn_shape import build_turn_shape_capability
-from berg_agents.config.settings import TOOL_SELECTION_BLOCK, get_settings
-from berg_agents.providers.models import (
-    resolve_agent_model,
-    resolve_model_string,
-)
+from berg_agents.config.settings import TOOL_SELECTION_BLOCK
+from berg_agents.providers.models import resolve_model_string
 from berg_agents.providers.tiers import model_for_complexity
-from berg_agents.tools.tool_spec import fill_tool_inventory, specs_from_toolset
-from berg_agents.tools.workspace_toolset import (
-    WorkspaceFileSystem,
-    WorkspaceToolset,
-    plan_tools_from,
-)
 from pydantic import BaseModel
-from pydantic_ai import Agent, RunContext, Tool
-from pydantic_ai.agent import AgentRetries
-from pydantic_ai.capabilities import (
-    AbstractCapability,
-    LocalWorkspace,
-    ReinjectSystemPrompt,
-    RetryOnModelErrors,
-)
-from pydantic_ai.settings import ModelSettings
-from pydantic_ai.toolsets import AbstractToolset
+from pydantic_ai import RunContext
 from pydantic_ai_harness.file_system import FileEditedEvent, FileWrittenEvent
 
 # module constants (see the comment above each): the
@@ -71,6 +51,25 @@ from pydantic_ai_harness.file_system import FileEditedEvent, FileWrittenEvent
 # output-retry budget. They live here so one definition serves both
 # the standalone agent and the delegated one.
 OUTPUT_RETRIES = 3
+
+IMPLEMENTATION_INSTRUCTIONS = (
+    "You are an implementation agent that EXECUTES code changes, not just plans them. "
+    "The task you receive IS the plan: a numbered list of steps, one per line. "
+    "Work through it in order.\n\n"
+    # The ONE tool inventory, shared with the chat agent's prompt.
+    f"{TOOL_SELECTION_BLOCK}\n\n"
+    "For each step:\n"
+    "1. Do the work with the file tools (read_file, list_directory, grep first; "
+    "then write_file, edit_file; run_command for tests and commands).\n"
+    "2. Check the step off with set_subtask_done(todo_id=<id from the plan heading>, "
+    "index=<the step's index>), so the human sees real progress, not narration.\n"
+    "3. Move to the next step.\n\n"
+    "Do NOT re-plan: the numbered steps are the plan. Steps marked [done] are already "
+    "finished - do not redo them. Do not return a plan as your final answer - execute "
+    "the steps with the available tools and then give a short summary of what you "
+    "changed and what you verified."
+)
+
 
 # Explicit agent name: labels this agent's run span in Logfire so
 # traces stay distinguishable when several agents run in one app.
@@ -351,181 +350,17 @@ def estimate_confidence(task_type: str, description: str) -> float:
     return 0.1
 
 
-def build_implementation_agent(
-    *,
-    complexity: str = "standard",
-    model_id: str | None = None,
-    cfg: dict[str, Any] | None = None,
-    instructions: str | None = None,
-    extra_instructions: str | None = None,
-    read_only: bool = False,
-    root_dir: str | Path | None = None,
-    plugin_tools: list[Tool[AgentDeps]] | None = None,
-    capabilities: list[Any] | None = None,
-) -> Agent[AgentDeps, str]:
-    """Build the implementation Pydantic AI agent.
+def attach_implementation_tools(agent: Any) -> None:
+    """The implementer's own tools and its write-record event handlers.
 
-    Selects the model for the complexity level (unless an
-    explicit *model_id* is given) and registers the execution
-    planning tools. Construction performs no network or LLM
-    calls; the model string resolves lazily at run time.
-    Harness callers pass :class:`AgentDeps` per run via
-    ``agent.run(prompt, deps=...)``. The output retry budget is
-    explicit (``OUTPUT_RETRIES``, 3) instead of the library
-    default (1), so malformed tool calls get retried before
-    the harness falls back to plain text.
+    ``build_execution_plan`` and its two neighbours are berg's DEFAULT
+    implementation capability: they ship with the package. The two event
+    handlers are what makes ``deps.changes`` the ground truth for "did the
+    work happen" - the model's own summary is narration, so callers report
+    from here.
 
-    :param complexity: Task complexity driving tier selection.
-    :param model_id: Explicit model id override; when None the
-            tier's default model is used.
-    :param cfg: Optional plain configuration dictionary override.
-    :param instructions: Optional custom agent instructions override.
-    :param read_only: When True, mutating tools (``write_file``,
-            ``edit_file``) are not registered, so the model
-            cannot change files even if it tries - chat-mode
-            runs use this; gated/approved runs keep full tools.
-    :param root_dir: Optional workspace root for the file tools;
-            when None the configured root (``bergagents.jsonc`` /
-            ``BERG_AGENT_ROOT_DIR``) is used. Never a hardcoded path.
-    :param capabilities: Optional list of capabilities the agent should have.
-    :param plugin_tools: Tools the ``implementer`` role may use,
-            already resolved and session-bound by the caller via
-            :func:`plugin_system.get_plugin_tools_for`. This is how
-            the implementer reads the same plan the planner wrote —
-            it must be handed in rather than fetched here, so there
-            is one place that decides a tool's binding.
-    :param extra_instructions: Appended to the instructions above instead
-            of replacing them, for the one thing a particular caller
-            needs to add. ``instructions`` still replaces outright,
-            because a caller that knows exactly what it wants should
-            not have to restate the defaults - but a caller that only
-            wants to *add* a rule (a delegated run, say, that may ask
-            the user a question) must not be forced to copy the whole
-            default prompt to say so.
-
-    :return: Configured Pydantic AI agent named ``"implementation"``.
+    :param agent: The implementer, already built.
     """
-    # Explicit model ids bypass routing; otherwise the complexity's
-    # model is resolved. The id is then built into an explicit
-    # OpenAI-compatible model instance - configuration only, no env lookups.
-    if model_id is None:
-        model_id = model_for_complexity(complexity, cfg)
-    model, extra_body = resolve_agent_model(model_id, cfg)
-
-    default_instructions = (
-        "You are an implementation agent that EXECUTES code changes, not just plans them. "
-        "The task you receive IS the plan: a numbered list of steps, one per line. "
-        "Work through it in order.\n\n"
-        # The ONE tool inventory, shared with the chat agent's prompt.
-        f"{TOOL_SELECTION_BLOCK}\n\n"
-        "For each step:\n"
-        "1. Do the work with the file tools (read_file, list_directory, grep first; "
-        "then write_file, edit_file; run_command for tests and commands).\n"
-        "2. Check the step off with set_subtask_done(todo_id=<id from the plan heading>, "
-        "index=<the step's index>), so the human sees real progress, not narration.\n"
-        "3. Move to the next step.\n\n"
-        "Do NOT re-plan: the numbered steps are the plan. Steps marked [done] are already "
-        "finished - do not redo them. Do not return a plan as your final answer - execute "
-        "the steps with the available tools and then give a short summary of what you "
-        "changed and what you verified."
-    )
-
-    # The type parameters are repeated on the constructor: without them a
-    # checker infers the deps slot as `object` and the annotation above is
-    # reported as a mismatch.
-    # The workspace root the file tools act on: the caller's when given,
-    # the configured root otherwise (bergagents.jsonc /
-    # BERG_AGENT_ROOT_DIR) — never a hardcoded path.
-    root = str(root_dir) if root_dir else get_settings().root_dir
-    # The file tools are the harness's, as a capability (they emit
-    # capability events, which only a capability may contribute), with
-    # berg's approval gate over the writes. Read-only mode — planning
-    # and chat-mode delegations — registers no mutating tools at all:
-    # instructions alone never stop a tool call, missing tools do.
-    # ``_writes_gated()`` is the kill-switch for callers whose boundary
-    # already gates; with it off the writes are absent too, which is what
-    # the old conditional registration did.
-    files = WorkspaceFileSystem(
-        root,
-        read_only=read_only or not _writes_gated(),
-        # The toolset's id names it in the recorded step trail.
-        id="files",
-    )
-
-    # berg's one shell function, alongside the file tools the way the
-    # chat agent carries it. The implementer had a shell in every mode,
-    # read-only included, so the bridge is registered unconditionally.
-    #
-    # The plan-store tools ride the bridge keyed by name, the same
-    # derivation the chat agent makes, so plan_task/delegate_task are
-    # withheld only when the session's store really is missing. Both
-    # names are accepted here: a builder may hand over the plugin's
-    # ``Tool`` objects or the callables already promoted out of them, and
-    # only one of those carries a ``name`` attribute.
-    plan_tools = plan_tools_from(plugin_tools)
-    bridge = WorkspaceToolset.staged(
-        root, allow_shell=True, plan_tools=plan_tools
-    )
-    agent_capabilities: list[AbstractCapability[AgentDeps]] = [
-        ReinjectSystemPrompt(),
-        # A transient model failure (rate limit, overload, 5xx, a dropped
-        # connection) is the provider's hiccup, not the turn's: retry the
-        # same model with backoff instead of ending the turn. One rule,
-        # shared with the chat agent's builder.
-        RetryOnModelErrors(
-            max_attempts=_retry_attempts(), max_delay=_retry_max_delay()
-        ),
-        *([cap] if (cap := build_turn_shape_capability()) else []),
-        LocalWorkspace(root),
-        files,
-        # Caller-supplied capabilities (the durable host's checkpointing
-        # and recording), merged rather than replacing berg's own.
-        *(capabilities or [])]
-    agent_toolsets: list[AbstractToolset[AgentDeps]] = [
-        cast("AbstractToolset[AgentDeps]", bridge)
-    ]
-
-    resolved_instructions = fill_tool_inventory(
-        (
-            instructions
-            if instructions is not None
-            else (
-                f"{default_instructions}\n\n{extra_instructions}"
-                if extra_instructions
-                else default_instructions
-            )
-        ),
-        [*specs_from_toolset(files.get_toolset()), *bridge.inventory_specs()],
-    )
-    agent: Agent[AgentDeps, str] = Agent[AgentDeps, str](
-        model,
-        # Explicit name labels this agent's Logfire run span.
-        name=IMPLEMENTATION_AGENT_NAME,
-        deps_type=AgentDeps,
-        # Cross-agent message sharing passes a prior run's messages into
-        # this one; ReinjectSystemPrompt keeps this agent's own system
-        # prompt at the head (otherwise a non-empty history suppresses
-        # it). See pydantic-ai message-history sharing.
-        capabilities=agent_capabilities,
-        # berg's staged/bridge tools (run_command), same toolset object
-        # the chat agent uses.
-        toolsets=agent_toolsets,
-        # Plugin tools for this role (e.g. the plan store the planner
-        # wrote into). Empty by default, so the agent still runs with no
-        # plugins — the same rule the chat agent follows.
-        tools=list(plugin_tools or []),
-        # Per-model request options as extra_body (a strict chat template
-        # override, for example). None when the model declares none.
-        model_settings=(
-            ModelSettings(extra_body=extra_body) if extra_body else None
-        ),
-        # Plain-text output so the model can freely call tools
-        # and return a final answer string. A structured output
-        # schema would risk `UnexpectedModelBehavior` retry
-        # exhaustion when the model cannot serialize the schema.
-        retries=AgentRetries(output=OUTPUT_RETRIES),
-        instructions=resolved_instructions,
-    )
 
     @agent.tool
     def build_execution_plan(ctx: RunContext[AgentDeps], task_type: str) -> str:
@@ -609,5 +444,3 @@ def build_implementation_agent(
             workspace root).
         """
         ctx.deps.changes.append(FileChange(action="edit", path=event.path))
-
-    return agent

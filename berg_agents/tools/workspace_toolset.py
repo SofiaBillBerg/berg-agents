@@ -575,10 +575,11 @@ def _run_planner_sync(root_dir: str | Path, description: str) -> str:
     :param description: What to plan.
     :return: The planner's raw output, stripped.
     """
-    from berg_agents.agents.planner import PlannerDeps, build_planner_agent
+    from berg_agents.agents.build import build_agent
+    from berg_agents.agents.planner import PlannerDeps
 
     async def _go() -> str:
-        planner = build_planner_agent(root_dir=root_dir)
+        planner = build_agent("planner", root_dir=root_dir)
         result = await planner.run(
             description,
             deps=PlannerDeps(),

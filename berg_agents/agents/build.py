@@ -32,7 +32,15 @@ from pathlib import Path
 from typing import Any
 
 from berg_agents.agent_utilities.deps import AgentDeps
+from berg_agents.agents.guardian import (
+    _GUARDIAN_INSTRUCTIONS as GUARDIAN_INSTRUCTIONS,
+)
 from berg_agents.agents.guardian import GuardianDecision, GuardianDeps
+from berg_agents.agents.implementation import (
+    IMPLEMENTATION_AGENT_NAME,
+    IMPLEMENTATION_INSTRUCTIONS,
+    OUTPUT_RETRIES,
+)
 from berg_agents.agents.orchestrator import (
     INSTRUCTIONS as ORCHESTRATOR_INSTRUCTIONS,
 )
@@ -216,15 +224,37 @@ class AgentProfile:
     #: Whether ``run_command`` is offered to the model. The orchestrator
     #: reads the repo, it does not shell out in the workspace.
     allow_shell: bool = True
+    #: The remaining berg capabilities, each off for an agent whose job is
+    #: narrow enough that the capability would be noise. Default on: they
+    #: are the BASE, and Sofia's later work restricts per agent from it
+    #: rather than re-deriving what each agent needs.
+    web_tools: bool = True
+    context_capabilities: bool = True
+    skills: bool = True
+    ask_user: bool = True
+    runaway_guard: bool = True
+    wall_clock_guard: bool = True
+    tool_search: bool = True
+    delegation: bool = True
+    capability_authoring: bool = True
+    #: Cross-agent message sharing passes a prior run's messages in; this
+    #: keeps this agent's own system prompt at their head.
+    reinject_prompt: bool = False
+    model_retries: bool = True
 
 
 def build_agent(
     agent: str = DEFAULT_AGENT,
     *,
     model_id: str | None = None,
-    root_dir: str | None = None,
+    cfg: dict[str, Any] | None = None,
+    complexity: str | None = None,
+    root_dir: str | Path | None = None,
+    active_agent: str | None = None,
+    active_agent_description: str | None = None,
     session_id: str | None = None,
     instructions: str | None = None,
+    extra_instructions: str | None = None,
     spec: Any | None = None,
     plugin_tools: list[Any] | None = None,
     capabilities: list[Any] | None = None,
@@ -237,6 +267,10 @@ def build_agent(
         generalist. A user-installed agent's name is just as valid.
     :param model_id: Model the agent runs on; the configured default when
         None.
+    :param cfg: Plain configuration override for model resolution; the
+        global settings when None.
+    :param complexity: Drives tier selection for an agent that resolves its
+        model from a complexity tier - used when no ``model_id`` is named.
     :param root_dir: Workspace root the agent's file tools bind to.
     :param session_id: The session this agent runs as. NOT optional for a
         coordinated run: the session-scoped capabilities - the runaway
@@ -244,6 +278,9 @@ def build_agent(
         is what makes a run separately owned rather than a child bound to
         whoever started it.
     :param instructions: Explicit instructions, replacing the agent's own.
+    :param extra_instructions: APPENDED rather than replacing, for the one
+        thing a caller needs to add - so it never has to restate the
+        defaults to say so.
     :param spec: A user-installed agent's spec. Present means the spec's
         own assembly is used, so an installed agent and a built-in reach the
         same place by different data.
@@ -256,6 +293,12 @@ def build_agent(
         Its ``preferred_complexity`` is the agent's own default, so a caller
         that never named one still gets the card's.
     :return: A configured pydantic-ai ``Agent``.
+    :raises TypeError: For a keyword this builder does not name - and that is
+        the point. There is no catch-all: ``agent_kwargs`` below is assembled
+        deliberately, so an unsupported keyword fails HERE, at the call that
+        used it, instead of being dropped in construction. Two agents lost
+        their own tools that way during the consolidation, which is why
+        ``tests/test_build_agent_strictness.py`` guards it.
     :raises NotImplementedError: When the name is not a buildable agent.
     """
     if spec is not None:
@@ -281,7 +324,11 @@ def build_agent(
         )
     return builder(
         model_id,
+        cfg=cfg,
+        complexity=complexity,
         root_dir=root_dir,
+        active_agent=active_agent,
+        active_agent_description=active_agent_description,
         session_id=session_id,
         instructions=instructions,
         plugin_tools=plugin_tools,
@@ -303,9 +350,14 @@ def _shared(**kwargs: Any) -> dict[str, Any]:
     wanted = (
         "root_dir",
         "instructions",
+        "extra_instructions",
         "session_id",
         "plugin_tools",
         "capabilities",
+        "active_agent",
+        "active_agent_description",
+        "cfg",
+        "complexity",
     )
     return {
         name: kwargs[name] for name in wanted if kwargs.get(name) is not None
@@ -340,7 +392,16 @@ def _assemble(
     agent_models = kwargs.get("agent_models")
     instructions = kwargs.get("instructions")
     spec = kwargs.get("spec")
+    # An explicit append wins over the profile's own instructions, because
+    # the caller is adding to what THIS agent would say, not to the base.
+    extra = kwargs.get("extra_instructions")
+    if extra:
+        base = (
+            instructions if instructions is not None else profile.instructions
+        )
+        instructions = f"{base}\n\n{extra}" if base else extra
     capabilities = kwargs.get("capabilities")
+    cfg = kwargs.get("cfg")
 
     from pathlib import Path
 
@@ -351,12 +412,6 @@ def _assemble(
     )
     from berg_agents.capabilities.delegation_gate import DelegationApprovalGate
     from berg_agents.capabilities.runaway_guard import RunawayGuard
-    from berg_agents.capabilities.stable_toolsets import (
-        StableAskUser,
-        StableCapabilityCreation,
-        StableWebFetch,
-        StableWebSearch,
-    )
     from berg_agents.capabilities.tool_search import tool_search_capability
     from berg_agents.capabilities.turn_shape import build_turn_shape_capability
     from berg_agents.capabilities.wall_clock_guard import WallClockGuard
@@ -380,8 +435,12 @@ def _assemble(
         LocalWorkspace,
         RetryOnModelErrors,
         SelectModel,
+        WebFetch,
+        WebSearch,
     )
     from pydantic_ai_harness import LabelCrossModelHistory
+    from pydantic_ai_harness.ask_user import AskUser
+    from pydantic_ai_harness.capability_creation import CapabilityCreation
     from pydantic_ai_harness.guardrails import GuardrailResult, ToolGuardrail
     from pydantic_ai_harness.skills import Skills
 
@@ -391,7 +450,7 @@ def _assemble(
     # chat_template override for strict templates, for example) that ride
     # the request as extra_body - request payload, not client
     # construction, so they cannot live on the model.
-    model, extra_body = resolve_agent_model(model_id or "")
+    model, extra_body = resolve_agent_model(model_id or "", cfg)
 
     # Build the system prompt from settings (config-driven, not hardcoded).
     settings = get_settings()
@@ -563,6 +622,12 @@ def _assemble(
     # ``output_type``, ``usage_limits`` and the deferred-tool output are
     # NOT set here: the chat endpoint passes them per run, and from_spec
     # accepts no such keyword.
+    # Every key below is one the constructor accepts AND that this assembly
+    # reasons about. The set is deliberately enumerated rather than a
+    # ``**kwargs`` passthrough: a keyword nobody named is how an agent's own
+    # tools vanished during the consolidation. Adding a constructor parameter
+    # means adding it here, where it can be seen, not forwarding a dict
+    # through. `tests/test_build_agent_strictness.py` guards the rule.
     agent_kwargs: dict[str, Any] = {
         "model": model,
         "deps_type": profile.deps_type,
@@ -608,13 +673,18 @@ def _assemble(
             # The local side tries the configured web backends in
             # order (settings.web_search_backends, default
             # ollama → duckduckgo → direct).
-            StableWebSearch(
-                local=make_web_search(settings.web_search_backends),
-                id="chat-web_search",
-            ),
-            StableWebFetch(
-                local=make_web_fetch(settings.web_search_backends),
-                id="chat-web_fetch",
+            *(
+                [
+                    WebSearch(
+                        local=make_web_search(settings.web_search_backends),
+                        id="chat-web_search",
+                    ),
+                    WebFetch(
+                        local=make_web_fetch(settings.web_search_backends),
+                        id="chat-web_fetch",
+                    )]
+                if profile.web_tools
+                else []
             ),
             # NOTE: There is deliberately no ``Planning`` capability here.
             # The plan is owned by shared-todo, whose tools arrive in
@@ -626,23 +696,33 @@ def _assemble(
             # dropped. Compaction is registered before Memory because
             # compaction rewrites history persistently while Memory's
             # injected block is request-only.
-            *build_context_capabilities(Path(root_dir)),
+            *(
+                build_context_capabilities(Path(root_dir))
+                if profile.context_capabilities
+                else []
+            ),
             # Skill libraries as deferred capabilities: the harness's own
             # Skills capability reads the search paths (global install
             # first, project after) and offers each SKILL.md to the model
             # until it loads one. Withheld skills come from settings
             # (``disabled_skills``), named as the catalog names them.
-            Skills(
-                directories=skills_dirs(),
-                exclude=sorted(disabled_skills()),
-                missing_directories="skip",
+            *(
+                [
+                    Skills(
+                        directories=skills_dirs(),
+                        exclude=sorted(disabled_skills()),
+                        missing_directories="skip",
+                    )
+                ]
+                if profile.skills
+                else []
             ),
             # Let the model ask the user a question mid-run. With no
             # answerer the call defers, so the run pauses as a
             # DeferredToolRequests and the answer comes back through the
             # same approval batch as every other user decision - one
             # HITL surface, not a second one.
-            StableAskUser(answerer=None, id="chat-ask_user"),
+            AskUser(answerer=None, id="chat-ask_user"),
             # A local model writes headers the harness's 25-character
             # limit rejects, and pydantic-ai's three retries all carry
             # the same over-long header - so the turn dies as a tool
@@ -654,10 +734,16 @@ def _assemble(
             # configured limit, and a forced approval pause at twice it.
             # The count is persisted per session (the agent is rebuilt per
             # request) and is reset only when the agent yields control.
-            RunawayGuard(
-                limit=settings.runaway_tool_call_limit,
-                session_id=session_id,
-                id="chat-runaway_guard",
+            *(
+                [
+                    RunawayGuard(
+                        limit=settings.runaway_tool_call_limit,
+                        session_id=session_id,
+                        id="chat-runaway_guard",
+                    )
+                ]
+                if profile.runaway_guard
+                else []
             ),
             # Wall-clock ceiling: a run that has been executing past the
             # configured duration pauses on the next tool call, through the
@@ -665,9 +751,15 @@ def _assemble(
             # guard above bounds *unattended tool calls*; this bounds *time*
             # (a slow provider, a tool that waits). Approving restarts the
             # clock, so a long session continues one stretch at a time.
-            WallClockGuard(
-                limit_seconds=settings.run_max_duration_minutes * 60,
-                id="chat-wall_clock_guard",
+            *(
+                [
+                    WallClockGuard(
+                        limit_seconds=settings.run_max_duration_minutes * 60,
+                        id="chat-wall_clock_guard",
+                    )
+                ]
+                if profile.wall_clock_guard
+                else []
             )]}
     # Runtime capability authoring. Three pieces, in this order:
     #   1. a writable LocalWorkspace, without which the harness refuses to
@@ -706,16 +798,33 @@ def _assemble(
         # (see WorkspaceFileSystem), landing in the same approval batch
         # as every other user decision.
         files,
-        StableCapabilityCreation(
-            directory=authored_capabilities_dir(), id="chat-capability_creation"
+        # The workspace the harness's file tools act on (every file tool
+        # resolves against it; containment, .git/.env protection and the
+        # hash-based conflict checks are enforced against it per call).
+        # The path_authority entry grants the authored-capabilities
+        # directory — outside the workspace on purpose — the 'operator'
+        # authority CapabilityCreation demands, without loosening the
+        # workspace root itself.
+        LocalWorkspace(
+            root_dir,
+            path_authority={str(authored_capabilities_dir()): "operator"},
         ),
-        ToolGuardrail(
-            guard=lambda _call: GuardrailResult.approve(),
-            tools=[
-                "author_capability",
-                "list_authored_capabilities",
-                "disable_authored_capability"],
-            id="chat-tool_guardrail",
+        *(
+            [
+                CapabilityCreation(
+                    directory=authored_capabilities_dir(),
+                    id="chat-capability_creation",
+                ),
+                ToolGuardrail(
+                    guard=lambda _call: GuardrailResult.approve(),
+                    tools=[
+                        "author_capability",
+                        "list_authored_capabilities",
+                        "disable_authored_capability"],
+                    id="chat-tool_guardrail",
+                )]
+            if profile.capability_authoring
+            else []
         )])
     # Delegation, with task control: the implementer runs as a task the
     # parent can steer, ask, and stop. It sits beside the staged
@@ -732,21 +841,25 @@ def _assemble(
         # the durable path is not wired here any more - and a parameter
         # nobody passes is worse than an absent one.
         build_delegation_capabilities(plan_tools, agent_models=agent_models)
+        if profile.delegation
+        else []
     )
     # Tool search over the whole inventory: this agent holds the workspace
     # tools, every skill, the MCP servers and the ask-user surface, and a
     # keyword search tool keeps that list from riding every request whole.
-    agent_kwargs["capabilities"].append(tool_search_capability())
+    if profile.tool_search:
+        agent_kwargs["capabilities"].append(tool_search_capability())
     # A transient model failure (rate limit, overload, 5xx, a dropped
     # connection) is the provider's hiccup, not the turn's: retry the same
     # model with backoff instead of ending the turn. RetryOnModelErrors is
     # an attempt inside the same request step, so the model never sees a
     # retry prompt and a ModelFallback would take over once these are used.
-    agent_kwargs["capabilities"].append(
-        RetryOnModelErrors(
-            max_attempts=_retry_attempts(), max_delay=_retry_max_delay()
+    if profile.model_retries:
+        agent_kwargs["capabilities"].append(
+            RetryOnModelErrors(
+                max_attempts=_retry_attempts(), max_delay=_retry_max_delay()
+            )
         )
-    )
     # A delegated implementer's writes are ungated, so the gate is on the
     # delegation itself - the one the staged implement_task carried.
     agent_kwargs["capabilities"].append(
@@ -820,6 +933,27 @@ def _build_planner(model_id: str | None, **kwargs: Any) -> Any:
     return _assemble(_PLANNER, _planner_model_id(model_id), **_shared(**kwargs))
 
 
+def _attach_implementation_tools(agent: Any) -> None:
+    """The implementer's own tools (see implementation.attach_implementation_tools)."""
+    from berg_agents.agents.implementation import attach_implementation_tools
+
+    attach_implementation_tools(agent)
+
+
+def _implementation_model_id(
+    model_id: str | None, complexity: str | None, card: Any
+) -> str | None:
+    """The implementer's own tier, unless a model or a tier was named."""
+    from berg_agents.providers.tiers import model_for_complexity
+
+    if model_id:
+        return model_id
+    # The card's own complexity is the agent's default, so a caller that
+    # never named one still gets it; an explicit complexity wins over it.
+    tier = complexity or getattr(card, "preferred_complexity", "standard")
+    return model_for_complexity(tier)
+
+
 def _build_implementation(model_id: str | None, **kwargs: Any) -> Any:
     """Works a stored plan: reads and writes the files it names and checks
     each step off the todo list.
@@ -828,17 +962,13 @@ def _build_implementation(model_id: str | None, **kwargs: Any) -> Any:
     the capability that reads ``agent_models`` is assembled by the agent
     doing the coordinating, so nothing per-agent is forwarded here.
     """
-    from berg_agents.agents.implementation import build_implementation_agent
-
-    # The card's own complexity is the agent's default, so a caller that
-    # never named one still gets it.
-    card = kwargs.get("card")
-    shared = _shared(**kwargs)
-    if card is not None:
-        shared.setdefault(
-            "complexity", getattr(card, "preferred_complexity", "standard")
-        )
-    return build_implementation_agent(model_id=model_id, **shared)
+    return _assemble(
+        _IMPLEMENTATION,
+        _implementation_model_id(
+            model_id, kwargs.get("complexity"), kwargs.get("card")
+        ),
+        **_shared(**kwargs),
+    )
 
 
 def _build_guardian(model_id: str | None, **kwargs: Any) -> Any:
@@ -886,9 +1016,36 @@ _ORCHESTRATOR = AgentProfile(
     tool_factory=_attach_orchestrator_tools,
 )
 
+#: The implementer: EXECUTES a stored plan. It writes, so its files are not
+#: read-only and its shell is unconditional; it has no ask-user of its own
+#: (a delegated implementer asks through the coordinator), no skills, no
+#: tool search and no authoring - a narrow job, and the capabilities that
+#: would be noise are off. Its own model row is read by whoever starts it.
+_IMPLEMENTATION = AgentProfile(
+    name=IMPLEMENTATION_AGENT_NAME,
+    share_context_tools=False,
+    plugin_tools_as_tools=True,
+    read_only=False,
+    allow_shell=True,
+    instructions=IMPLEMENTATION_INSTRUCTIONS,
+    tool_factory=_attach_implementation_tools,
+    retries={"output": OUTPUT_RETRIES, "tools": 3},
+    web_tools=False,
+    skills=False,
+    ask_user=False,
+    tool_search=False,
+    capability_authoring=False,
+    delegation=False,
+    reinject_prompt=True,
+)
+
 
 #: The generalist - and the default. No persona, the full capability set.
-_GENERAL = AgentProfile()
+#: ``name`` is set so a profile lookup finds it, and because an unnamed
+#: profile is indistinguishable from a user-installed agent's (there isn't
+#: one) - which is how the spec export came to report the generalist as
+#: having no capabilities at all.
+_GENERAL = AgentProfile(name=DEFAULT_AGENT)
 
 
 #: Guardian: decides when human review is needed. No store of its own (the
@@ -903,6 +1060,7 @@ def _attach_guardian_tools(agent: Any) -> None:
 
 _GUARDIAN = AgentProfile(
     name="guardian",
+    instructions=GUARDIAN_INSTRUCTIONS,
     tool_factory=_attach_guardian_tools,
     deps_type=GuardianDeps,
     output_type=GuardianDecision,
