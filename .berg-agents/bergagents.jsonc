@@ -187,8 +187,207 @@
           "name": "sofia/best-free"
         }
       }
-    }
-  },
+    },
+    "logfare": {
+      "package": "aisdk:@ai-sdk/openai-compatible",
+      "options": {
+        "baseURL": "${env:BERG_AGENT_LOGFARE_BASE_URL}",
+        "apiKey": "${env:BERG_AGENT_LOGFARE_API_KEY}"
+      },
+      "models": {
+        "logfare/auto": {
+          "name": "logfare/auto"
+        },
+        "glm-5.2": {
+            "name": "glm-5.2"
+          },
+/*
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+*/
+/*
+          "limit": {
+            "context": 1048576,
+            "output": 943718
+          }
+*/
+
+        "gemma-4-31b-it": {
+            "name": "gemma-4-31b-it"
+/*          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image",
+              "video"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 262144,
+            "output": 16384
+          }*/
+        },
+        "qwen-3.8-27b": {
+          "name": "qwen-3.8-27b"
+//          "capabilities": {
+//            "tools": true,
+//            "input": [
+//              "text",
+//              "image"
+//            ],
+//            "output": [
+//              "text"
+//            ]
+//          },
+//          "limit": {
+//            "context": 262144,
+//            "output": 235929
+//          }
+        },
+        "gemma-4-26b": {
+          "name": "gemma-4-26b"
+//          "capabilities": {
+//            "tools": true,
+//            "input": [
+//              "text",
+//              "image"
+//            ],
+//            "output": [
+//              "text"
+//            ]
+//          },
+//          "limit": {
+//            "context": 256000,
+//            "output": 235929
+//          }
+        },
+        "kimi-k2.6": {
+          "name": "kimi-k2.6"
+//          "capabilities": {
+//            "tools": true,
+//            "input": [
+//              "text",
+//              "image"
+//            ],
+//            "output": [
+//              "text"
+//            ]
+//          },
+//          "limit": {
+//            "context": 262144,
+//            "output": 235929
+//          }
+        },
+        "kimi-k2.7-code": {
+          "name": "kimi-k2.7-code"
+//          "capabilities": {
+//            "tools": true,
+//            "input": [
+//              "text",
+//              "image"
+//            ],
+//            "output": [
+//              "text"
+//            ]
+//          },
+//          "limit": {
+//            "context": 262144,
+//            "output": 235929
+//          }
+        },
+        "glm-5.3-flash": {
+            "name": "glm-5.3-flash"
+//          "capabilities": {
+//            "tools": true,
+//            "input": [
+//              "text",
+//              "image"
+//            ],
+//            "output": [
+//              "text"
+//            ]
+//          },
+//          "limit": {
+//            "context": 1048576,
+//            "output": 943717
+//          }
+        },
+        "glm-5.3": {
+          "name": "glm-5.3"
+//          "capabilities": {
+//            "tools": true,
+//            "input": [
+//              "text",
+//              "image"
+//            ],
+//            "output": [
+//              "text"
+//            ]
+//          },
+//          "limit": {
+//            "context": 262144,
+//            "output": 943718
+//          }
+        },
+        "deepseek-v4.1-flash-1017": {
+          "name": "deepseek-v4.1-flash-1017"
+//          "capabilities": {
+//            "tools": true,
+//            "input": [
+//              "text",
+//              "image"
+//            ],
+//            "output": [
+//              "text"
+//            ]
+//          },
+//          "limit": {
+//            "context": 1048576,
+//            "output": 943718
+//          }
+        },
+        "stealth/funfly": {
+          "name": "stealth/funfly"
+//          "capabilities": {
+//            "tools": true,
+//            "input": [
+//              "text",
+//              "image"
+//            ],
+//            "output": [
+//              "text"
+//            ]
+//          }
+        },
+        "economy/kimi-k3.1-pro": {
+          "name": "economy/kimi-k3.1-pro"
+//          "capabilities": {
+//            "tools": true,
+//            "input": [
+//              "text",
+//              "image"
+//            ],
+//            "output": [
+//              "text"
+//            ]
+//          },
+//          "limit": {
+//            "context": 1048576,
+//            "output": 943718
+//          }
+        }
+      }}},
   "defaultModel": "bonsai-2:9b",
   //# Context window used when the model's real window cannot be resolved
   //# (a local endpoint the pricing registry does not know). Drives the

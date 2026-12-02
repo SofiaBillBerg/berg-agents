@@ -125,7 +125,20 @@ export function useServerSessions(deps: UseServerSessionsDeps): ServerSessions {
           );
           if (resp.ok) {
             const state = await resp.json();
-            paused = state?.outcome === "paused";
+            // The server answers `live`, `state`, `detail` and a
+            // structured `outcome` — never the string "paused".
+            // Reading `outcome === "paused"` therefore fell through
+            // on EVERY payload, which made `paused` always false,
+            // which made every restore run sanitizeHistory with
+            // preserveLatest=false — and that rewrites a LIVE
+            // approval-requested part into `output-denied`. A turn
+            // parked on the user's approval was being restored
+            // looking DENIED: no card, no way to answer it, and a
+            // decision the user never made shown on screen.
+            // A park is `state: "waiting"` with `live: true`.
+            paused =
+              state?.live === true &&
+              (state?.state === "waiting" || state?.state === "running");
           }
         } catch {
           // Status unreachable: fall back to the conservative
