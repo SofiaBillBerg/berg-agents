@@ -166,9 +166,21 @@ export interface SessionSelection {
   model: string;
 }
 
+/**
+ * The default chat agent's registry id.
+ *
+ * A CONSTANT because the name changed once (`chat` -> `general`) and a
+ * literal left behind stops matching quietly: a badge keyed on the old
+ * name renders for nothing, which reads as a feature that never worked.
+ * The server's own spelling of this lives in
+ * `berg_agents/agent_utilities/agent_card.py`; the two must be renamed
+ * together.
+ */
+export const DEFAULT_AGENT = "general";
+
 /** One agent as the settings drawer lists it. */
 export interface AgentModelRow {
-  /** Registry id: `chat`, `planner`, `implementation`, ... */
+  /** Registry id: `general`, `planner`, `implementation`, or a user's own. */
   id: string;
   /** Human-readable label for the row. */
   name: string;
@@ -176,6 +188,14 @@ export interface AgentModelRow {
   model: string;
   /** Where that value came from, so a row can show chosen vs inherited. */
   source: "session" | "config" | "default";
+  /**
+   * Which KIND of agent this is - a different question from ``source``,
+   * which says where the MODEL value came from. ``"builtin"`` is berg's
+   * own; ``"spec"`` is a file the user installed.
+   */
+  origin?: "builtin" | "spec";
+  /** The file a spec agent was read from, so the drawer can point at it. */
+  spec_path?: string;
 }
 
 /** What `GET /api/sessions/{id}/agents` answers, in one read. */

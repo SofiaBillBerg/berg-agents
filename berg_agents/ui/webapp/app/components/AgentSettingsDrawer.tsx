@@ -24,6 +24,7 @@ import { Autocomplete, useFilter } from "react-aria-components";
 import { RiCheckLine, RiCloseLine, RiSettings3Line } from "@remixicon/react";
 
 import { useAgentSettings } from "@/app/hooks/useAgentSettings";
+import { DEFAULT_AGENT } from "@/lib/backendCatalog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -146,12 +147,18 @@ function AgentRow({
   label,
   model,
   catalog,
-  onChange}: {
+  onChange,
+  origin,
+  specPath}: {
   id: string;
   label: string;
   model: string;
   catalog: { name: string; model: string }[];
   onChange: (model: string) => void;
+  /** Which kind of agent this is: berg's own, or the user's installed file. */
+  origin?: string;
+  /** The file a spec agent was read from, so the drawer can point at it. */
+  specPath?: string;
 }) {
   const [open, setOpen] = React.useState(false);
   const contains = useSearchFilter();
@@ -170,9 +177,22 @@ function AgentRow({
       <div className="min-w-0">
         <div className="flex items-center gap-2">
           <span className="truncate text-sm font-medium">{label}</span>
-          {id === "chat" && (
+          {/* The chat agent, by the CONSTANT rather than the literal:
+              the roster renamed `chat` to `general`, and a row keyed on
+              the old name silently stopped matching - a badge that
+              renders for nothing is the same class of bug as a lookup
+              that falls through. */}
+          {id === DEFAULT_AGENT && (
             <Badge className="text-[10px]" variant="secondary">
               this chat
+            </Badge>
+          )}
+          {/* A user's own agent, marked as theirs. Without this an
+              installed agent is indistinguishable from a shipped one,
+              and the file it lives in is invisible. */}
+          {origin === "spec" && (
+            <Badge className="text-[10px]" title={specPath} variant="outline">
+              yours
             </Badge>
           )}
         </div>
@@ -314,6 +334,8 @@ export function AgentSettingsDrawer({ sessionId }: AgentSettingsDrawerProps) {
                     id={row.id}
                     label={row.name || row.id}
                     model={draft.models[row.id] ?? ""}
+                    origin={row.origin}
+                    specPath={row.spec_path}
                     onChange={(model) => setModel(row.id, model)}
                   />
                 ))}

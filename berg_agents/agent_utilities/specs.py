@@ -122,6 +122,14 @@ class SpecAgent:
     def get_info(self) -> dict[str, Any]:
         """Return registry info for ``/api/agents`` and the selector.
 
+        ``source`` is the same provenance flag the built-in card carries,
+        spelled the same way, so a UI can tell a user's own agent from a
+        shipped one without knowing which class built it: ``"spec"`` for
+        an agent the user installed, ``"builtin"`` for berg's. Before
+        this, only the spec side had a field at all and it held a FILE
+        PATH - which the UI cannot key on, and which it would have to
+        parse to answer a yes/no question.
+
         :return: Info mapping mirroring the built-in agents' shape.
         """
         return {
@@ -129,7 +137,10 @@ class SpecAgent:
             "description": self.description,
             "preferred_complexity": "standard",
             "capabilities": ["spec"],
-            "source": str(self.source)}
+            "source": "spec",
+            # The file this agent came from, for a UI that wants to show
+            # WHERE it lives - kept beside the flag, never instead of it.
+            "spec_path": str(self.source)}
 
     def build_agent(self, **kwargs: Any) -> Any:
         """Assemble the pydantic-ai agent this spec describes.

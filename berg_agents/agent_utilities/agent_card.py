@@ -54,15 +54,20 @@ class AgentCard:
     def get_info(self) -> dict[str, Any]:
         """Return catalog info matching the agent contract.
 
-        :return: Mapping with name, description, complexity, and
-            capabilities keys.
+        ``source`` says which KIND of agent this is, with the same
+        vocabulary a user-installed spec agent uses, so one field answers
+        "is this mine or berg's?" for every row in a list that mixes them.
+
+        :return: Mapping with name, description, complexity, capabilities
+            and source keys.
         """
         # Copy the list so callers cannot mutate the card.
         return {
             "name": self.name,
             "description": self.description,
             "preferred_complexity": self.preferred_complexity,
-            "capabilities": list(self.capabilities)}
+            "capabilities": list(self.capabilities),
+            "source": "builtin"}
 
     def build_agent(self, **kwargs: Any) -> Any:
         """The pydantic-ai agent this card names, from the harness's own

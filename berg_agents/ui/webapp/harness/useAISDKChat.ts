@@ -520,16 +520,19 @@ export function useAISDKChat(): UseAISDKChatReturn {
   // message enters the conversation the text is nowhere - not in the
   // transcript, not in the box. The user then retypes a message they
   // already wrote, which reads as the app eating their input. Hand the
-  // text back, and only when it really is lost: an error AND no user
-  // message in the list carrying it. When the message DID reach the
-  // transcript, restoring it would duplicate it, so that case is
-  // excluded rather than assumed.
+  // text back, but only when it really is lost: an error, no user
+  // message carrying it, and an EMPTY box. When the message reached the
+  // transcript, restoring would duplicate it; and when the user has
+  // already started typing something else, restoring would overwrite
+  // their next message with the one that failed. Both are excluded
+  // rather than assumed.
   //
   // Reading the SDK's error here is an adjustment from an external
   // system, the documented use of an effect - not a render sync.
   useEffect(() => {
     const lost = lastSentTextRef.current;
     if (!lost || !error) return;
+    if (input.trim()) return; // the user has typed on; leave them alone
     const stillThere = uiMessages.some(
       (m) =>
         m.role === "user" &&
@@ -537,10 +540,10 @@ export function useAISDKChat(): UseAISDKChatReturn {
     );
     if (stillThere) return;
     // Handed back once: a second appearance of the same error would
-    // overwrite whatever the user has started typing since.
+    // otherwise re-fill the box after the user had cleared it.
     lastSentTextRef.current = null;
     setInput(lost);
-  }, [error, uiMessages, setInput]);
+  }, [error, uiMessages, input, setInput]);
 
   // handleInputChange for a textarea/input - reads e.target.value.
   const handleInputChange = (

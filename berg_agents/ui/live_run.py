@@ -266,6 +266,12 @@ def _failure_detail(exc: Exception, model_id: str, session_id: str) -> str:
     "Connection error." is distinguishable from "this model is not
     declared", "this endpoint is unset" and "the key was refused".
 
+    A provider error also names the RETRIES berg already spent. Without
+    that, a transient 500 exhausts its attempts with backoff and the user
+    finally sees the provider's own text, which reads as one failure -
+    so nobody can tell "the provider hiccuped" from "the provider is
+    gone" without timing it themselves.
+
     :param exc: The exception the pass raised.
     :param model_id: The model the turn ran on.
     :param session_id: The session, so the failure can be found again.
@@ -278,11 +284,52 @@ def _failure_detail(exc: Exception, model_id: str, session_id: str) -> str:
         for part in (
             described,
             f"session {session_id}" if session_id else "",
+            _retry_note(exc),
             f"{type(exc).__name__}",
         )
         if part
     ]
     return f"{raw} [{'; '.join(scope)}]"
+
+
+def _retry_note(exc: Exception) -> str:
+    """How many retries a provider error already consumed, if it is one.
+
+    Only a model/transport error is retried, and only berg knows how many
+    attempts it spent - the provider's own text says nothing about it.
+
+    :param exc: The exception the pass raised.
+    :return: A clause naming the attempts and the budget, or "" when the
+        error is not one berg retries.
+    """
+    if not _is_provider_error(exc):
+        return ""
+    try:
+        from berg_agents.agents.build import _retry_attempts, _retry_max_delay
+    except Exception:  # ruff: ignore[blind-except] - naming only
+        return ""
+    attempts = _retry_attempts()
+    return (
+        f"retried {attempts} times, waiting up to {_retry_max_delay():.0f}s, "
+        f"before giving up; raise BERG_AGENT_RETRY_ATTEMPTS or "
+        f"BERG_AGENT_RETRY_MAX_DELAY for a flakier provider"
+    )
+
+
+def _is_provider_error(exc: Exception) -> bool:
+    """Whether this is a model/transport failure berg retries.
+
+    :param exc: The exception the pass raised.
+    :return: True for the transient-provider family, False otherwise.
+    """
+    transient = (
+        "ModelRateLimit",
+        "ModelUnavailable",
+        "ModelServer",
+        "ModelConnection",
+        "ModelAPIError",
+    )
+    return any(name in type(exc).__name__ for name in transient)
 
 
 class LiveRun:

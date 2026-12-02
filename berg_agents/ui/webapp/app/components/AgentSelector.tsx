@@ -133,6 +133,10 @@ export default function AgentSelector({
       {agents.map((a) => (
         <option key={a.name} value={a.name}>
           {a.name}
+          {/* A user's own agent is marked as theirs in the picker too,
+              not only in the drawer - the two lists should not disagree
+              about which agents are whose. */}
+          {a.source === "spec" ? " (yours)" : ""}
         </option>
       ))}
     </select>

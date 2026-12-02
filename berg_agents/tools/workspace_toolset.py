@@ -77,7 +77,13 @@ _MAX_OUTPUT_CHARS = 8000
 _APPROVAL_TOOLS: frozenset[str] = frozenset({
     "write_file",
     "edit_file",
-    "create_directory"})
+    "create_directory",
+    # The shell bridge gates through the SAME set, so this is the one
+    # place that says which tools pause for the user's decision. It used
+    # to gate itself with a separate `requires_approval=True` while the
+    # harness's file tools were answered from here - two lists, one
+    # question, and neither complete.
+    "run_command"})
 
 
 def _needs_approval(ctx: Any, tool_def: Any, tool_args: Any) -> bool:
@@ -403,7 +409,14 @@ class WorkspaceToolset(WrapperToolset[None]):
                     "builds, linters, inspection). Bounded timeout, "
                     "truncated output."
                 ),
-                requires_approval=True,
+                # Asked of the SAME set the harness's own file tools are
+                # asked of. The literal `True` this replaces made two
+                # lists answer one question and disagree about this very
+                # tool: `_APPROVAL_TOOLS` gated write_file and friends,
+                # while shell gated itself by a separate flag, so no one
+                # place said which tools pause for the user. Now the set
+                # is the one declaration - add a tool here and it gates.
+                requires_approval="run_command" in _APPROVAL_TOOLS,
             )
         # The planner subagent's read-only tools: it may ground a plan in
         # the repo it plans for, but the plan itself is written by the

@@ -628,7 +628,21 @@ def register_session_agent_routes(
                 "id": agent_id,
                 "name": str(info.get("description") or agent_id),
                 "model": model,
-                "source": source})
+                "source": source,
+                # Where this agent CAME FROM, which is a different
+                # question from `source` above (which says where the
+                # MODEL value came from): berg's own, or the user's
+                # installed file. A list that mixes them has to be able
+                # to tell them apart, or a user's agent looks like a
+                # shipped one and nobody can find the file to edit.
+                "origin": str(info.get("source") or "builtin"),
+                # The file a spec agent was read from, so the drawer can
+                # point at it. Absent for berg's own agents.
+                **(
+                    {"spec_path": str(info["spec_path"])}
+                    if info.get("spec_path")
+                    else {}
+                )})
         return {
             "active_agent": active,
             "agents": rows,
