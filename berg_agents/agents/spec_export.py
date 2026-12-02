@@ -23,10 +23,13 @@ reproduce the agent.
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Any
 
 from berg_agents.agents import build as build_module
+
+logger = logging.getLogger(__name__)
 
 #: profile flag -> the capability berg's assembly constructs, and whether a
 #: spec can declare it.
@@ -118,6 +121,13 @@ def spec_dict(agent: str) -> dict[str, Any]:
     they want, and berg's assembly no longer supplies the configured base for
     an agent whose instructions the spec now owns.
 
+    The rest is the agent's OWN shape, because a file that omits it describes
+    an agent that does not exist: the planner's smaller retry budget, the
+    guardian's structured decision instead of free text, the planner's own
+    deps type. Those are the differences that make each agent what it is, and
+    every one of them is a field ``AgentSpec`` accepts - so writing them is
+    not decoration, it is the round-trip.
+
     :param agent: Roster name - a built-in or a user-installed agent's.
     :return: The dict to hand ``AgentSpec.from_dict`` / ``to_file``.
     """
@@ -127,7 +137,8 @@ def spec_dict(agent: str) -> dict[str, Any]:
     info = card.get_info()
     profile = profile_for(agent)
     declarable, _ = _capability_names(agent)
-    return {
+    general = build_module._GENERAL
+    spec = {
         "name": str(info.get("name") or agent),
         "description": str(info.get("description") or ""),
         # Empty means "the configured default", the same meaning an absent
@@ -138,21 +149,130 @@ def spec_dict(agent: str) -> dict[str, Any]:
         # The plain-name form: no arguments, which is all a declaration
         # carries here - an argumentful capability belongs in kwargs anyway.
         "capabilities": declarable}
+    if profile is None:
+        # A user-installed agent's spec IS its description - nothing to add.
+        return spec
+    # Retries, when the agent has its own budget. Written as the real
+    # numbers rather than omitted, because an export that hides them
+    # exports an agent that retries differently from the one that runs.
+    if profile.retries != general.retries:
+        spec["retries"] = dict(profile.retries)
+    # The run's return type and context are deliberately NOT written.
+    # ``AgentSpec`` takes them as dicts and a name-only dict does not
+    # build - ``UserError: Schema must be an object`` - so writing the
+    # guardian's ``output_schema`` produced a file that fails on the
+    # first build. They are Python objects berg supplies from the
+    # profile, so the honest place for them is the report, where they
+    # are named rather than faked as a schema a spec cannot use.
+    return spec
 
 
 def exportable(agent: str) -> dict[str, Any]:
     """What exporting one agent WOULD and would NOT carry in the file.
 
     :param agent: Roster name.
-    :return: ``{"spec", "declarable", "as_kwargs"}`` - the spec dict, the
-        capability names the file declares, and the ones berg's assembly adds
-        as keyword arguments (merged AFTER the spec's, per the library).
+    :return: ``{"spec", "declarable", "as_kwargs", "withheld", "own_tools"}`` -
+        the spec dict, the capability names the file declares, the ones berg's
+        assembly adds as keyword arguments (merged AFTER the spec's, per the
+        library), the capability flags this agent has switched OFF (so the
+        file's silence about them is legible rather than looking like an
+        omission), and the agent's own tools, which are Python and cannot
+        travel in a spec.
     """
     declarable, as_kwargs = _capability_names(agent)
     return {
         "spec": spec_dict(agent),
         "declarable": declarable,
-        "as_kwargs": as_kwargs}
+        "as_kwargs": as_kwargs,
+        "withheld": _withheld_flags(agent),
+        "own_tools": _own_tool_names(agent),
+        "python_only": _python_only_types(agent)}
+
+
+def _python_only_types(agent: str) -> dict[str, str]:
+    """The run's deps and output types, which no spec file can carry.
+
+    ``AgentSpec`` takes ``deps_schema`` / ``output_schema`` as dicts, and a
+    name-only dict does not build - so a spec that named the guardian's
+    decision type produced a file that failed on its first build. The
+    honest report is the name, in the place a user reads to learn what a
+    spec cannot express.
+
+    :param agent: Roster name.
+    :return: ``{field: type name}`` for the types berg supplies from
+        Python; empty when the agent matches the generalist.
+    """
+    profile = profile_for(agent)
+    if profile is None:
+        return {}
+    general = build_module._GENERAL
+    out: dict[str, str] = {}
+    if profile.output_type != general.output_type:
+        out["output_type"] = getattr(
+            profile.output_type, "__name__", str(profile.output_type)
+        )
+    if profile.deps_type != general.deps_type:
+        out["deps_type"] = getattr(
+            profile.deps_type, "__name__", str(profile.deps_type)
+        )
+    return out
+
+
+def _withheld_flags(agent: str) -> list[str]:
+    """The capability flags this agent has switched OFF.
+
+    A spec's silence about a capability is ambiguous: it can mean "off" or
+    "not written". For a BUILT-IN profile the answer is known, so the export
+    says it - a guardian's missing workspace tools are a decision, and a user
+    comparing a spec against the roster needs to see which agents chose what.
+
+    :param agent: Roster name.
+    :return: Flag names that are OFF, empty when none are or the agent has
+        no profile (a user-installed agent's spec is its own truth).
+    """
+    profile = profile_for(agent)
+    if profile is None:
+        return []
+    general = build_module._GENERAL
+    return sorted(
+        flag
+        for flag in _FLAG_CAPABILITIES
+        if getattr(profile, flag, False) is False
+        and getattr(general, flag, False) is True
+    )
+
+
+def _own_tool_names(agent: str) -> list[str]:
+    """The agent's OWN tool names, which no spec can carry.
+
+    A planner's ``decompose_task`` and an implementer's three tools are the
+    difference between those agents, and they are Python closures attached
+    after construction. Naming them in the report is the honest answer: the
+    file cannot reproduce them, so it should not pretend the agent has none.
+
+    Read from a BUILT agent rather than a hand-written list, because a list
+    goes stale the day a factory gains or loses a tool and then lies with a
+    straight face. Building one costs a second in a CLI that runs once.
+
+    :param agent: Roster name.
+    :return: Tool names, or ``[]`` when the agent adds none of its own.
+    """
+    profile = profile_for(agent)
+    if profile is None or profile.tool_factory is None:
+        return []
+    try:
+        from berg_agents.agents.build import build_agent
+
+        agent_obj = build_agent(agent)
+    except Exception as exc:  # ruff: ignore[blind-except] - naming only
+        logger.info("own tools unavailable for %s: %s", agent, exc)
+        return []
+    names: set[str] = set()
+    for toolset in getattr(agent_obj, "toolsets", None) or []:
+        names.update(
+            str(name) for name in getattr(toolset, "tools", None) or {}
+        )
+    return sorted(names)
 
 
 def write_spec(agent: str, path: Path | str) -> Path:

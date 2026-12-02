@@ -30,17 +30,18 @@
       "command": ["npx", "-y", "@modelcontextprotocol/server-memory"],
       "enabled": true,
       "type": "local",
-        "environment": {
-            "MEMORY_FILE_PATH": "${env:MEMORY_FILE_PATH}"
-        }
+      "environment": {
+        "MEMORY_FILE_PATH": "${env:MEMORY_FILE_PATH}"
+      }
     },
-          "next-devtools": {
-            "type": "local",
-                  "enabled": true,
-            "command": [
-              "npx",
-              "-y",
-              "next-devtools-mcp@latest"
-            ]
-          }}
+    "next-devtools": {
+      "type": "local",
+      "enabled": true,
+      "command": [
+        "npx",
+        "-y",
+        "next-devtools-mcp@latest"
+      ]
+    }
+  }
 }
