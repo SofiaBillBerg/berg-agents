@@ -55,6 +55,7 @@ agent-deps = [
     "fasta2a[pydantic-ai]>=2.1.1",
     "fastapi[standard]>=0.165.0",
     "fastmcp-slim==4.2.0a1",
+    "genai-prices[cli]>=0.2.5",
     "httpx2[cli]>=2.9.1",
     "httpx>=0.28.1",
     "jsonpointer==3.7",

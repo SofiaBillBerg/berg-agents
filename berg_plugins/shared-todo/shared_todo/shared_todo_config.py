@@ -7,7 +7,7 @@ r"""Validate that all required configuration fields are present and correctly fo
 
 **How to use it**
 
-    ```
+    ```py
     user_cfg = {
         "plugin_id": "shared_todo",
         "enabled": True,

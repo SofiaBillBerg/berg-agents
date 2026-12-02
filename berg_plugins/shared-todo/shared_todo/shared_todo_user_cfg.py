@@ -9,7 +9,7 @@
 **Implementation (Python + YAML + env)**
 
 # How to use it
-
+```py
 from shared_todo_user_cfg import validate_user_cfg
 
 try:
@@ -19,11 +19,11 @@ try:
 
     print("Ready to go – config:", cfg)
 except ValueError as e:
-
     # Show the user a helpful error message and exit / fallback to defaults
 
     print("❌ Error:", e)
     raise SystemExit(str(e))
+```
 
 """
 

@@ -11,8 +11,11 @@
 
 
 # How to use it
-
-from shared_todo_distribution import is_plugin_installable, is_integrated_into_berg_agents
+```py
+from shared_todo_distribution import (
+    is_plugin_installable,
+    is_integrated_into_berg_agents,
+)
 
 if is_plugin_installable():
     # e.g., show a “Install as plugin” UI entry
@@ -22,11 +25,13 @@ elif is_integrated_into_berg_agents():
     is_imported = "SharedToDoPlugin"
     from berg_agents import *
     import re
+
     if is_integrated_into_berg_agents():
         for name in dir():
             if re.search(is_imported, name):
                 print(f"✅ {is_imported} is imported from berg_agents.")
                 break
+```
 
 """
 

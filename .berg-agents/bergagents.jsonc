@@ -64,9 +64,12 @@
         "timeout": 120000
       },
       "models": {
-        
-        "mradermacher/qwen3-14b-code-reasoning-conversational-GGUF:Q6_K": {  "name":"mradermacher/qwen3-14b-code-reasoning-conversational-GGUF:Q6_K"},
-        "lainlives/Qwen3-Coder-30B-A3B-Instruct_Pruned_REAP-15B-A3B-SafeTensors-Q5_0-GGUF:q5_0": {  "name":"lainlives/Qwen3-Coder-30B-A3B-Instruct_Pruned_REAP-15B-A3B-SafeTensors-Q5_0-GGUF:q5_0"},
+        "mradermacher/qwen3-14b-code-reasoning-conversational-GGUF:Q6_K": {
+          "name": "mradermacher/qwen3-14b-code-reasoning-conversational-GGUF:Q6_K"
+        },
+        "lainlives/Qwen3-Coder-30B-A3B-Instruct_Pruned_REAP-15B-A3B-SafeTensors-Q5_0-GGUF:q5_0": {
+          "name": "lainlives/Qwen3-Coder-30B-A3B-Instruct_Pruned_REAP-15B-A3B-SafeTensors-Q5_0-GGUF:q5_0"
+        },
         "unsloth/Devstral-Small-2-24B-Instruct-2512-GGUF:UD-IQ3_XXS": {
           "name": "unsloth/Devstral-Small-2-24B-Instruct-2512-GGUF:UD-IQ3_XXS"
         },
@@ -140,7 +143,11 @@
       },
       "models": {
         "ac-com/logfare/auto": {
-          "name": "ac-com/logfare/auto"
+          "name": "ac-com/logfare/auto",
+          "limit": {
+            "context": 256000,
+            "output": 235929
+          }
         }
       }
     },
@@ -154,37 +161,81 @@
       },
       "models": {
         "sofia/free-stack-route": {
-          "name": "sofia/free-stack-route"
+          "name": "sofia/free-stack-route",
+          "limit": {
+            "context": 256000,
+            "output": 235929
+          }
         },
         "sofia/free-routing": {
-          "name": "sofia/free-routing"
+          "name": "sofia/free-routing",
+          "limit": {
+            "context": 256000,
+            "output": 235929
+          }
         },
         "auto/best-free": {
-          "name": "auto/best-free"
+          "name": "auto/best-free",
+          "limit": {
+            "context": 256000,
+            "output": 235929
+          }
         },
         "logfare/logfare/auto": {
-          "name": "logfare/logfare/auto"
+          "name": "logfare/logfare/auto",
+          "limit": {
+            "context": 256000,
+            "output": 235929
+          }
         },
         "llmkiwi/auto": {
-          "name": "llmkiwi/auto"
+          "name": "llmkiwi/auto",
+          "limit": {
+            "context": 256000,
+            "output": 235929
+          }
         },
         "sofia/free-stack": {
-          "name": "sofia/free-stack"
+          "name": "sofia/free-stack",
+          "limit": {
+            "context": 256000,
+            "output": 235929
+          }
         },
         "sofia/base-free-stack": {
-          "name": "sofia/base-free-stack"
+          "name": "sofia/base-free-stack",
+          "limit": {
+            "context": 256000,
+            "output": 235929
+          }
         },
         "sofia/coding-free": {
-          "name": "sofia/coding-free"
+          "name": "sofia/coding-free",
+          "limit": {
+            "context": 256000,
+            "output": 235929
+          }
         },
         "sofia/logfare": {
-          "name": "sofia/logfare"
+          "name": "sofia/logfare",
+          "limit": {
+            "context": 256000,
+            "output": 235929
+          }
         },
         "sofia/nvidia-nim": {
-          "name": "sofia/nvidia-nim"
+          "name": "sofia/nvidia-nim",
+          "limit": {
+            "context": 256000,
+            "output": 235929
+          }
         },
         "sofia/best-free": {
-          "name": "sofia/best-free"
+          "name": "sofia/best-free",
+          "limit": {
+            "context": 256000,
+            "output": 235929
+          }
         }
       }
     },
@@ -196,198 +247,85 @@
       },
       "models": {
         "logfare/auto": {
-          "name": "logfare/auto"
+          "name": "logfare/auto",
+          "limit": {
+            "context": 256000,
+            "output": 235929
+          }
         },
         "glm-5.2": {
-            "name": "glm-5.2"
-          },
-/*
-          "capabilities": {
-            "tools": true,
-            "input": [
-              "text",
-              "image"
-            ],
-            "output": [
-              "text"
-            ]
-          },
-*/
-/*
+          "name": "glm-5.2",
           "limit": {
             "context": 1048576,
             "output": 943718
           }
-*/
-
+        },
         "gemma-4-31b-it": {
-            "name": "gemma-4-31b-it"
-/*          "capabilities": {
-            "tools": true,
-            "input": [
-              "text",
-              "image",
-              "video"
-            ],
-            "output": [
-              "text"
-            ]
-          },
+          "name": "gemma-4-31b-it",
           "limit": {
             "context": 262144,
             "output": 16384
-          }*/
+          }
         },
         "qwen-3.8-27b": {
-          "name": "qwen-3.8-27b"
-//          "capabilities": {
-//            "tools": true,
-//            "input": [
-//              "text",
-//              "image"
-//            ],
-//            "output": [
-//              "text"
-//            ]
-//          },
-//          "limit": {
-//            "context": 262144,
-//            "output": 235929
-//          }
+          "name": "qwen-3.8-27b",
+          "limit": {
+            "context": 262144,
+            "output": 235929
+          }
         },
         "gemma-4-26b": {
-          "name": "gemma-4-26b"
-//          "capabilities": {
-//            "tools": true,
-//            "input": [
-//              "text",
-//              "image"
-//            ],
-//            "output": [
-//              "text"
-//            ]
-//          },
-//          "limit": {
-//            "context": 256000,
-//            "output": 235929
-//          }
+          "name": "gemma-4-26b",
+          "limit": {
+            "context": 256000,
+            "output": 235929
+          }
         },
         "kimi-k2.6": {
-          "name": "kimi-k2.6"
-//          "capabilities": {
-//            "tools": true,
-//            "input": [
-//              "text",
-//              "image"
-//            ],
-//            "output": [
-//              "text"
-//            ]
-//          },
-//          "limit": {
-//            "context": 262144,
-//            "output": 235929
-//          }
+          "name": "kimi-k2.6",
+          "limit": {
+            "context": 262144,
+            "output": 235929
+          }
         },
         "kimi-k2.7-code": {
-          "name": "kimi-k2.7-code"
-//          "capabilities": {
-//            "tools": true,
-//            "input": [
-//              "text",
-//              "image"
-//            ],
-//            "output": [
-//              "text"
-//            ]
-//          },
-//          "limit": {
-//            "context": 262144,
-//            "output": 235929
-//          }
+          "name": "kimi-k2.7-code",
+          "limit": {
+            "context": 262144,
+            "output": 235929
+          }
         },
         "glm-5.3-flash": {
-            "name": "glm-5.3-flash"
-//          "capabilities": {
-//            "tools": true,
-//            "input": [
-//              "text",
-//              "image"
-//            ],
-//            "output": [
-//              "text"
-//            ]
-//          },
-//          "limit": {
-//            "context": 1048576,
-//            "output": 943717
-//          }
+          "name": "glm-5.3-flash",
+          "limit": {
+            "context": 1048576,
+            "output": 943717
+          }
         },
         "glm-5.3": {
-          "name": "glm-5.3"
-//          "capabilities": {
-//            "tools": true,
-//            "input": [
-//              "text",
-//              "image"
-//            ],
-//            "output": [
-//              "text"
-//            ]
-//          },
-//          "limit": {
-//            "context": 262144,
-//            "output": 943718
-//          }
+          "name": "glm-5.3",
+          "limit": {
+            "context": 262144,
+            "output": 943718
+          }
         },
         "deepseek-v4.1-flash-1017": {
-          "name": "deepseek-v4.1-flash-1017"
-//          "capabilities": {
-//            "tools": true,
-//            "input": [
-//              "text",
-//              "image"
-//            ],
-//            "output": [
-//              "text"
-//            ]
-//          },
-//          "limit": {
-//            "context": 1048576,
-//            "output": 943718
-//          }
-        },
-        "stealth/funfly": {
-          "name": "stealth/funfly"
-//          "capabilities": {
-//            "tools": true,
-//            "input": [
-//              "text",
-//              "image"
-//            ],
-//            "output": [
-//              "text"
-//            ]
-//          }
+          "name": "deepseek-v4.1-flash-1017",
+          "limit": {
+            "context": 1048576,
+            "output": 943718
+          }
         },
         "economy/kimi-k3.1-pro": {
-          "name": "economy/kimi-k3.1-pro"
-//          "capabilities": {
-//            "tools": true,
-//            "input": [
-//              "text",
-//              "image"
-//            ],
-//            "output": [
-//              "text"
-//            ]
-//          },
-//          "limit": {
-//            "context": 1048576,
-//            "output": 943718
-//          }
+          "name": "economy/kimi-k3.1-pro",
+          "limit": {
+            "context": 1048576,
+            "output": 943718
+          }
         }
-      }}},
+      }
+    }
+  },
   "defaultModel": "bonsai-2:9b",
   //# Context window used when the model's real window cannot be resolved
   //# (a local endpoint the pricing registry does not know). Drives the
@@ -414,9 +352,8 @@
     "models": {
       "trivial": {
         "models": [
-
           "ssfdre38/gemma4-turbo:latest",
-                    "bonsai-2:9b",
+          "bonsai-2:9b",
           "mradermacher/qwen3-14b-code-reasoning-conversational-GGUF:Q6_K",
           "gemma4:12b",
           "yuxinlu1/gemma-4-12B-agentic-fable5-composer2.5-v2-3.5x-tau2-GGUF:Q6_K",
@@ -425,9 +362,10 @@
         "max_tokens": 100000
       },
       "standard": {
-        "models": [          "gemma4:12b",
+        "models": [
+          "gemma4:12b",
           "ssfdre38/gemma4-turbo:latest",
-"mradermacher/qwen3-14b-code-reasoning-conversational-GGUF:Q6_K",
+          "mradermacher/qwen3-14b-code-reasoning-conversational-GGUF:Q6_K",
           "bonsai-2:9b",
           "yuxinlu1/gemma-4-12B-agentic-fable5-composer2.5-v2-3.5x-tau2-GGUF:Q6_K",
           "sofia/free-routing",
@@ -438,14 +376,16 @@
           "mradermacher/Muse-Glimmer-30B-Hermes-Agentic-i1-GGUF:IQ3_M",
           "mudler/Qwen3.8-27B-APEX-GGUF:Qwen3.8-27B-APEX-I-Nano",
           "sofia/best-free",
-           "sofia/coding-free",
+          "sofia/coding-free",
           "sofia/logfare",
           "sofia/free-stack-route"
         ],
         "max_tokens": 200000
       },
       "complex": {
-        "models": [    "mradermacher/qwen3-14b-code-reasoning-conversational-GGUF:Q6_K",      "auto/best-free",
+        "models": [
+          "mradermacher/qwen3-14b-code-reasoning-conversational-GGUF:Q6_K",
+          "auto/best-free",
           "ssfdre38/gemma4-turbo:latest",
           "gemma4:12b",
           "logfare/logfare/auto",
@@ -454,7 +394,7 @@
           "auto/free-combo",
           "sofia/nvidia-nim",
           "sofia/base-free-stack",
-           "sofia/coding-free",
+          "sofia/coding-free",
           "sofia/best-free",
           "sofia/free-stack-route"
         ],
@@ -462,7 +402,8 @@
       },
       "critical": {
         "models": [
-                    "auto/best-free","mradermacher/qwen3-14b-code-reasoning-conversational-GGUF:Q6_K",
+          "auto/best-free",
+          "mradermacher/qwen3-14b-code-reasoning-conversational-GGUF:Q6_K",
           "ssfdre38/gemma4-turbo:latest",
           "auto/free-combo",
           "gemma4:12b",
@@ -471,7 +412,7 @@
           "sofia/nvidia-nim",
           "logfare/logfare/auto",
           "sofia/base-free-stack",
-           "sofia/coding-free",
+          "sofia/coding-free",
           "sofia/best-free",
           "sofia/free-stack-route"
         ],

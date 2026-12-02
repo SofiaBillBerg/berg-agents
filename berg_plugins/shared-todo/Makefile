@@ -28,7 +28,7 @@ tsc-lint-shared-todo-plugin: ## Use bun to lint the UI for the shared-todo plugi
 
 uv-format-shared-todo-plugin: ## Use uv to format the shared-todo plugin app
 	@echo "Formatting the shared-todo plugin app with uv"
-	@.venv/bin/uv check --fix
+	@uv check --fix
 
 uv-install-shared-todo-plugin: ## Install uv dependencies for the shared-todo plugin app
 	@echo "Installing the shared-todo plugin app and uv dependencies"
@@ -36,13 +36,13 @@ uv-install-shared-todo-plugin: ## Install uv dependencies for the shared-todo pl
 
 uv-lock-shared-todo-plugin: uv-install-shared-todo-plugin ## Use uv to lock the dependencies and generate a requirements.txt file
 	@echo "Locking the shared todo app's dependencies with uv and generating requirements.txt"
-	@.venv/bin/uv lock
-	@.venv/bin/uv export --format requirements.txt --output-file requirements.txt -q
+	@uv lock
+	@uv export --format requirements.txt --output-file requirements.txt -q
 
 
 hatchling-build-shared-todo-plugin: uv-lock-shared-todo-plugin ## Use hatchling to build the shared-todo plugin app
 	@echo "Building the shared-todo plugin app with hatchling"
-	@.venv/bin/hatchling build
+	@uv run hatchling build
 
 
 .PHONY: help
