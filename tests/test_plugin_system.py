@@ -72,27 +72,20 @@ def test_the_shared_todo_manifest_declares_its_identity() -> None:
     assert data["entry_point"]
 
 
-def test_the_shared_todo_tools_round_trip_a_todo(tmp_path: Path) -> None:
-    """Create, list and complete a todo, in a throwaway directory.
+def test_the_shared_todo_plugin_contributes_no_capabilities() -> None:
+    """The plan store's tools are berg's own, so the plugin registers none.
 
-    The store is a file on disk, so the test owns its own: writing into
-    the repository (which the earlier versions did) would mean running
-    the suite dirties the checkout.
+    The tools used to live here, and ``get_plan_store_tools`` had to
+    resolve them for every agent while IGNORING the manifest's role
+    list, because a manifest edit had silently taken the plan store away
+    from a turn. They moved to ``berg_agents.plans``; registering them
+    here as well would be a second registration of one tool set, which
+    is the near-duplicate the project rule removes - and two
+    capabilities sharing a native tool id is a construction failure.
     """
-    from shared_todo.tools import complete_todo, create_todo, list_todos
+    from shared_todo import SharedToDoPlugin
 
-    store = tmp_path / "todos"
-    create_todo(
-        title="A todo",
-        description="For the consolidated plugin test",
-        todo_path=str(store),
-    )
-    listed = list_todos(todo_path=str(store))
-    assert "A todo" in listed
-
-    complete_todo("a_todo", todo_path=str(store))
-    done = list_todos(status="done", todo_path=str(store))
-    assert "A todo" in done
+    assert SharedToDoPlugin().get_capabilities() == []
 
 
 def test_the_plugin_manager_loads_and_enables_shared_todo() -> None:
@@ -133,10 +126,15 @@ async def _drive(manager: Any) -> None:
 
 
 @pytest.mark.parametrize(
-    "tool_name", ["create_todo", "list_todos", "complete_todo"]
+    "tool_name", ["create_todo", "list_todos", "complete_todo", "add_subtask"]
 )
-def test_the_todo_tools_are_importable(tool_name: str) -> None:
-    """The tool names berg binds by are importable from the plugin."""
-    from shared_todo import tools
+def test_the_plan_tools_are_importable(tool_name: str) -> None:
+    """The tool names berg binds by are importable from BERG.
+
+    They moved out of the plugin and into ``berg_agents.plans``, so the
+    import that matters is berg's own - and a plan store that only
+    existed inside a plugin would keep failing here.
+    """
+    from berg_agents.plans import tools
 
     assert callable(getattr(tools, tool_name))

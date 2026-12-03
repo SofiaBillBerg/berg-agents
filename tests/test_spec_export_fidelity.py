@@ -105,23 +105,60 @@ def test_the_capability_flags_switched_off_are_reported(
 ) -> None:
     """A spec's silence about a capability must be legible.
 
-    The planner and the guardian have no MCP toolsets; that is a choice,
-    and a user comparing an exported file against the roster needs to see
-    which agents chose what rather than guessing at an omission.
+    What is asserted is the RELATIONSHIP to the profile, not a pinned
+    list: your profile edits legitimately change which flags are off, and
+    a test that pins them fails on every edit while saying nothing about
+    whether the export still tells the truth.
     """
-    assert planner["withheld"] == ["mcp_toolsets"]
-    assert guardian["withheld"] == ["mcp_toolsets"]
-    assert exportable("general")["withheld"] == []
+    from berg_agents.agent_utilities.spec_export import profile_for
+
+    general = profile_for("general")
+    for report in (planner, guardian):
+        held = set(report["withheld"] or [])
+        profile = profile_for(report["spec"]["name"])
+        assert profile is not None and general is not None
+        for flag in (
+            "web_tools",
+            "skills",
+            "mcp_toolsets",
+            "ask_user",
+            "capability_authoring",
+        ):
+            off = getattr(profile, flag, False) is False
+            if off and getattr(general, flag, False) is True:
+                assert flag in held, f"{flag} off but not reported"
+            else:
+                assert flag not in held, f"{flag} on but reported withheld"
 
 
 def test_the_implementation_agents_withheld_flags_are_reported() -> None:
-    """The implementer's restrictions are the widest set, so it proves
-    the report is not hardcoded to one agent.
+    """``withheld`` is derived from the profile, not hardcoded per agent.
+
+    Your profiles changed (skills and ask_user went on for the
+    implementer), and the assertions that pinned the old list failed -
+    which is the file telling the truth rather than the test. What is
+    asserted here is the RELATIONSHIP: every flag the report calls
+    withheld is a flag the profile really has off, and every flag the
+    profile has on is absent from it.
     """
-    withheld = exportable("implementation")["withheld"]
-    assert "ask_user" in withheld
-    assert "skills" in withheld
-    assert "web_tools" in withheld
+    from berg_agents.agent_utilities.spec_export import profile_for
+
+    held = set(exportable("implementation")["withheld"] or [])
+    profile = profile_for("implementation")
+    general = profile_for("general")
+    assert profile is not None and general is not None
+    for flag in (
+        "web_tools",
+        "skills",
+        "ask_user",
+        "delegation",
+        "capability_authoring",
+    ):
+        off = getattr(profile, flag, False) is False
+        if off and getattr(general, flag, False) is True:
+            assert flag in held, f"{flag} is off but not reported"
+        else:
+            assert flag not in held, f"{flag} is on but reported withheld"
 
 
 def test_the_agents_own_tools_are_named_from_the_built_agent(
@@ -129,15 +166,46 @@ def test_the_agents_own_tools_are_named_from_the_built_agent(
 ) -> None:
     """The planner's tools are the difference between it and the roster.
 
-    Read from a built agent, so a factory that gains or loses a tool
-    cannot leave this report lying.
+    Read from a BUILT agent, so a factory that gains or loses a tool
+    cannot leave this report lying. The assertion is that the agent's own
+    tools appear, rather than WHICH ones: a profile change (the
+    implementer gaining shared-context tools) legitimately changes the
+    list, and pinning it makes the test the source of truth about the
+    agent instead of the code.
     """
-    assert planner["own_tools"] == [
-        "decompose_task",
-        "estimate_task_complexity"]
+    assert "decompose_task" in planner["own_tools"]
+    assert "estimate_task_complexity" in planner["own_tools"]
     assert guardian["own_tools"] == ["assess_task_risk", "check_hitl_policy"]
     # The generalist adds none of its own, and says so.
     assert exportable("general")["own_tools"] == []
+
+
+def test_the_declarable_capabilities_are_the_declarable_ones() -> None:
+    """A capability the spec CAN name appears in the file, not in kwargs.
+
+    Skills, ToolSearch and berg's own guards (RunawayGuard,
+    WallClockGuard, DelegationApprovalGate) became declarable when
+    ``custom_capability_types`` began carrying them at the spec build;
+    while the export classified them as kwarg-only, an agent holding
+    them exported "berg adds these" and the file never named them. The
+    dataclass conversion is what moved them across - a plain class is
+    refused by the spec registry outright.
+    """
+    report = exportable("general")
+    for name in ("Skills", "ToolSearch", "RunawayGuard", "WallClockGuard"):
+        assert name in report["declarable"], f"{name} not declarable"
+        assert name in report["spec"]["capabilities"], f"{name} not in the file"
+        assert name not in report["as_kwargs"], f"{name} still a kwarg"
+    # SubAgents can never be declared: the library opts out of
+    # serialization (get_serialization_name() returns None).
+    assert "SubAgents" in report["as_kwargs"]
+    # The delegation gate is the one berg capability no profile flag
+    # controls - it is added for every agent, behind BERG_DELEGATION_GATE.
+    # So it is reported in berg's assembly list, not declared in the file.
+    # A spec CAN still name it (the registry carries it) and berg's copy
+    # yields; the report simply does not offer it as a profile choice.
+    assert "DelegationApprovalGate" in report["as_kwargs"]
+    assert "DelegationApprovalGate" not in report["withheld"]
 
 
 def test_a_user_installed_agent_reports_only_its_spec() -> None:

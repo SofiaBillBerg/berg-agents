@@ -180,3 +180,191 @@ def test_a_provider_prefixed_model_id_resolves(tmp_path: Path) -> None:
     assert out["prefixed_model"] == "test-model"
     assert out["bare_model"] == "test-model"
     assert out["unknown_fails"] is True
+
+
+_SPEC_CONFIG = """
+{
+  "providers": { "testprov": { "models": { "test-model": { "name": "test-model" } } } }
+}
+"""
+
+#: A user's spec naming the LIBRARY capabilities berg also constructs -
+#: the case that used to fail at construction, because the library
+#: rejects two capabilities sharing a native tool id.
+_DECLARING_SPEC = """name: mine
+description: My own agent with my own skills.
+model: test-model
+instructions: You are my agent.
+capabilities:
+- WebSearch
+- ToolSearch: {}
+- Skills:
+    directories: .agents/skills
+"""
+
+
+def _probe_spec_capabilities(tmp_path: Path) -> dict:
+    """Build a spec that declares library capabilities, in a subprocess."""
+    for relative, content in {
+        ".berg-agents/bergagents.jsonc": _SPEC_CONFIG,
+        ".berg-agents/agents/mine.yaml": _DECLARING_SPEC}.items():
+        target = tmp_path / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+    env = dict(os.environ)
+    env["BERG_AGENTS_CONFIG_DIR"] = str(tmp_path / ".berg-agents")
+    code = """
+import json
+from berg_agents.agents.build import build_agent
+agent = build_agent('mine')
+caps = [type(c).__name__ for c in agent.root_capability.capabilities]
+skills = [c for c in agent.root_capability.capabilities if type(c).__name__ == 'Skills']
+out = {
+    'built': type(agent).__name__,
+    'skills': 'Skills' in caps,
+    'tool_search': 'ToolSearch' in caps,
+    # The directories come from the SPEC, not from berg's settings.
+    'directories': list(getattr(skills[0], 'directories', ()) or ()) if skills else []}
+print(json.dumps(out))
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=str(tmp_path),
+        timeout=300,
+        check=False,
+    )
+    if result.returncode != 0:
+        pytest.fail(f"probe failed:\n{result.stderr[-1200:]}")
+    return json.loads(result.stdout.strip().splitlines()[-1])
+
+
+def test_a_spec_declaring_a_library_capability_builds(tmp_path: Path) -> None:
+    """A file naming ToolSearch/Skills builds instead of colliding.
+
+    The library rejects two capabilities sharing a native tool id
+    ("Native tool ids must be unique within a capability layer"), so a
+    spec that named one of the capabilities berg also adds failed at
+    construction - the file the user wrote being the thing that broke
+    it. The spec's own choice now wins and berg's copy is dropped.
+    """
+    out = _probe_spec_capabilities(tmp_path)
+    assert out["built"] == "Agent"
+    assert out["skills"] is True
+    assert out["tool_search"] is True
+
+
+def test_the_specs_own_arguments_reach_the_capability(tmp_path: Path) -> None:
+    """The values in the file are the ones the agent runs with."""
+    out = _probe_spec_capabilities(tmp_path)
+    assert out["directories"] == [".agents/skills"]
+
+
+#: A user's spec naming berg's OWN guards, with arguments. This is the
+#: case that needed the guards converted to dataclasses: the spec
+#: registry refuses a plain class outright ("All custom capability
+#: classes must be decorated with `@dataclass`"), so a spec that named
+#: RunawayGuard failed at build time until the conversion landed.
+_DECLARING_GUARDS_SPEC = """name: mine
+description: My own agent, with my own limits.
+model: test-model
+instructions: You are my agent.
+capabilities:
+- RunawayGuard:
+    limit: 9
+- WallClockGuard:
+    limit_seconds: 45
+- DelegationApprovalGate:
+    enabled: false
+"""
+
+
+def _probe_guard_spec(tmp_path: Path) -> dict:
+    """Build a spec declaring berg's guards, in a subprocess."""
+    for relative, content in {
+        ".berg-agents/bergagents.jsonc": _SPEC_CONFIG,
+        ".berg-agents/agents/mine.yaml": _DECLARING_GUARDS_SPEC}.items():
+        target = tmp_path / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+    env = dict(os.environ)
+    env["BERG_AGENTS_CONFIG_DIR"] = str(tmp_path / ".berg-agents")
+    code = """
+import json
+from berg_agents.agents.build import build_agent
+agent = build_agent('mine')
+selected = {}
+for c in agent.root_capability.capabilities:
+    name = type(c).__name__
+    if name in ('RunawayGuard', 'WallClockGuard', 'DelegationApprovalGate'):
+        selected[name] = c
+out = {
+    'built': type(agent).__name__,
+    # The clamp moved to __post_init__ with the dataclass conversion, so
+    # a spec-declared limit survives the build whole rather than raw.
+    'limit': selected['RunawayGuard'].limit
+    if 'RunawayGuard' in selected else None,
+    'limit_seconds': selected['WallClockGuard'].limit_seconds
+    if 'WallClockGuard' in selected else None,
+    'gate_enabled': selected['DelegationApprovalGate'].enabled
+    if 'DelegationApprovalGate' in selected else None,
+    # Exactly one of each: berg's own copy must yield, not duplicate.
+    'counts': {n: 1 for n in ()}}
+counts = {}
+for c in agent.root_capability.capabilities:
+    n = type(c).__name__
+    counts[n] = counts.get(n, 0) + 1
+out['counts'] = counts
+print(json.dumps(out))
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=str(tmp_path),
+        timeout=300,
+        check=False,
+    )
+    if result.returncode != 0:
+        pytest.fail(f"probe failed:\n{result.stderr[-1200:]}")
+    return json.loads(result.stdout.strip().splitlines()[-1])
+
+
+def test_a_spec_declaring_bergs_own_guards_builds(tmp_path: Path) -> None:
+    """A file naming berg's guards builds, once the guards are dataclasses.
+
+    The spec registry requires ``@dataclass`` and refuses a plain class,
+    so these three were kwargs-only until the conversion. This is the
+    proof the conversion did what it was for: the file names them, the
+    build succeeds, and each arrives exactly once - berg's own copy
+    yielding to the spec's rather than colliding with it.
+    """
+    out = _probe_guard_spec(tmp_path)
+    assert out["built"] == "Agent"
+    for name in ("RunawayGuard", "WallClockGuard", "DelegationApprovalGate"):
+        assert out["counts"].get(name) == 1, (
+            f"{name} count: {out['counts'].get(name)}"
+        )
+    # The spec's own arguments are the ones that arrive. A tolerant
+    # comparison for the float: the value is a wall-clock limit set in a
+    # file, and the assertion is that the FILE's number arrived rather
+    # than berg's default.
+    assert out["limit"] == 9
+    assert out["limit_seconds"] == pytest.approx(45.0)
+    assert out["gate_enabled"] is False
+
+
+def test_the_suite_runs_from_any_directory() -> None:
+    """The tests do not depend on the invoker's working directory.
+
+    ``Settings`` resolves its config from the CWD, so building an agent
+    from a subdirectory used to raise "No models configured" - a suite
+    that passes only from the repo root is one nobody else can run.
+    """
+    root = Path(__file__).resolve().parent.parent
+    assert (root / "pyproject.toml").is_file()
+    # The conftest pins it, and the pin is this file's own parent.
+    assert Path.cwd() == root

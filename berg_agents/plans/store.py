@@ -1,0 +1,238 @@
+# Berg Agents is a sophisticated multi-agent system built with a modular, extensible architecture. The system follows a harness-based execution model with multiple specialized agents working together.
+#
+# Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as
+# published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with this program.  If not, see <https://gnu.org/licenses/agpl-3.0.html>.
+
+"""Bind the plan store to one session, the way the plugin system used to.
+
+A plan belongs to a conversation, not to a process. Two sessions that
+both "work on the todos" must not read each other's list, and a model must
+not be able to point the store somewhere else - so ``todo_path`` is bound
+to the session's own directory and REMOVED from the model-visible schema.
+
+This is the half of the plugin's ``session_scope:`` block that berg now
+owns. It is written here rather than imported from
+``plugin_system.session_scope`` because the plan store is core: a core
+capability reaching into the plugin system for its own storage binding is
+the same coupling in a smaller coat, and it would put a manifest's
+declaration back in charge of where berg keeps its plans.
+"""
+
+from __future__ import annotations
+
+import inspect
+import logging
+from pathlib import Path
+from types import FunctionType
+from typing import Any
+
+from berg_agents.durable_management.projects import project_dir, resolve_project
+
+logger = logging.getLogger(__name__)
+
+#: The subdirectory a session's plan lives in, under the project folder.
+SUBDIR = "todos"
+
+#: The directory a session with no id (or an unusable one) reads and
+#: writes. A sessionless turn still has to land somewhere stable; naming
+#: it keeps two such turns on one list rather than scattering them.
+DEFAULT_KEY = "_default"
+
+#: The parameter every plan tool carries and berg binds away.
+PARAMETER = "todo_path"
+
+
+def plan_tools(
+    root_dir: str | Path | None, session_id: str | None
+) -> list[Any]:
+    """The plan store's tools, bound to this session.
+
+    One call, so the chat turn and the UI read and write the same list.
+
+    :param root_dir: Project root, which resolves the project folder.
+    :param session_id: Session whose plan this is; ``None`` or an unusable
+        value falls back to :data:`DEFAULT_KEY`.
+    :return: Ready-to-use tools, every one with ``todo_path`` bound.
+    """
+    from berg_agents.plans.tools import (
+        add_subtask,
+        complete_todo,
+        create_todo,
+        delete_subtask,
+        delete_todo,
+        list_subtasks,
+        list_todo_items,
+        list_todos,
+        rename_subtask,
+        set_subtask_done,
+        update_todo,
+    )
+
+    directory = session_dir(root_dir, session_id)
+    return bind(
+        [
+            add_subtask,
+            complete_todo,
+            create_todo,
+            delete_subtask,
+            delete_todo,
+            list_subtasks,
+            list_todo_items,
+            list_todos,
+            rename_subtask,
+            set_subtask_done,
+            update_todo],
+        directory,
+    )
+
+
+def session_dir(root_dir: str | Path | None, session_id: str | None) -> Path:
+    """The directory one session's plan lives in.
+
+    :param root_dir: Project root, or ``None`` when no project is known.
+    :param session_id: Session id, or ``None``.
+    :return: Absolute path (created here, so a first write always lands).
+    """
+    project = resolve_project(root_dir)
+    key = _safe_segment(session_id or "", fallback=DEFAULT_KEY)
+    directory = project_dir(project.id) / SUBDIR / key
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
+
+
+def unbound_dir(root_dir: str | Path | None) -> Path:
+    """The plan directory when no session is in play.
+
+    Used by the paths and diagnostics surfaces, which need to name a
+    directory without building tools for one.
+
+    :param root_dir: Project root, or ``None``.
+    :return: Absolute path (not created here).
+    """
+    project = resolve_project(root_dir)
+    return project_dir(project.id) / SUBDIR / DEFAULT_KEY
+
+
+def bind(tools: list[Any], directory: Path) -> list[Any]:
+    """Pin every tool's plan parameter to one directory.
+
+    A tool without the parameter is passed through unchanged rather than
+    dropped: an unscoped tool in a scoped store is a bug to surface, not
+    one to hide, and returning it keeps the list complete.
+
+    :param tools: The plan tools.
+    :param directory: Directory each must read and write.
+    :return: New tools, each exposing every argument except the bound one.
+    """
+    from pydantic_ai.tools import Tool
+
+    out: list[Any] = []
+    for tool in tools:
+        function = getattr(tool, "function", None) or tool
+        signature = inspect.signature(function)
+        if PARAMETER not in signature.parameters:
+            logger.warning(
+                "plan tool %s has no %r to bind; it stays unscoped",
+                getattr(tool, "name", getattr(function, "__name__", tool)),
+                PARAMETER,
+            )
+            out.append(tool)
+            continue
+        out.append(
+            Tool(
+                _pin(function, directory),
+                name=getattr(tool, "name", function.__name__),
+            )
+        )
+    return out
+
+
+def _pin(function: FunctionType, directory: Path) -> FunctionType:
+    """Return ``function`` with its plan parameter pinned.
+
+    The wrapper drops the parameter from ``__signature__`` and
+    ``__annotations__`` so the generated schema never offers it: a
+    model shown a ``todo_path`` argument would eventually use one, and a
+    redirectable store is the whole thing being prevented.
+
+    :param function: The plan tool function to wrap.
+    :param directory: Value the pinned parameter always takes.
+    :return: A new function with one fewer parameter.
+    """
+    signature = inspect.signature(function)
+    kept = [
+        param
+        for name, param in signature.parameters.items()
+        if name != PARAMETER
+    ]
+
+    def pinned(*args: Any, **kwargs: Any) -> Any:
+        kwargs.pop(PARAMETER, None)
+        return function(*args, **{PARAMETER: str(directory)}, **kwargs)
+
+    pinned.__name__ = function.__name__
+    pinned.__qualname__ = function.__qualname__
+    pinned.__doc__ = function.__doc__
+    # The annotations are the WRAPPED function's, so the names they
+    # resolve against must come with them: ``Annotated[str, ...]`` on a
+    # tool argument is resolved through the module that defined it, and a
+    # wrapper whose globals lack that name fails to build a schema.
+    pinned.__globals__.update({
+        name: value
+        for name, value in function.__globals__.items()
+        if name not in pinned.__globals__
+    })
+    pinned.__annotations__ = {
+        name: value
+        for name, value in function.__annotations__.items()
+        if name != PARAMETER
+    }
+    # The schema is generated from ``__signature__``, so dropping the
+    # parameter there is what keeps it off the wire. A plain function
+    # has no such attribute until it is set.
+    pinned.__signature__ = signature.replace(parameters=kept)  # ty: ignore[missing-attribute]
+    return pinned
+
+
+def _safe_segment(raw: str, *, fallback: str) -> str:
+    """One path segment, safe to join under the project folder.
+
+    A session id is opaque text; it can carry ``..``, a slash or a NUL,
+    and a session named ``../../etc`` must not be able to walk out of the
+    project directory. Anything unusable falls back rather than raising -
+    a turn's storage path is not the place to fail a turn.
+
+    :param raw: Session id, possibly empty or hostile.
+    :param fallback: Segment to use instead.
+    :return: A single safe path segment.
+    """
+    cleaned = "".join(
+        character
+        for character in raw.strip()
+        if character.isalnum() or character in "-_."
+    ).lstrip(".")
+    if not cleaned or cleaned in {".", ".."}:
+        return fallback
+    return cleaned[:120]
+
+
+__all__ = [
+    "DEFAULT_KEY",
+    "PARAMETER",
+    "SUBDIR",
+    "bind",
+    "plan_tools",
+    "session_dir",
+    "unbound_dir"]
