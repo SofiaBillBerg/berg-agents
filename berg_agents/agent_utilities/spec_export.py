@@ -48,12 +48,20 @@ logger = logging.getLogger(__name__)
 #: the whole point of making it configurable at all.
 _FLAG_CAPABILITIES: dict[str, tuple[str, bool]] = {
     "web_tools": ("WebSearch", True),
-    "skills": ("Skills", False),
+    # Skills and ToolSearch now ride in ``custom_capability_types`` at the
+    # spec build (the documented mechanism, and the reason a YAML file can
+    # name them). They were listed as kwarg-only, which is why an agent
+    # that had skills exported them as "berg adds these" instead of
+    # declaring them in the file.
+    "skills": ("Skills", True),
     "ask_user": ("AskUser", True),
-    "runaway_guard": ("RunawayGuard", False),
-    "wall_clock_guard": ("WallClockGuard", False),
-    "tool_search": ("ToolSearch", False),
+    "runaway_guard": ("RunawayGuard", True),
+    "wall_clock_guard": ("WallClockGuard", True),
+    "tool_search": ("ToolSearch", True),
+    # SubAgents cannot be declared: its get_serialization_name() returns
+    # None, the library opting out.
     "delegation": ("SubAgents", False),
+    "delegation_gate": ("DelegationApprovalGate", True),
     "capability_authoring": ("CapabilityCreation", True),
     "reinject_prompt": ("ReinjectSystemPrompt", True),
     "model_retries": ("RetryOnModelErrors", True),
@@ -252,6 +260,50 @@ def _withheld_flags(agent: str) -> list[str]:
     )
 
 
+#: Whether this process already warmed what an export needs.
+_EXPORT_BOOTED = False
+
+
+def _boot_for_export() -> None:
+    """Warm the plugin system and the Postgres pool, once, for a build.
+
+    The server does exactly this in its lifespan. An export that skips it
+    builds an agent MISSING two capabilities it really has, so the file
+    describes something other than the agent that runs. A short-lived CLI
+    process can afford the warm-up, and it is the difference between a
+    report describing the app and one describing a stripped-down build.
+
+    Both steps are best-effort: an export that cannot reach the database
+    still answers with what it has, and logs why, rather than failing.
+
+    :return: None.
+    """
+    global _EXPORT_BOOTED  # ruff: ignore[global-statement] - once per process
+    if _EXPORT_BOOTED:
+        return
+    _EXPORT_BOOTED = True
+    import asyncio
+
+    async def _boot() -> None:
+        try:
+            from plugin_system import ensure_plugin_system_ready
+
+            await ensure_plugin_system_ready()
+        except Exception as exc:  # ruff: ignore[blind-except] - best effort
+            logger.info("export: plugin system not warmed: %s", exc)
+        try:
+            from berg_agents.durable_management import postgres
+
+            await postgres.start()
+        except Exception as exc:  # ruff: ignore[blind-except] - best effort
+            logger.info("export: Postgres not started: %s", exc)
+
+    try:
+        asyncio.run(_boot())
+    except Exception as exc:  # ruff: ignore[blind-except] - never fail an export
+        logger.info("export: warm-up skipped: %s", exc)
+
+
 def _own_tool_names(agent: str) -> list[str]:
     """The agent's OWN tool names, which no spec can carry.
 
@@ -264,6 +316,15 @@ def _own_tool_names(agent: str) -> list[str]:
     goes stale the day a factory gains or loses a tool and then lies with a
     straight face. Building one costs a second in a CLI that runs once.
 
+    The build is the APP's, not a bare one: the plugin system is warmed
+    and the Postgres pool started first, because an agent built without
+    them is a DIFFERENT agent - it loses the plan store tools and the
+    persistence capability, and the export then describes an agent that
+    does not exist (observed: the export's own output printing "Workspace
+    stage tools withheld: plan store tools missing" and "Persistence
+    capabilities unavailable" beside a report that read as if the agent
+    were whole).
+
     :param agent: Roster name.
     :return: Tool names, or ``[]`` when the agent adds none of its own.
     """
@@ -271,6 +332,7 @@ def _own_tool_names(agent: str) -> list[str]:
     if profile is None or profile.tool_factory is None:
         return []
     try:
+        _boot_for_export()
         from berg_agents.agents.build import build_agent
 
         agent_obj = build_agent(agent)
@@ -285,8 +347,20 @@ def _own_tool_names(agent: str) -> list[str]:
     return sorted(names)
 
 
-def write_spec(agent: str, path: Path | str) -> Path:
+def write_spec(
+    agent: str,
+    path: Path | str,
+    model: str = "",
+    instructions: str | None = None,
+) -> tuple[Path, dict[str, Any]]:
     """Write a spec file, and the JSON schema beside it, for one agent.
+
+    Returns the dict it WROTE, not just the path, because a caller that
+    computes its own copy gets a different one: the CLI used to build the
+    spec for its report from the command line's defaults and then let this
+    function build the file from the agent's own, so the report said
+    "instructions: (none)" about a file that was full of them. One
+    computation, both consumers.
 
     The schema is what gives a YAML editor autocompletion, so it is always
     written beside the spec unless the caller passes ``schema_path=None``.
@@ -316,7 +390,8 @@ def write_spec(agent: str, path: Path | str) -> Path:
     # are made rather than handed back as a FileNotFoundError: the caller
     # named a place, not a directory it had already created.
     target.parent.mkdir(parents=True, exist_ok=True)
-    spec = AgentSpec.from_dict(spec_dict(agent))
+    exported = spec_dict(agent, model=model, instructions=instructions)
+    spec = AgentSpec.from_dict(exported)
     spec.to_file(target)
     # A header of COMMENTS, so nothing here is a declaration: the file
     # still builds exactly as the bare declarations would, and the answer
@@ -326,7 +401,7 @@ def write_spec(agent: str, path: Path | str) -> Path:
         _describe_comment(agent) + target.read_text(encoding="utf-8"),
         encoding="utf-8",
     )
-    return target
+    return target, exported
 
 
 def _describe_comment(agent: str) -> str:
@@ -354,6 +429,16 @@ def _describe_comment(agent: str) -> str:
             "#   tools of its own (Python; a spec cannot carry them): "
             + ", ".join(own_tools)
         )
+    # The plugin tools are named as ABSENT, with the reason, rather than
+    # left out: they arrive per turn (get_plugin_tools_for /
+    # get_plan_store_tools, bound to a session) and not at construction,
+    # so no build - including this export's - can enumerate them. The
+    # shared-todo plan store is core, so a file that did not say so read
+    # as if the agent had no plan store at all.
+    lines.append(
+        "#   tools bound per turn, not carried here: the shared-todo plan "
+        "store and every enabled plugin's tools (they need a session id)"
+    )
     if withheld:
         lines.append(
             "#   capability flags this agent turns OFF (its own choices): "

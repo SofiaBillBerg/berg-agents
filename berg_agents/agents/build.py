@@ -433,10 +433,12 @@ def _assemble(
 
     from pathlib import Path
 
-    from berg_agents.agents.delegation import build_delegation_capabilities
     from berg_agents.capabilities.ask_user_repair import AskUserRepair
     from berg_agents.capabilities.context_capabilities import (
         build_context_capabilities,
+    )
+    from berg_agents.capabilities.delegation import (
+        build_delegation_capabilities,
     )
     from berg_agents.capabilities.delegation_gate import DelegationApprovalGate
     from berg_agents.capabilities.runaway_guard import RunawayGuard
@@ -1079,9 +1081,12 @@ def _spec_capability_types() -> list[type]:
     for import_path, name in (
         ("pydantic_ai.capabilities", "ToolSearch"),
         ("pydantic_ai_harness", "Skills"),
-        # berg's own guards are absent here until they are dataclasses —
-        # see the module comment above for exactly why, and what it costs
-        # to make them so.
+        # berg's own guards are dataclasses now - see their from_spec
+        # classmethods for the run-scoped state a spec cannot set and
+        # berg still supplies.
+        ("berg_agents.capabilities.delegation_gate", "DelegationApprovalGate"),
+        ("berg_agents.capabilities.runaway_guard", "RunawayGuard"),
+        ("berg_agents.capabilities.wall_clock_guard", "WallClockGuard"),
     ):
         try:
             module = __import__(import_path, fromlist=[name])
@@ -1115,9 +1120,19 @@ def _spec_declared_names(spec: Any) -> set[str]:
     names: set[str] = set()
     for entry in entries:
         if isinstance(entry, str):
+            # The bare-name form: `- WebSearch`.
             names.add(entry)
-        elif isinstance(entry, dict):
-            names.update(str(key) for key in entry)
+            continue
+        # `AgentSpec.from_file` parses `- ToolSearch: {}` into a
+        # ``CapabilitySpec`` whose NAME is the attribute `name` (with the
+        # arguments beside it). Reading it as a mapping - or reading the
+        # dict's keys - yields nothing useful, which is why a spec's
+        # declared capability used to lose to berg's copy of it.
+        declared = getattr(entry, "name", None)
+        if not isinstance(declared, str) or not declared:
+            declared = entry.get("name") if isinstance(entry, dict) else None
+        if isinstance(declared, str) and declared:
+            names.add(declared)
     return names
 
 
@@ -1133,7 +1148,7 @@ def _serialization_name(capability: Any) -> str:
 
 
 def _apply_spec(spec: Any, agent_kwargs: dict[str, Any]) -> dict[str, Any]:
-    """berg's kwargs, with the user's spec winning both of its contests.
+    """The builder's kwargs, with the user's spec winning both of its contests.
 
     Two things a spec declared used to lose to berg, both silently:
 
@@ -1280,11 +1295,13 @@ _ORCHESTRATOR = AgentProfile(
     name="orchestrator",
     read_only=True,
     allow_shell=False,
-    share_context_tools=False,
+    share_context_tools=True,
     mcp_toolsets=False,
     tool_guardrail=False,
     instructions=ORCHESTRATOR_INSTRUCTIONS,
     tool_factory=_attach_orchestrator_tools,
+    delegation=True,
+    capability_authoring=True,
 )
 
 #: The implementer: EXECUTES a stored plan. It writes, so its files are not
@@ -1294,19 +1311,19 @@ _ORCHESTRATOR = AgentProfile(
 #: would be noise are off. Its own model row is read by whoever starts it.
 _IMPLEMENTATION = AgentProfile(
     name=IMPLEMENTATION_AGENT_NAME,
-    share_context_tools=False,
-    plugin_tools_as_tools=True,
+    share_context_tools=True,
+    plugin_tools_as_tools=False,
     read_only=False,
     allow_shell=True,
     instructions=IMPLEMENTATION_INSTRUCTIONS,
     tool_factory=_attach_implementation_tools,
     retries={"output": OUTPUT_RETRIES, "tools": 3},
-    web_tools=False,
-    skills=False,
-    ask_user=False,
-    tool_search=False,
-    capability_authoring=False,
-    delegation=False,
+    web_tools=True,
+    skills=True,
+    ask_user=True,
+    tool_search=True,
+    capability_authoring=True,
+    delegation=True,
     reinject_prompt=True,
 )
 
@@ -1337,10 +1354,15 @@ _GUARDIAN = AgentProfile(
     output_type=GuardianDecision,
     read_only=True,
     workspace_tools=False,
-    plugin_tools_as_tools=True,
+    plugin_tools_as_tools=False,
     share_context_tools=False,
     mcp_toolsets=False,
     tool_guardrail=False,
+    skills=False,
+    web_tools=False,
+    tool_search=False,
+    capability_authoring=False,
+    delegation=False,
 )
 
 
@@ -1353,12 +1375,14 @@ _PLANNER = AgentProfile(
     deps_type=PlannerDeps,
     read_only=True,
     workspace_tools=False,
-    share_context_tools=False,
+    share_context_tools=True,
     mcp_toolsets=False,
     tool_guardrail=False,
     instructions=PLANNER_INSTRUCTIONS,
     tool_factory=_attach_planner_tools,
     retries={"output": 2, "tools": 2},
+    capability_authoring=False,
+    web_tools=False,
 )
 
 _BUILDERS: dict[str, Any] = {

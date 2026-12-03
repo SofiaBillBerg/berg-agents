@@ -5,20 +5,27 @@ yourself - the same utility covers all three, because a built-in and a
 user-installed agent are the same thing:
 
     # Berg's generalist, with the JSON schema beside it
-    python -m scripts.agent_spec general agent_spec/general/agent.yaml
+    python -m scripts.agent_spec general agent_specs/general/agent.yaml
 
     # An agent from the roster, pointed at a specific model
-    python -m scripts.agent_spec planner agent_spec/planner/planner.yaml --model sofia/logfare
+    python -m scripts.agent_spec planner agent_specs/planner/planner.yaml --model sofia/logfare
 
     # An installed or authored agent, by its roster name
-    python -m scripts.agent_spec reviewer agent_spec/reviewer/reviewer.yaml
+    python -m scripts.agent_spec reviewer agent_specs/reviewer/reviewer.yaml
 
     # From your own spec, written by hand, so you keep what you wrote
-    python -m scripts.agent_spec --from mine.yaml agent_spec/mine/mine.yaml
+    python -m scripts.agent_spec --from mine.yaml agent_specs/mine/mine.yaml
 
 The spec is written in pydantic-ai's own AgentSpec format, and the companion
 JSON schema beside it is what gives a YAML editor autocompletion - so the file
 you get back is one you can EDIT by hand, not a snapshot you re-generate.
+
+This file is the CLI and nothing else. The export logic - which fields are
+written, which capabilities a spec can declare, what berg adds as kwargs -
+lives in ``berg_agents/agent_utilities/spec_export.py``, so a command run from here and
+the library used by anything else cannot drift apart. They did once: this
+module carried its own private copy of that logic, and a fix to the library
+left the CLI writing the old, thinner files.
 
 Two things it will not pretend:
 
@@ -38,123 +45,45 @@ from pathlib import Path
 import sys
 from typing import Any
 
-#: Capability names pydantic-ai accepts in a spec. From the documented list of
-#: built-ins that "can be declared in specs"; the rest take callables or
-#: toolset objects and live in Python only.
-_DECLARABLE = frozenset({
-    "Thinking",
-    "Caching",
-    "Instrumentation",
-    "WebSearch",
-    "WebFetch",
-    "ImageGeneration",
-    "XSearch",
-    "MCP",
-    "ToolSearch",
-    "PrefixTools",
-    "NativeTool",
-    "IncludeToolReturnSchemas",
-    "SetToolMetadata",
-    "RaiseContentFilterError",
-    "ReinjectSystemPrompt",
-    "LocalWorkspace",
-    "WindowsWorkspace",
-    "ModelFallback",
-    "RetryOnModelErrors",
-    "BatchModelRequests"})
 
-#: profile flag -> the capability berg's assembly adds for it, and whether a
-#: spec can declare that capability instead. A spec that declares one must turn
-#: the flag off, because ``from_spec`` merges the kwargs' capabilities after the
-#: spec's - otherwise the agent carries it twice.
-_FLAGS: dict[str, tuple[str, bool]] = {
-    "web_tools": ("WebSearch", True),
-    "skills": ("Skills", False),
-    "ask_user": ("AskUser", True),
-    "runaway_guard": ("RunawayGuard", False),
-    "wall_clock_guard": ("WallClockGuard", False),
-    "tool_search": ("ToolSearch", False),
-    "delegation": ("SubAgents", False),
-    "capability_authoring": ("CapabilityCreation", True),
-    "reinject_prompt": ("ReinjectSystemPrompt", True),
-    "model_retries": ("RetryOnModelErrors", True),
-    "mcp_toolsets": ("MCP", True),
-    "context_capabilities": ("CompactOnRequest", True)}
+def _load_spec(path: str) -> dict[str, Any]:
+    """Read a spec the user wrote, so THEIR version is what goes back out.
 
+    The capability entries are normalised to the spec's own bare-name form
+    (a string, not a mapping): model_dump emits {'name': X}, which is
+    the pydantic DICT shape, not the SPEC syntax. Writing that back out would
+    hand the user a file the library reads back differently.
 
-def _profile_for(agent: str) -> tuple[Any, Any] | None:
-    """One agent's card and profile, when berg knows it.
-
-    :param agent: Roster name.
-    :return: ``(card, profile)``, or None when the name is not on the roster.
+    :param path: The spec file to read.
+    :return: The spec as a dict, capabilities normalised.
     """
-    from berg_agents.agents import build as build_module
-    from berg_agents.core.harness import shared_harness
+    from pydantic_ai import AgentSpec
 
-    card = shared_harness().get_agent(agent)
-    for profile in (
-        build_module._GENERAL,
-        build_module._PLANNER,
-        build_module._GUARDIAN,
-        build_module._IMPLEMENTATION,
-        build_module._ORCHESTRATOR,
-    ):
-        if profile.name == agent:
-            return card, profile
-    # A user-installed agent has no berg profile - its own spec IS its
-    # description, so there is nothing to add beyond the card.
-    return card, None
+    spec = AgentSpec.from_file(path)
+    data = spec.model_dump(exclude_none=True)
+    entries = data.get("capabilities") or []
+    data["capabilities"] = [
+        str(entry.get("name", "")) if isinstance(entry, dict) else str(entry)
+        for entry in entries
+        if (isinstance(entry, dict) and entry.get("name"))
+        or isinstance(entry, str)
+    ]
+    return data
 
 
-def agent_spec(
-    agent: str, *, model: str = "", instructions: str = ""
-) -> dict[str, Any]:
-    """One agent as a spec dictionary, whatever kind of agent it is.
-
-    :param agent: Roster name - a berg built-in, a user-installed agent, or
-        an authored one.
-    :param model: Model id to write. Empty means "the configured default",
-        the same meaning an absent model id carries at build time.
-    :param instructions: Instructions to write. Empty leaves the agent's own
-        out - and for an agent whose prompt comes from berg's configuration
-        there are none to write, which is reported, not faked.
-    :return: The dict to hand ``AgentSpec.from_dict`` / ``to_file``.
-    """
-    found = _profile_for(agent)
-    if found is None:
-        raise KeyError(f"{agent!r} is not a known agent")
-    card, profile = found
-    info = card.get_info()
-    declarable = _declarable_capabilities(profile)
-    return {
-        "name": str(info.get("name") or agent),
-        "description": str(info.get("description") or ""),
-        "model": model,
-        "instructions": instructions
-        or (profile.instructions if profile else "")
-        or "",
-        "capabilities": declarable}
-
-
-def _declarable_capabilities(profile: Any) -> list[str]:
-    """The capabilities a spec for this agent can declare."""
-    if profile is None:
-        return []
-    return sorted(
-        name
-        for flag, (name, declarable) in _FLAGS.items()
-        if declarable and getattr(profile, flag, False)
-    )
-
-
-def report(agent: str, spec: dict[str, Any], profile: Any) -> str:
+def _report(agent: str, spec: dict[str, Any]) -> str:
     """What was declared, and what the user must turn off to avoid a double.
+
+    Built from the library's ``exportable`` rather than a second copy of
+    the capability table - which is how the CLI came to disagree with the
+    library about what a spec can carry.
 
     :param agent: Roster name, for the header.
     :param spec: The spec just written.
-    :param profile: The agent's profile, or None for a user-installed one.
     :return: The report as text.
     """
+    from berg_agents.agent_utilities.spec_export import exportable
+
     lines = [f"{agent}:"]
     declared = spec.get("capabilities") or []
     lines.append(f"  declared in the file: {', '.join(declared) or '(none)'}")
@@ -163,20 +92,26 @@ def report(agent: str, spec: dict[str, Any], profile: Any) -> str:
             "  instructions: (none) - this agent's prompt comes from berg's "
             "configuration, so write what you want"
         )
-    if profile is None:
+    report = exportable(agent)
+    if report.get("own_tools"):
         lines.append(
-            "  no berg profile: a user-installed agent's spec IS its "
-            "description, so nothing more is added"
+            "  tools of its own (a spec cannot carry them): "
+            + ", ".join(report["own_tools"])
         )
-    double = sorted(
-        name
-        for flag, (name, declarable) in _FLAGS.items()
-        if declarable and getattr(profile, flag, False)
-    )
-    if double:
+    if report.get("withheld"):
         lines.append(
-            "  turn these OFF in the agent's profile so the file is the only "
-            f"source (berg would add a second otherwise): {', '.join(double)}"
+            "  capability flags this agent turns OFF (its own choices): "
+            + ", ".join(report["withheld"])
+        )
+    if report.get("python_only"):
+        lines.append(
+            "  berg supplies from Python, not from this file: "
+            + ", ".join(f"{k}={v}" for k, v in report["python_only"].items())
+        )
+    if report.get("as_kwargs"):
+        lines.append(
+            "  berg's assembly adds these as well (merged after the spec's): "
+            + ", ".join(report["as_kwargs"])
         )
     return "\n".join(lines)
 
@@ -196,8 +131,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("out", nargs="?", help="Where to write the spec.")
     parser.add_argument("--from", dest="source", help="Your own spec to load.")
     parser.add_argument("--model", default="", help="Model id to write.")
+    # ``None`` when the flag is absent, so the agent's OWN instructions
+    # are exported; an empty string is a real choice the user made to
+    # export none. An empty default made every export write no
+    # instructions, which is why the file lost the implementation agent's
+    # whole prompt while the console claimed it had none to write.
     parser.add_argument(
-        "--instructions", default="", help="Instructions to write."
+        "--instructions", default=None, help="Instructions to write."
     )
     parser.add_argument(
         "--schema",
@@ -211,59 +151,61 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    # The library owns the export, so the CLI hands it a name and the two
+    # overrides the command line can carry.
+    from berg_agents.agent_utilities.spec_export import spec_dict
+
     if args.source:
         # With --from there is no agent name to give, so the single
         # positional is the destination - and the spec supplies the name.
         destination = args.out or args.agent
         if not destination:
             parser.error("--from needs a destination")
-        spec = _load_spec(args.source)
-        agent = str(spec.get("name") or "agent")
-    else:
-        if not args.agent or not args.out:
-            parser.error("needs an agent name and a destination")
-        spec = agent_spec(
-            args.agent, model=args.model, instructions=args.instructions
-        )
-        agent = args.agent
-        destination = args.out
+        loaded = _load_spec(args.source)
+        agent = str(loaded.get("name") or "agent")
+        # The user's own file is the source of every field, including the
+        # overrides the command line would otherwise supply.
+        spec = loaded
+        target = Path(destination)
+        if args.schema:
+            from pydantic_ai import AgentSpec
 
-    from pydantic_ai import AgentSpec
+            AgentSpec.from_dict(spec).to_file(target)
+        else:
+            from pydantic_ai import AgentSpec
 
-    target = Path(destination)
-    spec_object = AgentSpec.from_dict(spec)
+            AgentSpec.from_dict(spec).to_file(target, schema_path=None)
+        print(_report(agent, spec))
+        print(f"  wrote {target}" + (" + schema" if args.schema else ""))
+        return 0
+
+    if not args.agent or not args.out:
+        parser.error("needs an agent name and a destination")
+    agent = args.agent
+    target = Path(args.out)
+    # ONE dict, written and reported. The CLI used to compute its own
+    # copy for the report and let the library compute the file's, so the
+    # report described a different file from the one on disk: it said
+    # "instructions: (none)" about a file full of the agent's prompt,
+    # because argparse hands back "" where the library reads None.
     if args.schema:
-        # The library's default template writes ./{stem}_schema.json beside
-        # the spec, which is what a YAML editor picks up.
-        spec_object.to_file(target)
+        from berg_agents.agent_utilities.spec_export import write_spec
+
+        _target, spec = write_spec(
+            agent, target, model=args.model, instructions=args.instructions
+        )
     else:
-        spec_object.to_file(target, schema_path=None)
-    profile = _profile_for(agent)[1] if not args.source else None
-    print(report(agent, spec, profile))
+        from berg_agents.agent_utilities.spec_export import spec_dict
+        from pydantic_ai import AgentSpec
+
+        spec = spec_dict(
+            agent, model=args.model, instructions=args.instructions
+        )
+        target.parent.mkdir(parents=True, exist_ok=True)
+        AgentSpec.from_dict(spec).to_file(target, schema_path=None)
+    print(_report(agent, spec))
     print(f"  wrote {target}" + (" + schema" if args.schema else ""))
     return 0
-
-
-def _load_spec(path: str) -> dict[str, Any]:
-    """Read a spec the user wrote, so THEIR version is what goes back out.
-
-    The capability entries are normalised to the spec's own bare-name form
-    (a string, not a mapping): model_dump emits {'name': X}, which is
-    the pydantic DICT shape, not the SPEC syntax. Writing that back out would
-    hand the user a file the library reads back differently.
-    """
-    from pydantic_ai import AgentSpec
-
-    spec = AgentSpec.from_file(path)
-    data = spec.model_dump(exclude_none=True)
-    entries = data.get("capabilities") or []
-    data["capabilities"] = [
-        str(entry.get("name", "")) if isinstance(entry, dict) else str(entry)
-        for entry in entries
-        if (isinstance(entry, dict) and entry.get("name"))
-        or isinstance(entry, str)
-    ]
-    return data
 
 
 if __name__ == "__main__":

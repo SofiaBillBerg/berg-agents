@@ -42,6 +42,7 @@ working does not reset it; only the agent yielding control does.
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 import logging
 from typing import TYPE_CHECKING, Any
 
@@ -65,6 +66,7 @@ _CHECK_IN_REMINDER = (
 )
 
 
+@dataclass
 class RunawayGuard(AbstractCapability[Any]):
     """Ask the agent to check in, then force a pause if it does not.
 
@@ -74,19 +76,24 @@ class RunawayGuard(AbstractCapability[Any]):
         capability for this run (there is nowhere to persist the count).
     """
 
-    def __init__(
-        self,
-        *,
-        limit: int,
-        session_id: str | None,
-        id: str | None = None,  # ruff: ignore[builtin-argument-shadowing] - the API's name
-    ) -> None:
-        """Store the configured limit and the session to track."""
+    limit: int = 0
+    session_id: str | None = None
+    # MARKED kw_only so the BASE class's defaulted metadata fields come
+    # first: a plain `id: str | None = None` here lands after them with a
+    # non-defaulted `limit` before it, which dataclasses refuse outright.
+    id: str | None = field(default=None, kw_only=True)
+
+    def __post_init__(self) -> None:
+        """Clamp the limit, as the constructor used to.
+
+        The dataclass form is what makes this capability declarable in an
+        agent spec (the spec registry requires it), and a dataclass runs
+        no constructor body - so the clamp that made a bad limit safe
+        moves here, where it still runs.
+        """
         # The durable identity is a plain field on the capability dataclass,
         # which has no constructor of its own to forward it through.
-        self.id = id
-        self.limit = max(1, int(limit))
-        self.session_id = session_id
+        self.limit = max(1, int(self.limit))
 
     @classmethod
     def from_spec(

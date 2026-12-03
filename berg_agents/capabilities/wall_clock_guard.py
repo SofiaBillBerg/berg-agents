@@ -41,6 +41,7 @@ answered.
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 import logging
 import time
 from typing import TYPE_CHECKING, Any
@@ -54,6 +55,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+@dataclass
 class WallClockGuard(AbstractCapability[Any]):
     """Pause a run for approval once it has been executing too long.
 
@@ -62,21 +64,24 @@ class WallClockGuard(AbstractCapability[Any]):
         guard.
     """
 
-    def __init__(
-        self,
-        *,
-        limit_seconds: float,
-        id: str | None = None,  # ruff: ignore[builtin-argument-shadowing] - the API's name
-    ) -> None:
-        """Store the limit and start with no deadline armed.
+    limit_seconds: float = 0.0
+    # MARKED kw_only so the BASE class's defaulted metadata fields come
+    # first: a plain `id: str | None = None` here would follow them with a
+    # non-defaulted field ahead of it, which dataclasses refuse.
+    id: str | None = field(default=None, kw_only=True)
+    # init=False: the stretch's start is RUNTIME state a spec must never
+    # set, so it is not a constructor parameter at all - which is why it
+    # also never reaches the spec's schema.
+    _stretch_started: float | None = field(default=None, init=False)
 
-        :param limit_seconds: Wall-clock ceiling for one stretch of work.
+    def __post_init__(self) -> None:
+        """Coerce the limit to float, as the constructor used to.
+
+        The dataclass form is what makes this capability declarable in an
+        agent spec; a dataclass runs no constructor body, so the coercion
+        that made a string limit safe lives here.
         """
-        self.id = id
-        self.limit_seconds = float(limit_seconds)
-        #: Monotonic time the current stretch began. ``None`` until the run
-        #: starts (and again after the user has answered a pause).
-        self._stretch_started: float | None = None
+        self.limit_seconds = float(self.limit_seconds)
 
     @classmethod
     def from_spec(cls, limit_seconds: float) -> WallClockGuard:

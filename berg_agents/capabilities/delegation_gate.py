@@ -41,6 +41,7 @@ then re-delegate differently or stop.
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 import logging
 from typing import TYPE_CHECKING, Any
 
@@ -83,6 +84,7 @@ _MAX_PENDING_APPROVALS = 256
 _pending_approvals: list[str] = []
 
 
+@dataclass
 class DelegationApprovalGate(AbstractCapability[Any]):
     """Ask the user to approve a delegation before the task starts.
 
@@ -96,19 +98,10 @@ class DelegationApprovalGate(AbstractCapability[Any]):
         gating off) runs without a card.
     """
 
-    def __init__(
-        self,
-        *,
-        enabled: bool = True,
-        # ruff: ignore[builtin-argument-shadowing] - the capability API's name
-        id: str | None = None,
-    ) -> None:
-        """Store whether the gate asks.
-
-        :param enabled: Whether delegations pause for approval.
-        """
-        self.id = id
-        self.enabled = enabled
+    enabled: bool = True
+    # MARKED kw_only so the base class's defaulted metadata fields come
+    # first, which a plain defaulted field here would displace.
+    id: str | None = field(default=None, kw_only=True)
 
     @classmethod
     def from_spec(cls, enabled: bool = True) -> DelegationApprovalGate:
