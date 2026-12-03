@@ -1,176 +1,142 @@
-#!/usr/bin/env python3
-
-
-#  Test script for Berg Agents Plugin System
+# Berg Agents is a sophisticated multi-agent system built with a modular, extensible architecture. The system follows a harness-based execution model with multiple specialized agents working together.
 #
+# Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
 #
-#  This program is free software: you can redistribute it and/or modify
-#  it under the terms of the GNU Affero General Public License as
-#  published by the Free Software Foundation, either version 3 of the
-#  License, or (at your option) any later version.
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as
+# published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with this program.  If not, see <https://gnu.org/licenses/agpl-3.0.html>.
 
-"""
-Test script for the plugin system.
+"""The plugin system discovers, loads and serves its plugins.
 
-Tests:
-1. Plugin discovery
-2. Plugin loading
-3. Plugin enabling
-4. SharedTodo plugin functionality
+Consolidated from three earlier scratch files that each covered part of
+this and asserted nothing: they logged progress and swallowed every
+exception, so they passed whether or not discovery worked. Two of them
+also wrote todo files into the repository instead of a temp directory.
+
+This file covers the same ground with assertions, and writes only to
+``tmp_path``.
 """
+
+from __future__ import annotations
 
 import asyncio
-import logging
-import sys
-
-from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from plugin_system import PluginManager
+#: The checkout's plugin directory, from this file's location.
+PLUGINS_DIR = Path(__file__).parent.parent / "berg_plugins"
+
+#: The plugin every other test in the tree depends on.
+SHARED_TODO_ID = "berg-plugin-shared-todo"
 
 
-# Add parent directory to path for imports
-sys.path.insert(0, str(Path(__file__).parent))
+def test_discovery_finds_the_shared_todo_plugin() -> None:
+    """Discovery finds the plugin the rest of the app is built on.
+
+    Shared-todo is the plan store berg's agents read and write, so
+    discovery failing for it would be a outage, not a detail. Asserted by
+    id rather than by a count, so "found three things, none of them ours"
+    cannot pass.
+    """
+    from plugin_system.discovery.discovery_process import PluginDiscovery
+
+    discovered = asyncio.run(PluginDiscovery().discover_all([PLUGINS_DIR]))
+    ids = {meta.id for meta in discovered}
+    assert SHARED_TODO_ID in ids, f"not discovered: {sorted(ids)}"
 
 
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-)
+def test_the_shared_todo_manifest_declares_its_identity() -> None:
+    """plugin.yaml parses and names the plugin discovery reports.
 
-logger = logging.getLogger(__name__)
+    The manifest is the source of the id and version discovery answers
+    with, so a manifest that no longer parses is a plugin that silently
+    stops being discoverable.
+    """
+    import yaml
 
-# setup test environment variables for the plugin system and mark for testing
-
-
-@pytest.fixture
-def test_env() -> dict[str, str]:
-    return {
-        "PLUGIN_PATH": str(Path(__file__).parent.parent / "berg_plugins"),
-        "TODO_PATH": "./test_todos/"}
+    manifest = PLUGINS_DIR / "shared-todo" / "plugin.yaml"
+    data: dict[str, Any] = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    assert data["id"] == SHARED_TODO_ID
+    assert data["name"]
+    assert data["entry_point"]
 
 
-@dataclass
-class MockBergAgentsApp:
-    """Mock BergAgentsApp for testing."""
+def test_the_shared_todo_tools_round_trip_a_todo(tmp_path: Path) -> None:
+    """Create, list and complete a todo, in a throwaway directory.
 
-    def __init__(self) -> None:
-        """Mock app initialization."""
-        self.name = "test-app"
+    The store is a file on disk, so the test owns its own: writing into
+    the repository (which the earlier versions did) would mean running
+    the suite dirties the checkout.
+    """
+    from shared_todo.tools import complete_todo, create_todo, list_todos
+
+    store = tmp_path / "todos"
+    create_todo(
+        title="A todo",
+        description="For the consolidated plugin test",
+        todo_path=str(store),
+    )
+    listed = list_todos(todo_path=str(store))
+    assert "A todo" in listed
+
+    complete_todo("a_todo", todo_path=str(store))
+    done = list_todos(status="done", todo_path=str(store))
+    assert "A todo" in done
 
 
-@dataclass
-class MockHarness:
-    """Mock Harness for testing."""
+def test_the_plugin_manager_loads_and_enables_shared_todo() -> None:
+    """The manager reaches ENABLED for the plugin, not merely discovers it.
 
-    def __init__(self) -> None:
-        """Mock harness initialization."""
-        self.name = "test-harness"
+    Discovery is not loading; a plugin that discovers and never enables
+    answers with no tools at all, which is what the log-only version of
+    this test could not see.
+    """
+    from plugin_system import PluginManager
+
+    class _App:
+        """The app surface the manager is constructed against."""
+
+        def __init__(self) -> None:
+            self.name = "test-app"
+
+    class _Harness:
+        def __init__(self) -> None:
+            self.name = "test-harness"
+
+    manager = PluginManager(_App(), _Harness())
+    asyncio.run(_drive(manager))
 
 
-async def main() -> None:
-    """Run plugin system tests."""
-    logger.info("=== Berg Agents Plugin System Test ===\n")
+async def _drive(manager: Any) -> None:
+    """Initialize, discover, load and enable, then report the final state.
 
-    # Create mock app and harness
-    app = MockBergAgentsApp()
-    harness = MockHarness()
-
-    # Create plugin manager
-    logger.info("1. Creating PluginManager...")
-    manager = PluginManager(app, harness)
-
-    # Initialize
-    logger.info("2. Initializing plugin system...")
+    :param manager: The manager under test.
+    :raises AssertionError: When the plugin does not reach ENABLED.
+    """
     await manager.initialize()
-
-    # Discover plugins
-    logger.info("3. Discovering plugins...")
-    plugin_path = Path(__file__).parent.parent / "berg_plugins"
-    logger.info(f"   Searching in: {plugin_path}")
-
-    discovered = await manager.discover_plugins([plugin_path])
-    logger.info(f"   ✓ Discovered {len(discovered)} plugins")
-
-    for metadata in discovered:
-        logger.info(
-            f"     - {metadata.name} ({metadata.id}) v{metadata.version}"
-        )
-
-    # List plugins
-    logger.info("\n4. Listing registered plugins...")
-    plugins = await manager.list_plugins()
-    for plugin in plugins:
-        logger.info(f"   - {plugin['name']}: {plugin['state']}")
-
-    # Load all plugins
-    logger.info("\n5. Loading plugins...")
+    await manager.discover_plugins([PLUGINS_DIR])
     await manager.load_all()
-
-    # Enable all plugins
-    logger.info("\n6. Enabling plugins...")
     await manager.enable_all()
-
-    # Check final state
-    logger.info("\n7. Final plugin states:")
-    plugins = await manager.list_plugins()
-    for plugin in plugins:
-        logger.info(f"   - {plugin['name']}: {plugin['state']}")
-
-    # Test SharedTodo plugin functionality
-    logger.info("\n8. Testing SharedTodo plugin tools...")
-
-    # Get the plugin instance
-    todo_plugin = manager.get_plugin("berg-plugin-shared-todo")
-    if todo_plugin:
-        logger.info("   ✓ SharedTodo plugin loaded")
-
-        # Test tools
-        from shared_todo.tools import complete_todo, create_todo, list_todos
-
-        # Create a test todo
-        logger.info("\n   Creating test todo...")
-        result = create_todo(
-            title="Test Plugin System",
-            description="Verify that the plugin system works correctly",
-            todo_path="./test_todos/",
-        )
-        logger.info(f"   {result}")
-
-        # List todos
-        logger.info("\n   Listing todos...")
-        todos = list_todos(todo_path="./test_todos/")
-        logger.info(f"\n{todos}")
-
-        # Complete the todo
-        logger.info("   Completing todo...")
-        result = complete_todo("test_plugin_system", todo_path="./test_todos/")
-        logger.info(f"   {result}")
-
-        # List completed todos
-        logger.info("\n   Listing completed todos...")
-        todos = list_todos(status="done", todo_path="./test_todos/")
-        logger.info(f"\n{todos}")
-
-    else:
-        logger.error("   ✗ SharedTodo plugin not found")
-
-    # Shutdown
-    logger.info("\n9. Shutting down plugin system...")
-    await manager.shutdown()
-
-    logger.info("\n=== Test Complete ===")
-    logger.info("✓ All tests passed!")
+    states = {p["id"]: p["state"] for p in await manager.list_plugins()}
+    assert states.get(SHARED_TODO_ID) == "enabled", states
 
 
-if __name__ == "__main__":
-    try:
-        asyncio.run(main())
-    except KeyboardInterrupt:
-        logger.info("\nTest interrupted by user")
-    except Exception as e:
-        logger.exception(f"\n✗ Test failed: {e}")
-        sys.exit(1)
+@pytest.mark.parametrize(
+    "tool_name", ["create_todo", "list_todos", "complete_todo"]
+)
+def test_the_todo_tools_are_importable(tool_name: str) -> None:
+    """The tool names berg binds by are importable from the plugin."""
+    from shared_todo import tools
+
+    assert callable(getattr(tools, tool_name))

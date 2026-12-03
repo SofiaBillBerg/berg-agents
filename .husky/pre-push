@@ -6,6 +6,7 @@
 bunx lint-staged
 git-format-staged -f 'ty check "{}" --fix --verbose ' .
 make -C . run-all-build
+uv run pytest --maxfail=1 --disable-warnings -q
 git update-index --again
 
 exit 0

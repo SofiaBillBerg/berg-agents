@@ -139,3 +139,7 @@ w*.txt
 /berg_agents/berg_agents_repo_map.md
 /berg_agents/.repo_map_structure.json
 /output-deadcode.txt
+/scripts/migrate_conversations_to_postgres.py
+/scripts/migrate_outcomes_to_postgres.py
+/scripts/verify.py
+/skylos.json

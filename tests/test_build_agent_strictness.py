@@ -32,9 +32,8 @@ to ``build_agent`` fails here, at the call, rather than silently years later.
 
 from __future__ import annotations
 
-import pytest
-
 from berg_agents.agents.build import DEFAULT_AGENT, build_agent
+import pytest
 
 
 def test_build_agent_rejects_an_unnamed_keyword() -> None:
@@ -50,7 +49,7 @@ def test_build_agent_rejects_an_unnamed_keyword() -> None:
             DEFAULT_AGENT,
             root_dir=".",
             session_id="test-strictness",
-            not_a_real_parameter=1,  # type: ignore[call-arg]
+            not_a_real_parameter=1,  # type: ignore[call-arg]  # ty: ignore[unknown-argument]
         )
 
 

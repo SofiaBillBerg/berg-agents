@@ -37,7 +37,7 @@ export stops describing a specific agent.
 
 from __future__ import annotations
 
-from berg_agents.agents.spec_export import exportable
+from berg_agents.agent_utilities.spec_export import exportable
 import pytest
 
 
@@ -147,7 +147,7 @@ def test_a_user_installed_agent_reports_only_its_spec() -> None:
     fields for an agent that has none. The lookup itself is what returns
     None, so the guard is asserted where it lives.
     """
-    from berg_agents.agents.spec_export import profile_for
+    from berg_agents.agent_utilities.spec_export import profile_for
 
     assert profile_for("no-such-agent") is None
     assert profile_for("planner") is not None
