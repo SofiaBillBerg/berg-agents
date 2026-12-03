@@ -153,6 +153,9 @@ python -m berg_agents --web
   install scripts.
   Manual removal and add tasks at the Markdown level are
   allowed; saving a model's rewrite without explicit intent is wrong.
+- The plan store itself no longer reads or writes `sharedtodos/`: berg
+  binds every plan tool to the session's own directory, so that path
+  survives only as an unbound default. Existing files there stay intact.
 - Legacy memory files from the nested-path bug are also left untouched.
 
 ### The TUI or web UI says nothing when a command doesn't exist
@@ -280,10 +283,39 @@ clears on the next normal send success.
 state isn't always instant
 
 Plugin `enabled` is live plugin state; toggles apply on the *next* chat
-turn.
+turn, and only to that plugin's tools.
 If you turned a plugin off and it's still visible to the agent,
 the conversation was started against the old flag or context has not
 renewed itself; scroll to the latest turn or start a new session.
+
+### Why does `GET /api/plugins` list shared-todo with no tools?
+
+Because it has none.
+The plan store moved out of the plugin and into berg
+(`berg_agents/plans`), so `shared-todo` is surface-only: its
+`get_capabilities()` returns `[]`, its manifest declares no
+`capabilities`, and it exists to ship the Todos panel's bundle.
+`GET /api/plugins` still reports its `ui:` descriptor (with
+`entry_built`) because that is how the host discovers surfaces.
+
+### Does disabling shared-todo take the plan tools away?
+
+No.
+The plan store's tools (`create_todo`, `list_todos`, ...) are berg's own:
+the chat turn (`berg_agents/ui/route_handlers/chat.py`) and delegated
+runs (`berg_agents/coordination/runs.py`) call
+`berg_agents.plans.plan_tools(root_dir, session_id)` directly, so no
+plugin toggle --- and no plugin's manifest --- reaches them.
+A plugin used to have to be bypassed for exactly this; now there is
+nothing to bypass.
+
+### Where do the plan files actually live?
+
+Under the project folder in the config dir:
+`{config}/projects/<project-id>/todos/<session-key>/`, one Markdown
+directory per session (`_default` when no session is named).
+`GET /api/plans` names the directory; `POST /api/plans/tools/{tool}`
+runs one tool against the session the call names.
 
 ### Sensitive MCP servers in the UI show as locked
 

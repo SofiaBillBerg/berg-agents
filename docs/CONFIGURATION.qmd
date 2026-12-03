@@ -23,9 +23,9 @@ First match wins:
 3. `{project-root}/.berg-agents` --- accepted for compatibility.
 4. `~/.berg-agents` --- global fallback.
 
-Helpers: `config_file(name)` gives `{config}/{name}`; `plugin_config_dir(plugin_id)` gives `{config}/.{slug}` (for example `{config}/.shared_todo/config.yaml`).
+Helpers: `config_file(name)` gives `{config}/{name}`; `plugin_config_dir(plugin_id)` gives `{config}/.{slug}` (for example `{config}/.mcp_github/config.yaml`).
 
-What lives there on this checkout (`.berg-agents/`): `bergagents.jsonc`, `profiles.yaml`, `mcp.json`, `active_session`, `chat_sessions.db`, `runs.db`, `plugins/`, `.shared_todo/`, `memory/` (`MEMORY.md` plus topic files).
+What lives there on this checkout (`.berg-agents/`): `bergagents.jsonc`, `profiles.yaml`, `mcp.json`, `active_session`, `chat_sessions.db`, `runs.db`, `plugins/`, `projects/` (per-project state, plans under `projects/<id>/todos/<session>/`), `.shared_todo/` (leftover; the surface-only shared-todo plugin reads no config), `memory/` (`MEMORY.md` plus topic files).
 
 Rules: never hardcode a config dir name elsewhere --- call the resolver.
 Never split state across two dir names.
@@ -63,7 +63,7 @@ The main fields (environment name in brackets):
 - `verbose` (true), `checkpoint_dir` (`~/.berg_agents/checkpoints/`), `stream_enabled` (true --- false makes the stream endpoint return 501).
 - `mcp_servers` [`BERG_AGENT_MCP_SERVERS`] --- path to the MCP JSON file.
 - `ollama_*` / `openai_*` --- legacy flat connection keys; the `providers` block below is preferred.
-- JSON-encoded arrays: `BERG_AGENT_SKILLS`, `BERG_AGENT_PLUGINS`, `BERG_AGENT_WEB_SEARCH_BACKENDS`, `BERG_AGENT_MEMORY`, `BERG_AGENT_TODOS_ENABLED`, `BERG_AGENT_SUMMARIZATION_TRIGGER`, `BERG_AGENT_SUMMARIZATION_KEEP`.
+- JSON-encoded arrays: `BERG_AGENT_SKILLS`, `BERG_AGENT_PLUGINS`, `BERG_AGENT_WEB_SEARCH_BACKENDS`, `BERG_AGENT_MEMORY`, `BERG_AGENT_SUMMARIZATION_TRIGGER`, `BERG_AGENT_SUMMARIZATION_KEEP`.
 
 Unknown `BERG_AGENT_*` keys pass through as extra fields (`extra="allow"`);
 they never fail startup.
@@ -198,14 +198,16 @@ Without `OLLAMA_API_KEY` the Ollama index is skipped and search falls through --
 - `BERG_AGENT_DISABLED_SKILLS` --- JSON array of skill names to withhold from the model,
   named as the catalog names them (`lat-md`, not `skill-lat-md`).
 - `BERG_AGENT_PLUGINS` --- JSON array of plugin package paths (for example `["./.shared_todo/"]`).
-- Per-plugin settings resolve to `{config}/.{slug}/config.yaml` (shared-todo: `{config}/.shared_todo/config.yaml`), loaded with manifest schema defaults; invalid config degrades to defaults and never fails discovery.
+- Per-plugin settings resolve to `{config}/.{slug}/config.yaml`, loaded with manifest schema defaults; invalid config degrades to defaults and never fails discovery.
   Adapter identity fields persist with `persist=True` so they survive restarts.
+  A plugin that declares no `settings_schema` (shared-todo, now surface-only) reads none.
 
 ## 10. Verify
 
 1. Start the server: `python -m berg_agents --web --port 8001`.
 2. `GET /api/tools` --- workspace plus memory tools with risk classes.
-3. `GET /api/plugins` --- the default set (pilot plus skill and MCP adapters); shared-todo reports its tools and `ui.entry_built: true`.
-4. `GET /api/context` --- the resolved config dir, providers, and profiles as the app sees them.
+3. `GET /api/plugins` --- the default set (surface pilot plus skill and MCP adapters); shared-todo reports no tools (surface-only) and `ui.entry_built: true`.
+4. `GET /api/plans` --- the project's plan directory (berg's own plan store, not a plugin).
+5. `GET /api/context` --- the resolved config dir, providers, and profiles as the app sees them.
 
 Keep `.env` beside `bergagents.jsonc`, out of version control.

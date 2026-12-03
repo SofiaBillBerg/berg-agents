@@ -195,6 +195,7 @@ Calling paths (two surfaces):
    - 404 for unknown plugin/tool in any state.
 
 Full conformance example: shared-todo (` plugins/SHARED-TODO.qmd`).
+That plugin is now SURFACE-ONLY — it ships the Todos panel's bundle and registers no tools, because the plan store it used to own moved into `berg_agents/plans`. So it demonstrates the `ui:` contract rather than the tool contract, and the generic dispatch above is exercised by the MCP adapter plugins (`berg-plugin-mcp-*`).
 
 ## 9. Approval, safety & hardening
 

@@ -7,7 +7,8 @@ format: html
 # Quick Start
 
 This guide gets BergAgents installed and running against a local model,
-the web UI, and the Shared-ToDo plugin, while naming every path and flag
+the web UI, and the Shared-ToDo surface plugin (the Todos panel over
+berg's own plan store), while naming every path and flag
 that is actually supported by the current code.
 
 ## 1. Prerequisites
@@ -114,8 +115,12 @@ FastAPI allows CORS from any `localhost`/`127.0.0.1` port.
 
 ## 5. Optional shared-todo bundle build
 
-The shared-todo is the reference/pilot plugin (see
-[Shared-ToDo pilot](plugins/SHARED-TODO.qmd)).
+The shared-todo is the reference/pilot for a **surface-only** plugin: it
+ships one built bundle and mounts one side panel, and registers no
+tools. The plan store behind its panel --- the tools and the Markdown
+files --- is berg's own (`berg_agents/plans`), reached at
+`POST /api/plans/tools/{tool_name}`.
+See [Shared-ToDo pilot](plugins/SHARED-TODO.qmd).
 
 ```bash
 cd berg_plugins/shared-todo
@@ -170,7 +175,11 @@ the created app for background use.
 - `http://localhost:8001/api/tools` (and web `/api/tools`) returns both
   low/high-risk tools as registered.
 - `GET http://localhost:8001/api/plugins` (in UI or curl) lists
-  `berg-plugin-shared-todo`, 10 tools, and `ui.entry_built: true`.
+  `berg-plugin-shared-todo` with no tools (surface-only) and
+  `ui.entry_built: true`.
+- `GET http://localhost:8001/api/plans` names the project's plan
+  directory; `POST /api/plans/tools/list_todo_items` returns the
+  snapshot the panel renders.
 - The `📋 Todos` button appears in the toolbar; clicking toggles both
   directions.
 - `GET http://localhost:8001/_next/...` 404s only mean the production

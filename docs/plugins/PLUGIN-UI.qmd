@@ -39,11 +39,16 @@ ui:
   label: "🧩 My Plugin"
   # Initial docked width, in pixels.
   width: 340
+  # Tool names whose completed calls in the transcript bump
+  # `refreshKey` (see below). Omit and the host falls back to the
+  # tools the plugin itself declares.
+  refresh_tools: ["my_tool"]
 ```
 
-All five keys are read by the host.
 `entry` and `export` are required
 for the surface to load; the rest are presentation.
+`refresh_tools` is the exception worth naming: declare it when your
+surface renders data written by tools it does **not** own (see below).
 
 The host exposes the resolved descriptor at `GET /api/plugins`:
 
@@ -56,6 +61,7 @@ The host exposes the resolved descriptor at `GET /api/plugins`:
     "placement": "side-panel",
     "label": "🧩 My Plugin",
     "width": 340,
+    "refresh_tools": ["my_tool"],
     "entry_url": "/berg-plugins/my-plugin/ui/dist/my-surface.js",
     "entry_built": true
   }
@@ -225,9 +231,16 @@ interface PluginSurfaceProps {
 }
 ```
 
-`refreshKey` is bumped when a tool call belonging to your plugin
-completes in the chat transcript, so the surface reflects what the
-agent just did without polling.
+`refreshKey` is bumped when a tool call matching your surface's
+declared `refresh_tools` completes in the chat transcript, so the
+surface reflects what the agent just did without polling.
+A plugin that
+both declares tools and renders them can omit the list --- the host
+falls back to counting the plugin's own tools.
+A surface-only plugin
+declares no tools, so without the list it would never refresh: that is
+why a surface rendering berg's own data (shared-todo's Todos panel
+over `berg_agents/plans`) names those tools in its manifest.
 `onCount` feeds the badge on the host's
 toolbar button.
 
@@ -265,8 +278,10 @@ export function TodoSurface({view, refreshKey, onClose}: TodoSurfaceProps) {
   const [todos, setTodos] = useState<string[]>([]);
 
   useEffect(() => {
-    // Reach the host's backend through the runtime-provided base.
-    void apiFetch("/api/plugins/berg-plugin-shared-todo/tools/list_todo_items")
+    // Reach the host's backend through the runtime-provided base. The
+    // plan store is berg's own, so a surface reads it through berg's
+    // endpoint — the plugin dispatch path is for tools a plugin owns.
+    void apiFetch("/api/plans/tools/list_todo_items")
       .then((r) => r.json())
       .then((d) => setTodos((d.todos ?? []).map((t: {title: string}) => t.title)))
       .catch(() => undefined);

@@ -192,7 +192,7 @@ run-berg-agents-web: ## Start the WHOLE app: PostgreSQL + Python backend + Next 
 # so either can be started alone when debugging one side.
 run-backend: ## Start only the Python backend (API, sessions, specialists)
 	@echo "Starting the Berg-Agents backend on port $(BERG_BACKEND_PORT)"
-	@.venv/bin/uv run berg_agents --web --reload --include-dirs=[berg_agents, plugin_system, berg_plugins/shared-todo] --debug --log-level=info --port $(BERG_BACKEND_PORT)
+	@.venv/bin/uv run berg_agents --web --reload --include-dirs=[berg_agents, plugin_system, berg_plugins/shared-todo, .berg-agents/agents, .berg-agents/bergagents.jsonc] --debug --log-level=info --port $(BERG_BACKEND_PORT)
 
 run-ui: ## Start only the Next UI (expects the backend already running)
 	@echo "Starting the Berg-Agents UI on port $(BERG_UI_PORT)"

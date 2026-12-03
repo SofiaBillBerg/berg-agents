@@ -6,11 +6,17 @@ format: html
 
 # Shared-ToDo Pilot Plugin
 
-`shared-todo` (`berg-plugin-shared-todo`) is the pilot plugin: it
-installs and runs without touching `berg-agents` source.
-It covers
-discovery, config, tools, generic tool dispatch, UI mounting, and
-cross-tab sync, so a second plugin can follow the same shape.
+`shared-todo` (`berg-plugin-shared-todo`) is the pilot for a **UI-surface
+plugin**: it installs and runs without touching `berg-agents` source,
+ships one built bundle, mounts one side panel, and registers no
+capabilities. It covers the `ui:` contract end to end, so a second
+plugin can follow the same shape.
+
+The plan the panel shows is not this plugin's. The plan store --- its
+tools, its Markdown files, its per-session directory --- is berg's own
+(`berg_agents/plans`). The pilot therefore also demonstrates the split
+the host was designed for: a surface ships with the plugin, the
+capability it presents is the host's.
 
 ## Identity
 
@@ -20,15 +26,19 @@ cross-tab sync, so a second plugin can follow the same shape.
   | Plugin ID     | `berg-plugin-shared-todo`                      |
   | Manifest      | `berg_plugins/shared-todo/plugin.yaml`         |
   | Entry         | `shared_todo.shared_todo:SharedToDoPlugin`     |
-  | Python dist   | `pyproject.toml` -> `berg-plugins` entry point |
+  | Python dist   | `pyproject.toml` -> `berg_plugins` entry point |
   | Frontend dist | `ui/dist/todo-surface.js` (built, not source)  |
+
+The entry class is deliberately inert: `on_load` accepts the load and
+does nothing, `get_capabilities()` returns `[]`. A manifest without an
+importable entry point is not a plugin at all, so the class exists only
+to satisfy discovery.
 
 ## Manifest `ui:` block
 
 Shared-ToDo was the first plugin to own its own UI.
 See [`plugins/PLUGIN-UI.qmd`](PLUGIN-UI.qmd) for the full contract.
-Its manifest
-declares:
+Its manifest declares:
 
 ```yaml
 ui:
@@ -39,18 +49,40 @@ ui:
   width: 340
 ```
 
-## Tools (10)
+The manifest is **surface-only**: identity, metadata, requirements, the
+`ui:` block, and lifecycle. It declares no `capabilities`, no
+`settings_schema`, no `session_scope` and no `toolset.roles`, and the
+plugin contributes no tools. Registering the plan store's tools from
+here would register them a second time --- once through
+`berg_agents.plans`, once through the plugin registry --- which is
+exactly the near-duplicate the project removes.
 
-Tools are ordinary Python functions exposed to the model as agent-facing
-tools, plus a `list_todo_items` helper registered as a UI capability.
-All communication between the plugin UI and the backend now goes only
-through the generic dispatch path.
+## Where the plan store lives
 
-### Todos
+  | Concern             | Where                                                       |
+  | ------------------- | ----------------------------------------------------------- |
+  | Tools               | `berg_agents/plans/tools.py`                               |
+  | Per-session binding | `berg_agents/plans/store.py` (`plan_tools(root_dir, session_id)`) |
+  | Chat turns           | `berg_agents/ui/route_handlers/chat.py`                    |
+  | Delegated runs      | `berg_agents/coordination/runs.py`                         |
 
-- `create_todo(title, description?, subtasks?)`
+A plan is the substrate the whole collaborative loop runs on, so it is
+core: the chat turn and every delegated run call
+`plan_tools(root_dir, session_id)` directly. Each tool's `todo_path` is
+bound to the session's own directory and removed from the
+model-visible schema, so a model cannot redirect the store and two
+sessions keep different plans. Plans live at
+`{config}/projects/<project-id>/todos/<session-key>/`; a session-less
+turn lands in the `_default` key.
+
+### Tools (11)
+
+Todos:
+
+- `create_todo(title, description?)`
 - `list_todos()` --- model-ready Markdown summary
 - `list_todo_items()` --- structured snapshot used by the UI
+- `list_subtasks(todo_id)` --- one todo's steps
 - `update_todo(id, title, description?, status?)`
 - `complete_todo(id)`
 - `delete_todo(id)`
@@ -68,9 +100,27 @@ checklist (`- [ ]` / `- [x]`) so hand edits stay safe.
 `update_todo` preserves existing subtasks and any notes across rewrites;
 the separate toggle tools do not.
 
-## Generic dispatch
+## Panel endpoints
 
-The host exposes one call shape:
+The host exposes the plan store's own endpoints
+(`berg_agents/ui/route_handlers/plans.py`):
+
+- `POST /api/plans/tools/{tool_name}` --- runs one plan tool against the
+  session the call names. The body is the tool's arguments; a
+  `sessionId` key is read and removed rather than passed through.
+  Returns `{"result": ...}`; 404 for an unknown tool, 400 for a call the
+  tool does not take.
+- `GET /api/plans` --- the project's plan directory, for diagnostics.
+
+Both resolve through `berg_agents.plans.store.plan_tools`, the same call
+the chat turn makes, so the panel and the model read and write one list.
+The panel bundle calls the endpoint through `BergRuntime.apiBase` and
+sends `BergRuntime.sessionId` with each request; the plugin system's
+generic dispatch is no longer in the path.
+
+## Generic dispatch (for plugins with tools)
+
+The host still exposes one plugin call shape:
 
 `POST /api/plugins/{plugin_id}/tools/{tool}` --- backend:
 
@@ -80,33 +130,32 @@ The host exposes one call shape:
 3. runs it with the project as the working directory,
 4. returns non-string results as JSON.
 
-The shared-todo UI uses only `apiFetch` against that endpoint.
-Nothing
-todo-specific remains in `berg_agents/ui/routes.py` or `schemas.py`.
+Unchanged from the general contract; it simply has no todo traffic any
+more. Nothing todo-specific remains in `berg_agents/ui/routes.py` or
+`schemas.py`.
 
 ## Config
 
-Shared-ToDo config is read from `.berg-agents/.shared_todo/config.yaml`
-(single config resolver --- see `CONFIGURATION.qmd`).
-The plugin also
-records a separate `sharedtodos/` user-data directory (three existing
-Markdown todos in this repo).
-Those files and their contents are user
-data; never delete or overwrite them as part of an installation/update.
+The surface-only manifest declares no `settings_schema`, so the plugin
+reads no config: there is nothing to load, validate, or degrade.
+`{config}/.shared_todo/config.yaml` is left over from when the plugin
+owned settings; it is user data and is not read by the plugin.
 
-If your config is empty/invalid, the plugin degrades to its schema
-defaults; discovery and capability registration still succeed.
+The `sharedtodos/` folder at the project root (existing Markdown
+todos) is likewise user data: never delete or overwrite it as part of
+an installation/update. The plan store's session-bound tools read and
+write the project's `todos/` folder, not `sharedtodos/` --- that path
+is only an unbound default.
 
 ## Capabilities registration
 
-Plugin tools are registered as `ToolCapability` entries and discovered by
-`PluginManager` inside each chat turn, plus `list_chat_plugins` for the
-UI/status badges.
-Turning the plugin OFF (through the Plugins panel)
-removes its tools from the next turn.
-New todo items created or updated
-by the plugin surface are visible to the agent on the next turn without
-a restart; the sidebar surface refreshes on `refreshKey` bumps.
+`GET /api/plugins` reports `berg-plugin-shared-todo` with an empty tool
+list: a surface-only plugin contributes nothing to the capability
+registry. The plan store's tools are registered by berg itself on every
+chat turn and delegated run, so they are present regardless of any
+plugin's enable/disable state. Turning the plugin off withholds nothing
+from the next turn (there is no tool list to withhold); the panel it
+ships is still discovered from the manifest's `ui:` block.
 
 ## UI notes
 
@@ -127,13 +176,21 @@ a restart; the sidebar surface refreshes on `refreshKey` bumps.
 2. Confirm output lands at `ui/dist/todo-surface.js` (git-ignored build
    artifact --- rebuild it with `bun run build:ui` on a fresh checkout).
 3. Start / restart the server.
-4. `GET /api/plugins` --- expect `berg-plugin-shared-todo`, 10 tools,
+4. `GET /api/plugins` --- expect `berg-plugin-shared-todo`, no tools,
    `ui.entry_built: true`.
 5. In the web UI, click **📋 Todos** --- side panel renders; toggle
    survives both directions.
 
-Quick backend check (server running):
+Quick backend checks (server running):
 
 ```sh
+# the surface plugin: discovered, no tools, bundle present
 curl -s http://localhost:8001/api/plugins | python3 -c "import json,sys; [print(p['id'], len(p.get('tools', [])), p.get('ui', {}).get('entry_built')) for p in json.load(sys.stdin)]"
+
+# where this project's plans live
+curl -s http://localhost:8001/api/plans
+
+# one plan tool, named to the session being displayed
+curl -s -X POST http://localhost:8001/api/plans/tools/list_todo_items \
+  -H 'Content-Type: application/json' -d '{ "sessionId": "" }'
 ```

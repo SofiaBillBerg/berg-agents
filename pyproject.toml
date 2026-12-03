@@ -19,6 +19,13 @@ dependencies = [] # use dependency groups
 
 [project.optional-dependencies]
 dev-usage = [
+    # berg-plugin-shared-todo is a UI SURFACE, not a capability
+    # dependency. Its Python contributes nothing: the plan store it
+    # used to own lives in `berg_agents/plans/`, and the plugin's own
+    # `get_capabilities()` returns an empty list. It is installed so the
+    # host can mount its Todos panel bundle — see `ui:` in its
+    # `plugin.yaml`. Do NOT read this line as berg depending on a plugin
+    # for planning.
     "berg-plugin-shared-todo>=0.0.1"]
 
 [build-system]
@@ -233,7 +240,7 @@ extend-ignore = ["too-many-blank-lines", # Blank-line count is the formatter's j
     "missing-blank-line-after-summary",
     "import-outside-top-level",
     "too-many-locals",
-    "too-many-statements"]
+    "too-many-statements", "verbose-log-message"]
 
 [tool.ruff.lint.isort]
 detect-same-package = true # This will allow isort to detect when imports are from the same package and group them together.
@@ -309,12 +316,18 @@ line-length = 80
     "magic-value-comparison",
     "ARG",
     "implicit-namespace-package",
-    "no-self-use"]
+    "no-self-use", "unsorted-imports"]
 "project_utils/*.py" = ["unused-import",
     "non-pep604-annotation-union",
     "non-pep604-annotation-optional",
     "non-pep585-annotation",
     "line-too-long"]
+"scripts/*.py" = ["unused-import",
+    "non-pep604-annotation-union",
+    "non-pep604-annotation-optional",
+    "non-pep585-annotation",
+    "line-too-long"]
+
 
 
 [tool.black]

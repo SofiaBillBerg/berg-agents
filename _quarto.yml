@@ -17,7 +17,7 @@ project:
     - "!.*/*.*"
     - "!notes/*.*"
     - "!apidocs/**/*.*"
-  post-render: # Moved to production profile
+  post-render:
     - "project_utils/render_readme.sh"
 website:
   title: "Berg Agents"
@@ -150,7 +150,7 @@ format:
       - LICENSE
       - docs/styles/logo/favicon.png
       - docs/visualizations/
-#  - apidocs/09
+      - apidocs/
 
 filters:
   - include-code-files

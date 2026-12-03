@@ -8,7 +8,7 @@ format: html
 
 Every plugin is a directory containing a `plugin.yaml` manifest, an importable Python entry point, and optionally a built UI bundle.
 This page documents each manifest section, the validation rules enforced by `../../plugin_system` (`PluginManifest`), and how the host turns the manifest into runtime behavior.
-Shared-todo (`berg_plugins/shared-todo/plugin.yaml`) is the conformance example throughout.
+Shared-todo (`berg_plugins/shared-todo/plugin.yaml`) is the conformance example throughout, with one standing exception: its manifest is now **surface-only** (section 8), because the plan store it used to contribute moved into berg.
 
 ## Minimal manifest
 
@@ -57,7 +57,7 @@ entry_point: "shared_todo.shared_todo:SharedToDoPlugin"
 
 `module.path:ClassName`.
 The class must be a real `BergPlugin` subclass imported from `plugin_system` --- local stubs fail validation at load.
-The module is imported from the plugin's own package (installed via the `berg-plugins` entry-point group in its `pyproject.toml`, or found on the plugin search path), never from host code.
+The module is imported from the plugin's own package (installed via the `berg_plugins` entry-point group in its `pyproject.toml`, or found on the plugin search path), never from host code.
 
 ## 4. Requirements and dependencies (optional)
 
@@ -72,6 +72,8 @@ dependencies: []
 Version conflicts and cycles raise at discovery with the offending chain named.
 
 ## 5. Capabilities (optional)
+
+Shared-todo's manifest declares **no** `capabilities` any more --- the plan store's tools are berg's own (`berg_agents/plans`), and registering them here would duplicate them. The block keeps its documented shape:
 
 ```yaml
 capabilities:
@@ -93,7 +95,7 @@ capabilities:
 ```
 
 - `type: tool` registers each named function as a `ToolCapability`.
-  Names must match the plugin's tool functions; dispatch additionally accepts each function's `__name__`, so non-model-facing helpers (like shared-todo's `list_todo_items`, registered as a UI capability rather than listed here) stay callable through the generic endpoint.
+  Names must match the plugin's tool functions; dispatch additionally accepts each function's `__name__`, so non-model-facing helpers (a UI-only snapshot function, not listed here) stay callable through the generic endpoint.
 - `risk_level` seeds the HITL default for the capability's tools.
 - The MCP adapter produces `MCPCapability` descriptors instead; they are created by the host adapter, not hand-written. Skills are NOT plugins: the harness's own `Skills` capability loads them from `BERG_AGENT_SKILLS_DIR`, so a skill declares no manifest and registers no adapter.
 
@@ -118,6 +120,7 @@ A JSON-schema subset.
 At load, `PluginManager._load_plugin_settings` runs `load_config` with these defaults, so `context.settings` is populated --- user config is never inert.
 Resolution order per key: `{config}/.{slug}/config.yaml` (flat or under `settings:`), then `plugins/<id|slug>.yaml`.
 Invalid config degrades to schema defaults; it never fails the load.
+A plugin that reads no settings (a surface-only one, like shared-todo today) declares no schema at all.
 
 Rules for authors:
 
@@ -157,6 +160,22 @@ ui:
 
 Full contract: [Plugin UI](PLUGIN-UI.qmd).
 
+### Surface-only plugins
+
+A plugin MAY be surface-only: it ships a surface and contributes no code.
+Shared-todo is the conformance example --- its manifest keeps identity,
+metadata, requirements, the `ui:` block above, and lifecycle, and
+declares nothing else: no `capabilities`, no `settings_schema`, no
+`session_scope`, no `toolset`. `SharedToDoPlugin.on_load` does nothing
+and `get_capabilities()` returns `[]`, so the host still discovers and
+mounts it by id while the capability registry learns nothing from it.
+
+The plan store behind its Todos panel is berg's own (`berg_agents/plans`),
+reached at `POST /api/plans/tools/{tool_name}` and `GET /api/plans`
+(`berg_agents/ui/route_handlers/plans.py`). The plugin system is not in
+that path at all, which is the point: core capability does not belong in
+a plugin's registry, and a surface does not need to own one to ship.
+
 ## 9. Lifecycle (optional)
 
 ```yaml
@@ -176,7 +195,8 @@ lifecycle:
    Schema violations fail the plugin with the field named --- the host keeps running.
 2. **Settings** load per section 6 before the plugin context is built.
 3. **Registration** (`PluginManager.load_all` + `enable_all`) instantiates the entry point and stores capabilities in the registry.
-4. **Chat path** (`chat_integration.py`) collects tools per turn and filters on live enabled state: `get_chat_plugin_tools`, `get_chat_plugin_state`, `set_plugin_enabled`, `list_chat_plugins` (the cheap offline check --- use it instead of booting a server in scripts).
+4. **Chat path** (`chat_integration.py`) collects tools per turn and filters on live enabled state: `get_plugin_tools_for(role, ...)` / `collect_plugin_tools(agent_role)`, `set_plugin_enabled`, `list_chat_plugins` (the cheap offline check --- use it instead of booting a server in scripts).
+   Core capability does not pass through here: the chat turn and delegated runs add berg's own plan store separately (`berg_agents.plans.plan_tools(root_dir, session_id)`), so no manifest decides whether a turn carries it.
 5. **Generic dispatch** --- `POST /api/plugins/{id}/tools/{tool}` resolves the live instance, matches by tool name or function `__name__`, runs with the project as cwd, JSON-encodes non-string returns, 404s unknown plugins/tools.
 6. **UI** --- `_resolve_ui_declaration` turns the `ui:` block into the browser-loadable descriptor; the host serves the bundle under `/berg-plugins/*` (`Cache-Control: no-cache`) and mounts it via `loadPluginSurface`.
 
@@ -184,7 +204,7 @@ lifecycle:
 
 - [ ] `id` matches `^[a-z0-9][a-z0-9-]*$`, `version` is strict semver
 - [ ] `entry_point` is `importable.module:ClassName` (no hyphens), subclassing the real `BergPlugin`
-- [ ] Every tool the plugin offers is listed under a `tool` capability (or deliberately UI-only and reachable by `__name__`)
+- [ ] Every tool the plugin offers is listed under a `tool` capability (or deliberately UI-only and reachable by `__name__`); a surface-only plugin lists none at all
 - [ ] Every setting read in code is declared in `settings_schema` with a working default; secrets marked `secret: true`
 - [ ] Adapter identity fields use `persist=True`
 - [ ] If `ui:` is declared: bundle built at `ui.entry`, React as externals, `apiBase` helper used, export name matches, `PluginSurfaceProps` accepted
