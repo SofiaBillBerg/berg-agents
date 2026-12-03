@@ -46,7 +46,6 @@ reads the same values from the ``model_dump()`` dict using the ``ollama_*`` /
 """
 
 from __future__ import annotations
-import berg_agents.config.paths
 
 import contextlib
 from functools import lru_cache

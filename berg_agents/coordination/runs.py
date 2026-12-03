@@ -88,10 +88,10 @@ async def start_agent(
     :param model_id: Model override for the agent's turn.
     :return: The run id, the handle for reporting, steering and stopping.
     """
+    from berg_agents.config.paths import project_root
     from berg_agents.core.harness import shared_harness
     from berg_agents.durable_management import conversation_store
     from berg_agents.ui.live_run import LiveRun, register
-    from berg_agents.config.paths import project_root
 
     root = str(project_root()) if project_root() is not None else "."
     root_dir = root_dir or root

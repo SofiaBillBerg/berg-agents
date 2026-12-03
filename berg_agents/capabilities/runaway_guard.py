@@ -88,6 +88,31 @@ class RunawayGuard(AbstractCapability[Any]):
         self.limit = max(1, int(limit))
         self.session_id = session_id
 
+    @classmethod
+    def from_spec(
+        cls, limit: int, session_id: str | None = None
+    ) -> RunawayGuard:
+        """Build one from a spec, which can set the LIMIT but not the session.
+
+        A spec declares what an agent SHOULD do; the session it runs in is
+        state the runtime holds, not something a user's file can know. The
+        default ``from_spec`` would have demanded it, so a spec naming
+        ``RunawayGuard`` would have needed a ``session_id`` field nobody
+        could fill honestly.
+
+        The library's own guidance for exactly this case: override
+        ``from_spec`` with the parameters a spec can set and build the
+        rest. Berg passes ``session_id`` at build time as it always did,
+        so declaring the limit in YAML changes the threshold and nothing
+        else about the wiring.
+
+        :param limit: Tool calls before the advisory reminder fires.
+        :param session_id: Session to track; berg supplies this at build
+            time, so a spec leaves it out.
+        :return: The guard, with berg's session bound when it has one.
+        """
+        return cls(limit=limit, session_id=session_id)
+
     async def before_model_request(
         self, ctx: RunContext[Any], request_context: ModelRequestContext
     ) -> ModelRequestContext:

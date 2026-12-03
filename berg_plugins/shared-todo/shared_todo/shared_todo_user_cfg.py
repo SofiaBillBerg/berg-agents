@@ -27,12 +27,10 @@ except ValueError as e:
 
 """
 
-from berg_agents.config.paths import project_root
-
 import os
-
 from pathlib import Path
 
+from berg_agents.config.paths import project_root
 
 # ----------------------------------------------------------------------
 # Load environment variables from .env

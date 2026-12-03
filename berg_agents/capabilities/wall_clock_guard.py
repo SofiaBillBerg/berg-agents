@@ -78,6 +78,20 @@ class WallClockGuard(AbstractCapability[Any]):
         #: starts (and again after the user has answered a pause).
         self._stretch_started: float | None = None
 
+    @classmethod
+    def from_spec(cls, limit_seconds: float) -> WallClockGuard:
+        """Build one from a spec, which sets the ceiling directly.
+
+        Every argument is a number a user's YAML can express, so this needs
+        no adaptation - it exists to name the field's meaning for whoever
+        writes one, because ``limit_seconds: 900`` in a file is only
+        obvious if you know it is a wall clock and not a token count.
+
+        :param limit_seconds: Wall-clock ceiling for one stretch of work.
+        :return: The guard, disarmed until a run starts.
+        """
+        return cls(limit_seconds=limit_seconds)
+
     async def before_run(self, ctx: RunContext[Any]) -> None:
         """Start the clock for this run.
 

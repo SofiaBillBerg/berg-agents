@@ -111,8 +111,19 @@ def _capability_names(agent: str) -> tuple[list[str], list[str]]:
     return sorted(declarable), sorted(as_kwargs)
 
 
-def spec_dict(agent: str) -> dict[str, Any]:
+def spec_dict(
+    agent: str, model: str = "", instructions: str | None = None
+) -> dict[str, Any]:
     """One agent as an ``AgentSpec`` dictionary.
+
+    :param agent: Roster name - a built-in or a user-installed agent's.
+    :param model: Model id to write; empty means "the configured default",
+        the same meaning an absent model id carries at build time.
+    :param instructions: Written instead of the agent's own. ``None``
+        (the default) keeps the agent's own - an empty STRING is a real
+        choice ("this agent has no instructions of its own") and is
+        preserved rather than treated as "unset".
+    :return: The dict to hand ``AgentSpec.from_dict`` / ``to_file``.
 
     An empty ``instructions`` is TRUTHFUL, not a gap: the generalist's prompt
     comes from ``settings.system_prompt`` (configuration), not from a profile,
@@ -127,9 +138,6 @@ def spec_dict(agent: str) -> dict[str, Any]:
     deps type. Those are the differences that make each agent what it is, and
     every one of them is a field ``AgentSpec`` accepts - so writing them is
     not decoration, it is the round-trip.
-
-    :param agent: Roster name - a built-in or a user-installed agent's.
-    :return: The dict to hand ``AgentSpec.from_dict`` / ``to_file``.
     """
     from berg_agents.core.harness import shared_harness
 
@@ -144,8 +152,10 @@ def spec_dict(agent: str) -> dict[str, Any]:
         # Empty means "the configured default", the same meaning an absent
         # model id carries in build_agent - so a spec authored by hand
         # resolves exactly as a build with no model_id does.
-        "model": "",
-        "instructions": (profile.instructions if profile else None) or "",
+        "model": model,
+        "instructions": instructions
+        if instructions is not None
+        else ((profile.instructions if profile else None) or ""),
         # The plain-name form: no arguments, which is all a declaration
         # carries here - an argumentful capability belongs in kwargs anyway.
         "capabilities": declarable}
@@ -281,6 +291,19 @@ def write_spec(agent: str, path: Path | str) -> Path:
     The schema is what gives a YAML editor autocompletion, so it is always
     written beside the spec unless the caller passes ``schema_path=None``.
 
+    The DECLARATIONS are only what a spec can carry: name, description,
+    model, instructions, capabilities, retries. What the agent actually
+    DOES - its own tools, the capability flags that are off, the deps and
+    output types berg supplies from Python - cannot be declared, because
+    a spec naming them would not build. So it goes in a comment header,
+    which travels with the file, is visible in any editor, and changes
+    nothing about how the agent is built.
+
+    A file without that header is the "subset" problem Sofia named:
+    the planner's export looked like the generalist's, and nothing said
+    the planner has no workspace tools and two tools of its own that no
+    spec declaration can express.
+
     :param agent: Roster name.
     :param path: Where to write the spec.
     :return: The path written, so a caller can report it.
@@ -288,6 +311,63 @@ def write_spec(agent: str, path: Path | str) -> Path:
     from pydantic_ai import AgentSpec
 
     target = Path(path)
+    # The nested destination is the documented form
+    # (``agent_specs/planner/planner.yaml``), so the folders along the way
+    # are made rather than handed back as a FileNotFoundError: the caller
+    # named a place, not a directory it had already created.
+    target.parent.mkdir(parents=True, exist_ok=True)
     spec = AgentSpec.from_dict(spec_dict(agent))
     spec.to_file(target)
+    # A header of COMMENTS, so nothing here is a declaration: the file
+    # still builds exactly as the bare declarations would, and the answer
+    # to "what does this agent actually do" is in the file rather than in
+    # a console line the user has to have kept.
+    target.write_text(
+        _describe_comment(agent) + target.read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
     return target
+
+
+def _describe_comment(agent: str) -> str:
+    """A comment header describing what the agent actually is.
+
+    Three groups, because three different things are true of a built-in
+    that a spec cannot say: the tools the agent carries of its own (Python
+    closures), the capability flags its profile switched OFF (so the
+    file's silence is a choice rather than an omission), and the deps and
+    output types berg supplies from Python rather than from the spec.
+
+    :param agent: Roster name.
+    :return: A ``#``-prefixed block, empty when there is nothing to add.
+    """
+    report = exportable(agent)
+    own_tools = report.get("own_tools") or []
+    withheld = report.get("withheld") or []
+    python_only = report.get("python_only") or {}
+    as_kwargs = report.get("as_kwargs") or []
+    if not (own_tools or withheld or python_only):
+        return ""
+    lines = ["# What this agent is, beyond what a spec file can declare:"]
+    if own_tools:
+        lines.append(
+            "#   tools of its own (Python; a spec cannot carry them): "
+            + ", ".join(own_tools)
+        )
+    if withheld:
+        lines.append(
+            "#   capability flags this agent turns OFF (its own choices): "
+            + ", ".join(withheld)
+        )
+    if python_only:
+        lines.append(
+            "#   supplied by berg from Python, not by this file: "
+            + ", ".join(f"{k}={v}" for k, v in python_only.items())
+        )
+    if as_kwargs:
+        lines.append(
+            "#   berg's assembly adds these as well (merged after the spec's): "
+            + ", ".join(as_kwargs)
+        )
+    lines.append("#")
+    return "\n".join(lines) + "\n"

@@ -881,6 +881,8 @@ def _assemble(
     # Tool search over the whole inventory: this agent holds the workspace
     # tools, every skill, the MCP servers and the ask-user surface, and a
     # keyword search tool keeps that list from riding every request whole.
+    # (Dropped from the list at construction when the spec declares a
+    # ToolSearch of its own - see _spec_declared_names.)
     if profile.tool_search:
         agent_kwargs["capabilities"].append(tool_search_capability())
     # A transient model failure (rate limit, overload, 5xx, a dropped
@@ -923,13 +925,25 @@ def _assemble(
     # A spec's own choices win over berg's defaults for the same field:
     # the spec is the source of the agent's decisions. Folded into one
     # expression so _assemble keeps a single construction site.
-    kwargs_for_construction = (
-        _drop_spec_declared(spec, agent_kwargs)
-        if spec is not None
-        else agent_kwargs
-    )
+    # One call covers both contests a spec can win against berg's kwargs:
+    # its own declared fields, and its own declared capabilities.
+    kwargs_for_construction = _apply_spec(spec, agent_kwargs)
     agent = (
-        Agent.from_spec(spec, **kwargs_for_construction)
+        # The library accepts only its own built-ins in a spec unless the
+        # caller names what else may appear there. berg's capabilities -
+        # and the library ones berg uses that are not in that built-in
+        # list - are therefore registered HERE, once, at the one place a
+        # spec is built. Without it a user's YAML naming
+        # ``RunawayGuard: {limit: 12}`` fails with "not in the provided
+        # custom_capability_types", and the file is unusable.
+        # `# type: ignore[call-overload]` because `**kwargs` cannot satisfy
+        # `from_spec`'s overloads statically - the kwargs are assembled
+        # deliberately above and every key is one the overload names.
+        Agent.from_spec(  # ty: ignore[no-matching-overload]
+            spec,
+            custom_capability_types=_spec_capability_types(),
+            **kwargs_for_construction,
+        )
         if spec is not None
         else Agent(**agent_kwargs)
     )
@@ -1017,6 +1031,144 @@ def _spec_for(agent: str | None) -> Any | None:
     except Exception as exc:  # ruff: ignore[blind-except] - naming only
         logger.debug("spec lookup for %s failed: %s", agent, exc)
     return None
+
+
+#: The capability classes a user's spec may name beyond the library's
+#: built-in declarable set.
+#:
+#: These are the LIBRARY classes berg constructs that are not in that
+#: built-in list - the documented way to make a library capability usable
+#: in a spec is exactly this parameter (see the Skills docs'
+#: ``Agent.from_file(..., custom_capability_types=[Skills])``).
+#:
+#: Two classes are deliberately ABSENT, for two different reasons:
+#:
+#: * ``SubAgents`` — its ``get_serialization_name()`` returns None, the
+#:   library stating it cannot be declared in a spec at all.
+#: * berg's own ``RunawayGuard`` / ``WallClockGuard`` /
+#:   ``DelegationApprovalGate`` — the spec registry requires
+#:   ``@dataclass`` ("All custom capability classes must be decorated with
+#:   ``@dataclass``"), and these three are plain classes with their own
+#:   ``__init__``. Registering them as-is fails at the first spec build,
+#:   so they are named here as the follow-up rather than included: making
+#:   them dataclasses means moving ``RunawayGuard``'s ``max(1, int(limit))``
+#:   clamp into ``__post_init__``, which is a behaviour change on the code
+#:   that stops a runaway tool loop.
+#:
+#: Their ``from_spec`` classmethods are still added (taking only what a
+#: spec can set, leaving ``session_id`` to berg), because that is the
+#: other half and it is independent.
+_SPEC_CAPABILITY_TYPES: tuple[type, ...] | None = None
+
+
+def _spec_capability_types() -> list[type]:
+    """The capability types a spec may name, resolved once and cached.
+
+    Imports are inside the function because ``berg_agents.agents`` is
+    imported by these modules, so a module-level import would close a
+    cycle - and because a missing optional dependency must leave the
+    rest of the list usable rather than an import error at agent build.
+
+    :return: The classes, in a stable order (the list is compared in
+        tests, and an unordered one makes a diff meaningless).
+    """
+    global _SPEC_CAPABILITY_TYPES  # ruff: ignore[global-statement] - a resolved cache
+    if _SPEC_CAPABILITY_TYPES is not None:
+        return list(_SPEC_CAPABILITY_TYPES)
+    found: list[type] = []
+    for import_path, name in (
+        ("pydantic_ai.capabilities", "ToolSearch"),
+        ("pydantic_ai_harness", "Skills"),
+        # berg's own guards are absent here until they are dataclasses —
+        # see the module comment above for exactly why, and what it costs
+        # to make them so.
+    ):
+        try:
+            module = __import__(import_path, fromlist=[name])
+            found.append(getattr(module, name))
+        except Exception as exc:  # ruff: ignore[blind-except] - optional dep
+            logger.info("spec capability %s unavailable: %s", name, exc)
+    _SPEC_CAPABILITY_TYPES = tuple(found)
+    return list(found)
+
+
+def _spec_declared_names(spec: Any) -> set[str]:
+    """The capability serialization names a user's spec declares.
+
+    Read from the spec itself rather than from a list berg keeps in step,
+    so a user's file naming ``ToolSearch: {}`` or ``Skills: {...}`` is
+    the authority on what the agent carries - and berg's own copy of the
+    same capability is then dropped, because the library rejects two
+    capabilities sharing a native tool id ("Native tool ids must be
+    unique within a capability layer"). Without this, a spec that
+    declared one of the capabilities berg also adds produced a run that
+    failed at construction with that error - the file the user wrote
+    being the thing that broke it.
+
+    :param spec: The spec being built from.
+    :return: Serialization names, empty when the spec declares none.
+    """
+    try:
+        entries = getattr(spec, "capabilities", None) or []
+    except Exception:  # ruff: ignore[blind-except] - naming only
+        return set()
+    names: set[str] = set()
+    for entry in entries:
+        if isinstance(entry, str):
+            names.add(entry)
+        elif isinstance(entry, dict):
+            names.update(str(key) for key in entry)
+    return names
+
+
+def _serialization_name(capability: Any) -> str:
+    """A capability's spec name, so berg's can be told from the user's.
+
+    :param capability: The capability instance berg is about to add.
+    :return: Its serialization name, or the class name when it declares
+        none - the library's own fallback.
+    """
+    getter = getattr(type(capability), "get_serialization_name", None)
+    return str(getter()) if callable(getter) else type(capability).__name__
+
+
+def _apply_spec(spec: Any, agent_kwargs: dict[str, Any]) -> dict[str, Any]:
+    """berg's kwargs, with the user's spec winning both of its contests.
+
+    Two things a spec declared used to lose to berg, both silently:
+
+    1. a FIELD the spec declares (``retries``, ``tool_timeout``,
+       ``model_settings``) lost to berg's kwarg, because pydantic-ai's
+       documented merge lets explicit arguments override spec fields -
+       right for a caller supplementing a spec, wrong for berg whose
+       values are only defaults for agents that declared none;
+    2. a CAPABILITY the spec declares lost to berg's own copy of the
+       same class, and the library rejects that outright: "Native tool
+       ids must be unique within a capability layer". So a user's file
+       naming ``ToolSearch`` or ``Skills`` produced a run that failed at
+       construction - the file the user wrote being the thing that broke
+       it.
+
+    Both are answered the same way: the user's spec is the source of the
+    agent's choices, and berg's value applies only where it declared
+    none.
+
+    :param spec: The spec being built from, or None.
+    :param agent_kwargs: The builder's kwargs, to be filtered.
+    :return: The kwargs, unchanged when there is no spec.
+    """
+    if spec is None:
+        return agent_kwargs
+    kwargs = _drop_spec_declared(spec, agent_kwargs)
+    declared = _spec_declared_names(spec)
+    mine = kwargs.get("capabilities")
+    if declared and isinstance(mine, list):
+        kwargs["capabilities"] = [
+            capability
+            for capability in mine
+            if _serialization_name(capability) not in declared
+        ]
+    return kwargs
 
 
 def _build_general(model_id: str | None, **kwargs: Any) -> Any:

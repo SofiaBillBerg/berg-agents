@@ -110,6 +110,15 @@ class DelegationApprovalGate(AbstractCapability[Any]):
         self.id = id
         self.enabled = enabled
 
+    @classmethod
+    def from_spec(cls, enabled: bool = True) -> DelegationApprovalGate:
+        """Build one from a spec, which sets whether the gate asks.
+
+        :param enabled: Whether a delegation pauses for approval.
+        :return: The gate.
+        """
+        return cls(enabled=enabled)
+
     async def before_tool_execute(
         self,
         ctx: RunContext[Any],

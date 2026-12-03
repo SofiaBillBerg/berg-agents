@@ -35,14 +35,12 @@ plugin system and berg_agents, never the reverse.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 import inspect
 import logging
-
-from collections.abc import Iterable
 from pathlib import Path
 from types import FunctionType
 from typing import Any
-
 
 logger = logging.getLogger(__name__)
 
