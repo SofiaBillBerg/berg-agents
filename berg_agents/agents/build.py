@@ -272,6 +272,9 @@ def build_agent(
     :param complexity: Drives tier selection for an agent that resolves its
         model from a complexity tier - used when no ``model_id`` is named.
     :param root_dir: Workspace root the agent's file tools bind to.
+    :param active_agent: The agent the user has chosen to run as, which
+        will be used to configure the agent's behavior.
+    :param active_agent_description: The description of the agent the user has chosen to run as.
     :param session_id: The session this agent runs as. NOT optional for a
         coordinated run: the session-scoped capabilities - the runaway
         guard's counters, coordination's inbox - are per session, so the id

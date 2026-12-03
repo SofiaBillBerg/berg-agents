@@ -91,6 +91,10 @@ async def start_agent(
     from berg_agents.core.harness import shared_harness
     from berg_agents.durable_management import conversation_store
     from berg_agents.ui.live_run import LiveRun, register
+    from berg_agents.config.paths import project_root
+
+    root = str(project_root()) if project_root() is not None else "."
+    root_dir = root_dir or root
 
     registry = shared_harness()
     if agent not in _delegable_agents(registry):

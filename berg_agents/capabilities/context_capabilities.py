@@ -831,6 +831,11 @@ def build_context_capabilities(
     persistence/search.
 
     :param root_dir: Explicit project root.
+    :param model_id: The model the agent runs on. Its DECLARED context
+        window (``providers.<name>.models.<id>.limit.context``) becomes
+        the authoritative window for the fraction triggers, so a
+        deployment the harness cannot read a window from still compacts
+        against a real number instead of a global guess.
     :return: Ready-to-attach capability list (possibly empty).
     """
     capabilities: list[Any] = []

@@ -52,6 +52,7 @@ agent-deps = [
     "cachetools==7.2.8",
     "click>=8.5.0",
     "cryptography>=50.0.2",
+    "dotenv>=0.9.9",
     "fasta2a[pydantic-ai]>=2.1.1",
     "fastapi[standard]>=0.165.0",
     "fastmcp-slim==4.2.0a1",

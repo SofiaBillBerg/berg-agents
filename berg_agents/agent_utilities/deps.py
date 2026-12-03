@@ -37,6 +37,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any
+from berg_agents.config.paths import project_root
 
 
 @dataclass
@@ -67,7 +68,7 @@ class AgentDeps:
             here, never from the model's prose.
     """
 
-    workspace_root: str = "."
+    workspace_root: str = str(project_root())
     #: The model THIS conversation recorded, read per request step by the
     #: agent's ``SelectModel``. Empty means the configured default, so a
     #: run that carries no choice behaves exactly as it did before.

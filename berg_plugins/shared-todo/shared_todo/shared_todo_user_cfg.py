@@ -27,25 +27,25 @@ except ValueError as e:
 
 """
 
+from berg_agents.config.paths import project_root
+
 import os
 
 from pathlib import Path
 
 
 # ----------------------------------------------------------------------
-# Load environment variables from .env (if python-dotenv is installed)
+# Load environment variables from .env
 # ----------------------------------------------------------------------
-try:
-    from dotenv import load_dotenv
+from dotenv import load_dotenv
 
+try:
     # Load .env from the current working directory (usually the project root)
     load_dotenv()
-except ImportError:
-    # python-dotenv not installed – proceed without it; the user must
-    # ensure the required vars are already in os.environ.
-    pass
-
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+except Exception as e:
+    print(f"Warning: Failed to load .env file: {e}")
+# PROJECT_ROOT = Path(__file__).resolve().parent.parent
+PROJECT_ROOT = project_root()
 # Allow overriding the config file location via env var
 CONFIG_PATH_ENV = os.getenv("SH_TODO_CONFIG_PATH")
 DEFAULT_CONFIG_PATH = (

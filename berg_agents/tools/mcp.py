@@ -888,9 +888,9 @@ def load_mcp_server_configs(
 
         path = _Path(raw)
         if not path.is_absolute():
-            from berg_agents.config.settings import PROJECT_ROOT
+            from berg_agents.config.paths import project_root
 
-            path = PROJECT_ROOT / path
+            path = project_root() / path
         if path.is_file():
             try:
                 with path.open(encoding="utf-8") as fp:

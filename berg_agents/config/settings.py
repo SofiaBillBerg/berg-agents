@@ -46,6 +46,7 @@ reads the same values from the ``model_dump()`` dict using the ``ollama_*`` /
 """
 
 from __future__ import annotations
+import berg_agents.config.paths
 
 import contextlib
 from functools import lru_cache
@@ -62,6 +63,13 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from pydantic_settings.sources import PydanticBaseSettingsSource
 from pydantic_settings.sources.providers.json import JsonConfigSettingsSource
 from pydantic_settings.sources.providers.yaml import YamlConfigSettingsSource
+
+if TYPE_CHECKING:
+    from importlib.abc import Traversable
+#: Project root (parent of the ``berg_agents`` package), where ``.env`` lives.
+# Repo root (parent of the ``berg_agents`` package), where ``.env`` and
+# ``.berg-agents/`` live.
+REPO_ROOT = project_root()
 
 #: Matches ``${env:VAR}`` or ``${VAR}`` placeholders for env substitution.
 _ENV_PLACEHOLDER_RE = re.compile(r"\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)}")
@@ -87,7 +95,7 @@ def _load_substitution_env() -> dict[str, str]:
     """
     dotenv_vars = {
         k: v
-        for k, v in (dotenv_values(PROJECT_ROOT / ".env") or {}).items()
+        for k, v in (dotenv_values(project_root() / ".env") or {}).items()
         if v is not None
     }
     env: dict[str, str] = dict(dotenv_vars)
@@ -152,21 +160,13 @@ def ensure_env_loaded() -> None:
     Safe to call repeatedly; variables that are already set
     (by the environment or a previous call) are left alone.
     """
-    load_dotenv(PROJECT_ROOT / ".env", override=False)
+    load_dotenv(project_root() / ".env", override=False)
     if "OLLAMA_BASE_URL" not in os.environ:
         scheme = os.environ.get("BERG_AGENT_OLLAMA_SCHEME", "http")
         host = os.environ.get("BERG_AGENT_OLLAMA_HOST", "localhost")
         port = os.environ.get("BERG_AGENT_OLLAMA_PORT", "11434")
         os.environ.setdefault("OLLAMA_BASE_URL", f"{scheme}://{host}:{port}")
 
-
-if TYPE_CHECKING:
-    from importlib.abc import Traversable
-#: Project root (parent of the ``berg_agents`` package), where ``.env`` lives.
-# Repo root (parent of the ``berg_agents`` package), where ``.env`` and
-# ``.berg-agents/`` live.  ``settings.py`` sits at ``berg_agents/config/settings.py``,
-# so the root is three parents up.
-PROJECT_ROOT = project_root()
 
 #: The workspace tool inventory, with each tool's EXACT parameter names.
 #
@@ -421,7 +421,7 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(
         env_prefix="BERG_AGENT_",
-        env_file=PROJECT_ROOT / ".env",
+        env_file=project_root() / ".env",
         env_file_encoding="utf-8",
         extra="allow",
         # Config dir resolved by the shared rule (env var →
@@ -481,7 +481,7 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     max_execution_time: int = 5000
     max_iterations: int = 50
-    root_dir: str = "."
+    root_dir: str = str(project_root()) if project_root() is not None else "."
     system_prompt: str = DEFAULT_SYSTEM_PROMPT
     verbose: bool = True
 
