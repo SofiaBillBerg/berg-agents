@@ -148,6 +148,7 @@ class PluginDiscovery:
     """Plugin discovery coordinator."""
 
     def __init__(self, config: dict[str, Any] | None = None) -> None:
+        """Initialize the discovery process with optional configuration."""
         config = config or {}
         self.plugin_dir = Path(config.get("plugin_dir", ".berg-agents/plugins"))
         self.cache_dir = Path(config.get("cache_dir", ".cache/plugins"))
@@ -186,7 +187,7 @@ class PluginDiscovery:
                 discovered.extend(result)
 
         # Deduplicate by plugin_id (priority order)
-        seen = {}
+        seen: dict[str, PluginMetadata] = {}
         for plugin in discovered:
             if plugin.id not in seen:
                 seen[plugin.id] = plugin
@@ -205,7 +206,7 @@ class PluginDiscovery:
 
     async def _discover_packages(self) -> list[PluginMetadata]:
         """Discover installed package plugins."""
-        discovered = []
+        discovered: list[PluginMetadata] = []
         for ep in entry_points(group="berg_plugins"):
             try:
                 plugin_class = ep.load()
@@ -223,7 +224,7 @@ class PluginDiscovery:
 
     async def _scan_directory(self, directory: Path) -> list[PluginMetadata]:
         """Scan directory for plugin manifests."""
-        discovered = []
+        discovered: list[PluginMetadata] = []
         for item in directory.iterdir():
             if not item.is_dir():
                 continue

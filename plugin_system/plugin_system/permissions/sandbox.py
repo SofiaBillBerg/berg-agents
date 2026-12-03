@@ -49,6 +49,7 @@ class ProcessSandbox:
     """Run plugin in isolated process."""
 
     def __init__(self, plugin_id: str, permissions: set[Permission]) -> None:
+        """Initialize process sandbox."""
         self.plugin_id = plugin_id
         self.permissions = permissions
         self.process: asyncio.subprocess.Process | None = None
@@ -129,6 +130,7 @@ class ContainerSandbox:
     """Run plugin in Docker/Podman container."""
 
     def __init__(self, plugin_id: str, permissions: set[Permission]) -> None:
+        """Initialize container sandbox."""
         self.plugin_id = plugin_id
         self.permissions = permissions
         self.container_id: str | None = None

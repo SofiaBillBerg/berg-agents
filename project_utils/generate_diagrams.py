@@ -26,13 +26,11 @@ as well as a high-level overview of each package.
 """
 
 import ast
-import os
-
 from ast import AST
 from collections import defaultdict
+import os
 from pathlib import Path
 from typing import Any, TypedDict
-
 
 MERMAID_THEME_FLOWCHART = """
     %% Plasma Pastel Theme Configuration %%
@@ -59,6 +57,8 @@ IGNORED_DIRS = {
 
 
 class PackageConfig(TypedDict):
+    """Configuration for a Python package."""
+
     name: str
     path: Path
 
@@ -74,7 +74,7 @@ def sanitize_id(name: str) -> str:
     return name.replace("-", "_").replace(".", "_")
 
 
-def parse_python_components(
+def parse_python_components(  # ruff: ignore[complex-structure]
     file_path: Path, source_dir: Path, pkg_name: str
 ) -> list[dict[str, Any]]:  # ruff: ignore[complex-structure]
     """Parse a Python file and extract classes, functions, and their relationships."""
@@ -178,7 +178,7 @@ def process_package(pkg_name: str, source_dir: Path, output_dir: Path) -> None: 
                 all_components.extend(comps)
 
     if not all_components:
-        print(f"ℹ️ No Python components found in '{pkg_name}'.")
+        print(f"No Python components found in '{pkg_name}'.")
         return
 
     known_entities = {c["name"]: c["submodule"] for c in all_components}

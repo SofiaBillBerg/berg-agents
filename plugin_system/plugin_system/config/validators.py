@@ -32,6 +32,7 @@ class ConfigValidator:
     """Custom configuration validators."""
 
     def __init__(self) -> None:
+        """Initialize the validator registry."""
         self.validators: dict[str, Callable] = {}
 
     def register(self, name: str, validator: Callable) -> None:

@@ -61,6 +61,7 @@ class PluginContext:
         logger: Any,
         settings: dict[str, Any],
     ) -> None:
+        """Initialize the plugin context."""
         self.plugin_id = plugin_id
         self.plugin_version = plugin_version
         self.plugin_dir = plugin_dir

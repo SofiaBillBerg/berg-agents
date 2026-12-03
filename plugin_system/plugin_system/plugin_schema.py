@@ -16,6 +16,7 @@
 #
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://gnu.org/licenses/agpl-3.0.html>.
+"""Plugin schema definitions."""
 
 from pathlib import Path
 from typing import Any, Literal

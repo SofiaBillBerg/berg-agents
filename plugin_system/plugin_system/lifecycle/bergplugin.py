@@ -44,26 +44,78 @@ class BergPlugin(ABC):
 
     # === Lifecycle Hooks ===
 
+    # ONE hook is abstract, and it is the one every plugin genuinely owes:
+    # a plugin that cannot initialise cannot be enabled, and loading is
+    # where it reads its settings. The rest are OPTIONAL, with real
+    # defaults below.
+    #
+    # They were all `@abstractmethod` for a while, which is the wrong
+    # tool for a lint complaint: ruff's `empty-method-without-abstract-
+    # decorator` fires on an empty hook in an abstract base, and adding
+    # the decorator silences it — at the price of forcing EVERY plugin to
+    # declare hooks most plugins have no work for. That took all seven
+    # in-tree plugins down at once with `Can't instantiate abstract
+    # class ... without an implementation for ...`. A body is the
+    # correct answer to "this method is empty": it is observable, and a
+    # subclass overrides only the transitions it cares about.
+
     @abstractmethod
     async def on_load(self, context: PluginContext) -> None:
-        """Called when plugin is loaded."""
+        """Read settings and prepare. Called before the plugin is enabled.
+
+        :param context: The plugin context carrying its settings.
+        """
 
     async def on_enable(self, context: PluginContext) -> None:
-        """Called when plugin is enabled."""
+        """Called when the plugin is enabled. Optional.
+
+        The default records the transition — a lifecycle a plugin never
+        logs is one nobody can reconstruct afterwards, and a plugin that
+        cares overrides this.
+
+        :param context: The plugin context.
+        """
+        logger.debug("Plugin %s enabled", self._plugin_id)
 
     async def on_disable(self, context: PluginContext) -> None:
-        """Called when plugin is disabled."""
+        """Called when the plugin is disabled. Optional.
+
+        :param context: The plugin context.
+        """
+        logger.debug("Plugin %s disabled", self._plugin_id)
 
     async def on_unload(self, context: PluginContext) -> None:
-        """Called when plugin is unloaded."""
+        """Called when the plugin is unloaded. Optional.
+
+        :param context: The plugin context.
+        """
+        logger.debug("Plugin %s unloaded", self._plugin_id)
 
     async def on_error(self, context: PluginContext, error: Exception) -> None:
-        """Called when plugin encounters an error."""
+        """Called when the plugin raises. Optional, and logged by default.
+
+        Error is the one transition worth more than a debug line, so the
+        default reports it; a plugin that owns recovery overrides this.
+
+        :param context: The plugin context.
+        :param error: The failure the manager caught.
+        """
+        logger.error(
+            "Plugin %s encountered an error: %s", self._plugin_id, error
+        )
 
     async def on_config_change(
         self, context: PluginContext, new_config: dict[str, Any]
     ) -> None:
-        """Called when plugin configuration changes."""
+        """Called when the plugin's configuration changes. Optional.
+
+        The default records it; a plugin whose behaviour depends on the
+        new values re-reads them, which is the only reason to override.
+
+        :param context: The plugin context.
+        :param new_config: The plugin's new settings.
+        """
+        logger.debug("Plugin %s configuration changed", self._plugin_id)
 
     async def health_check(self, context: PluginContext) -> Any:  # ruff: ignore[no-self-use]
         """Check plugin health.

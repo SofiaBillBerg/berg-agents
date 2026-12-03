@@ -65,6 +65,7 @@ class PluginLifecycleEvent(Event):
     version: str = "version"
 
     def __post_init__(self) -> None:
+        """Update event data with plugin lifecycle details."""
         self.data["plugin_id"] = self.plugin_id
         self.data["version"] = self.version
 
@@ -78,6 +79,7 @@ class AgentTaskEvent(Event):
     description: str = "description"
 
     def __post_init__(self) -> None:
+        """Initialize the agent task event."""
         self.data.update({
             "task_id": self.task_id,
             "agent_name": self.agent_name,
@@ -94,6 +96,7 @@ class ToolCallEvent(Event):
     error: str | None = None
 
     def __post_init__(self) -> None:
+        """Update event data with tool call details."""
         self.data.update({
             "tool_name": self.tool_name,
             "args": self.args,

@@ -16,8 +16,7 @@
 #
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://gnu.org/licenses/agpl-3.0.html>.
-
-# Runtime health monitoring
+"""Runtime health monitoring."""
 
 import asyncio
 import contextlib
@@ -35,6 +34,7 @@ class HealthMonitor:
     def __init__(
         self, lifecycle: PluginLifecycle, interval: float = 60.0
     ) -> None:
+        """Initialize health monitor with lifecycle and interval."""
         self.lifecycle = lifecycle
         self.interval = interval
         self.task: asyncio.Task | None = None

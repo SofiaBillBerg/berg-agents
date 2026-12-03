@@ -66,6 +66,7 @@ class SecretStore:
     """Encrypted storage for plugin secrets."""
 
     def __init__(self, key_file: Path) -> None:
+        """Initialize the secret store with a key file."""
         self.key_file = key_file
         self._cipher = self._load_or_create_key()
 

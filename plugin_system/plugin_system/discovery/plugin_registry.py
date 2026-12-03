@@ -42,6 +42,7 @@ class PluginRegistry:
     """Central plugin registry."""
 
     def __init__(self) -> None:
+        """Initialize the plugin registry."""
         self._plugins: dict[str, PluginEntry] = {}
         self._capabilities: dict[str, list[PluginCapability]] = {}
         self._lock = asyncio.Lock()
@@ -110,7 +111,7 @@ class PluginRegistry:
 
         return caps
 
-    async def unregister(self, plugin_id) -> None:
+    async def unregister(self, plugin_id: str) -> None:
         """Unregister a plugin."""
         async with self._lock:
             if plugin_id in self._plugins:

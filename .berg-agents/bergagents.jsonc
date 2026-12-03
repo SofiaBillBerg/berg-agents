@@ -1,18 +1,18 @@
 {
   //# BergAgents Configuration file (JSONC format, comments allowed).
-  "BERG_AGENT_OPENAI_API_KEY": "${env:BERG_AGENT_OPENAI_API_KEY}",
-  "BERG_AGENT_OPENAI_MODEL": "${env:BERG_AGENT_OPENAI_MODEL}",
-  "BERG_AGENT_OPENAI_BASE_URL": "${env:BERG_AGENT_OPENAI_BASE_URL}",
-  "BERG_AGENT_OLLAMA_SCHEME": "${env:BERG_AGENT_OLLAMA_SCHEME}",
-  "BERG_AGENT_OLLAMA_HOST": "${env:BERG_AGENT_OLLAMA_HOST}",
-  "BERG_AGENT_OLLAMA_PORT": "${env:BERG_AGENT_OLLAMA_PORT}",
-  "BERG_AGENT_OLLAMA_MODEL": "${env:BERG_AGENT_OLLAMA_MODEL}",
-  "BERG_AGENT_TEMPERATURE": 0.7,
-  "BERG_AGENT_STREAM": true,
-  "BERG_AGENT_ROOT_DIR": "${env:BERG_AGENT_ROOT_DIR}",
-  "BERG_AGENT_VERBOSE": true,
   "BERG_AGENT_LOG_LEVEL": "info",
   "BERG_AGENT_MCP_SERVERS": ".berg-agents/mcp.json",
+  "BERG_AGENT_OLLAMA_HOST": "${env:BERG_AGENT_OLLAMA_HOST}",
+  "BERG_AGENT_OLLAMA_MODEL": "${env:BERG_AGENT_OLLAMA_MODEL}",
+  "BERG_AGENT_OLLAMA_PORT": "${env:BERG_AGENT_OLLAMA_PORT}",
+  "BERG_AGENT_OLLAMA_SCHEME": "${env:BERG_AGENT_OLLAMA_SCHEME}",
+  "BERG_AGENT_OPENAI_API_KEY": "${env:BERG_AGENT_OPENAI_API_KEY}",
+  "BERG_AGENT_OPENAI_BASE_URL": "${env:BERG_AGENT_OPENAI_BASE_URL}",
+  "BERG_AGENT_OPENAI_MODEL": "${env:BERG_AGENT_OPENAI_MODEL}",
+  "BERG_AGENT_ROOT_DIR": "${env:BERG_AGENT_ROOT_DIR}",
+  "BERG_AGENT_STREAM": true,
+  "BERG_AGENT_TEMPERATURE": 0.7,
+  "BERG_AGENT_VERBOSE": true,
   //# BergAgents skills: JSON array of paths (or [path, label] pairs) to
   //# SKILL.md directories, loaded progressively by the harness.
   //# Paths must live under the mounted workspace (BERG_AGENT_ROOT_DIR).
@@ -24,7 +24,7 @@
   //# ["ollama", "duckduckgo", "direct"].
   "BERG_AGENT_WEB_SEARCH_BACKENDS": "[\"ollama\", \"duckduckgo\", \"direct\"]",
   //# BergAgents memory: JSON array of AGENTS.md file paths, always loaded.
-  "BERG_AGENT_MEMORY": "[ \"AGENTS.md\"]",
+  "BERG_AGENT_MEMORY": "[ \"AGENTS.md\", \".berg-agents/memory/MEMORY.md\" ]",
   "BERG_AGENT_PLUGINS": "[\"./.shared_todo/\"]",
   //# BergAgents todo list: when true (default) the agent gets a write_todos
   //# tool to maintain a structured task list during execution.
@@ -40,10 +40,10 @@
   //# the backend ("openai" or "ollama"). When "ollama" is selected, the
   //# harness transparently routes to ChatOpenAI against http://localhost:11434/v1.
   //# Example: "BERG_AGENT_PROVIDER": "openai"
-  "BERG_AGENT_PROVIDER": "ollama",
+ // "BERG_AGENT_PROVIDER": "ollama",
   //# Optional explicit base URL for OpenAI-compatible endpoints.
   //# When unset, the provider's default applies (OpenAI: https://api.openai.com/v1).
-  "BERG_AGENT_BASE_URL": "${env:BERG_AGENT_BASE_URL}",
+  // "BERG_AGENT_BASE_URL": "${env:BERG_AGENT_BASE_URL}",
   //# Optional explicit model name override.
   //"BERG_AGENT_MODEL": "${env:BERG_AGENT_MODEL}",
 
@@ -56,47 +56,90 @@
   //# startup model; when omitted the first declared model is used.
   //# ---------------------------------------------------------------------------
   "providers": {
-    "unsloth": {
+    "logfare": {
       "npm": "@ai-sdk/openai-compatible",
       "options": {
-        "baseURL": "${env:BERG_AGENT_UNSLOTH_BASE_URL}",
-        "apiKey": "${env:BERG_AGENT_UNSLOTH_API_KEY}",
-        "timeout": 120000
+        "baseURL": "${env:BERG_AGENT_LOGFARE_BASE_URL}",
+        "apiKey": "${env:BERG_AGENT_LOGFARE_API_KEY}"
       },
       "models": {
-        "mradermacher/qwen3-14b-code-reasoning-conversational-GGUF:Q6_K": {
-          "name": "mradermacher/qwen3-14b-code-reasoning-conversational-GGUF:Q6_K"
+        "deepseek-v4.1-flash-1017": {
+          "name": "deepseek-v4.1-flash-1017",
+          "limit": {
+            "context": 1048576,
+            "output": 943718
+          }
         },
-        "lainlives/Qwen3-Coder-30B-A3B-Instruct_Pruned_REAP-15B-A3B-SafeTensors-Q5_0-GGUF:q5_0": {
-          "name": "lainlives/Qwen3-Coder-30B-A3B-Instruct_Pruned_REAP-15B-A3B-SafeTensors-Q5_0-GGUF:q5_0"
+        "economy/kimi-k3.1-pro": {
+          "name": "economy/kimi-k3.1-pro",
+          "limit": {
+            "context": 1048576,
+            "output": 943718
+          }
         },
-        "unsloth/Devstral-Small-2-24B-Instruct-2512-GGUF:UD-IQ3_XXS": {
-          "name": "unsloth/Devstral-Small-2-24B-Instruct-2512-GGUF:UD-IQ3_XXS"
+        "gemma-4-26b": {
+          "name": "gemma-4-26b",
+          "limit": {
+            "context": 256000,
+            "output": 235929
+          }
         },
-        "unsloth/LFM2.5-24B-A2B-GGUF:UD-Q3_K_XL": {
-          "name": "unsloth/LFM2.5-24B-A2B-GGUF:UD-Q3_K_XL"
+        "gemma-4-31b-it": {
+          "name": "gemma-4-31b-it",
+          "limit": {
+            "context": 262144,
+            "output": 16384
+          }
         },
-        "yuxinlu1/gemma-4-12B-agentic-fable5-composer2.5-v2-3.5x-tau2-GGUF:Q6_K": {
-          "name": "yuxinlu1/gemma-4-12B-agentic-fable5-composer2.5-v2-3.5x-tau2-GGUF:Q6_K"
+        "glm-5.2": {
+          "name": "glm-5.2",
+          "limit": {
+            "context": 1048576,
+            "output": 943718
+          }
         },
-        "mudler/Qwen3.8-27B-APEX-GGUF:Qwen3.8-27B-APEX-I-Nano": {
-          "name": "mudler/Qwen3.8-27B-APEX-GGUF:Qwen3.8-27B-APEX-I-Nano"
+        "glm-5.3": {
+          "name": "glm-5.3",
+          "limit": {
+            "context": 262144,
+            "output": 943718
+          }
         },
-        "sigmanih/mistralai-Devstral-Small-2-24B-Instruct-2512-GGUF-Q4_K_M:Q4_K_M": {
-          "name": "sigmanih/mistralai-Devstral-Small-2-24B-Instruct-2512-GGUF-Q4_K_M:Q4_K_M"
+        "glm-5.3-flash": {
+          "name": "glm-5.3-flash",
+          "limit": {
+            "context": 1048576,
+            "output": 943717
+          }
         },
-        "mradermacher/Muse-Glimmer-30B-Hermes-Agentic-i1-GGUF:IQ3_M": {
-          "name": "mradermacher/Muse-Glimmer-30B-Hermes-Agentic-i1-GGUF:IQ3_M"
+        "kimi-k2.6": {
+          "name": "kimi-k2.6",
+          "limit": {
+            "context": 262144,
+            "output": 235929
+          }
         },
-        "unsloth/Qwen-AgentWorld-35B-A3B-GGUF:UD-IQ2_M": {
-          "name": "unsloth/Qwen-AgentWorld-35B-A3B-GGUF:UD-IQ2_M"
+        "kimi-k2.7-code": {
+          "name": "kimi-k2.7-code",
+          "limit": {
+            "context": 262144,
+            "output": 235929
+          }
+        },
+        "logfare/auto": {
+          "name": "logfare/auto",
+          "limit": {
+            "context": 256000,
+            "output": 235929
+          }
+        },
+        "qwen-3.8-27b": {
+          "name": "qwen-3.8-27b",
+          "limit": {
+            "context": 262144,
+            "output": 235929
+          }
         }
-        //        "unsloth/Jan-nano-128k-GGUF:Q8_0S": {
-        //          "name": "unsloth/Jan-nano-128k-GGUF:Q8_0"
-        //        },
-        //        "unsloth/LFM2.5-8B-A1B-GGUF:UD-IQ4_NL": {
-        //          "name": "unsloth/LFM2.5-8B-A1B-GGUF:UD-IQ4_NL"
-        //        }
       }
     },
     "ollama": {
@@ -110,11 +153,11 @@
         "bonsai-2:9b": {
           "name": "bonsai-2:9b"
         },
-        "ornith:9b-q4_K_M": {
-          "name": "ornith:9b-q4_K_M"
-        },
         "byczech/qwen3.6-16G-UD-IQ3_S:35b": {
           "name": "byczech/qwen3.6-16G-UD-IQ3_S:35b"
+        },
+        "gemma4:12b": {
+          "name": "gemma4:12b"
         },
         "hf.co/IsValorum/Qwen3.8-27B-VAL-APEX-I-MiniPlus-V3-GGUF": {
           "name": "hf.co/IsValorum/Qwen3.8-27B-VAL-APEX-I-MiniPlus-V3-GGUF"
@@ -122,11 +165,99 @@
         "hf.co/JackAgentLead/Jack-3.8-27B-Coder-16GB-VRAM:latest": {
           "name": "Jack-3.8-27B-Coder"
         },
+        "ornith:9b-q4_K_M": {
+          "name": "ornith:9b-q4_K_M"
+        },
         "ssfdre38/gemma4-turbo:latest": {
           "name": "ssfdre38/gemma4-turbo:latest"
+        }
+      }
+    },
+    "omniroute": {
+      "name": "omniroute",
+      "npm": "@ai-sdk/openai-compatible",
+      "options": {
+        "baseURL": "${env:BERG_AGENT_OMNIROUTE_BASE_URL}",
+        "apiKey": "${env:BERG_AGENT_OMNIROUTE_API_KEY}",
+        "timeout": 120000
+      },
+      "models": {
+        "auto/best-free": {
+          "name": "auto/best-free",
+          "limit": {
+            "context": 256000,
+            "output": 235929
+          }
         },
-        "gemma4:12b": {
-          "name": "gemma4:12b"
+        "llmkiwi/auto": {
+          "name": "llmkiwi/auto",
+          "limit": {
+            "context": 256000,
+            "output": 235929
+          }
+        },
+        "logfare/logfare/auto": {
+          "name": "logfare/logfare/auto",
+          "limit": {
+            "context": 256000,
+            "output": 235929
+          }
+        },
+        "sofia/base-free-stack": {
+          "name": "sofia/base-free-stack",
+          "limit": {
+            "context": 256000,
+            "output": 235929
+          }
+        },
+        "sofia/best-free": {
+          "name": "sofia/best-free",
+          "limit": {
+            "context": 256000,
+            "output": 235929
+          }
+        },
+        "sofia/coding-free": {
+          "name": "sofia/coding-free",
+          "limit": {
+            "context": 256000,
+            "output": 235929
+          }
+        },
+        "sofia/free-routing": {
+          "name": "sofia/free-routing",
+          "limit": {
+            "context": 256000,
+            "output": 235929
+          }
+        },
+        "sofia/free-stack": {
+          "name": "sofia/free-stack",
+          "limit": {
+            "context": 256000,
+            "output": 235929
+          }
+        },
+        "sofia/free-stack-route": {
+          "name": "sofia/free-stack-route",
+          "limit": {
+            "context": 256000,
+            "output": 235929
+          }
+        },
+        "sofia/logfare": {
+          "name": "sofia/logfare",
+          "limit": {
+            "context": 256000,
+            "output": 235929
+          }
+        },
+        "sofia/nvidia-nim": {
+          "name": "sofia/nvidia-nim",
+          "limit": {
+            "context": 256000,
+            "output": 235929
+          }
         }
       }
     },
@@ -151,178 +282,47 @@
         }
       }
     },
-    "omniroute": {
-      "name": "omniroute",
+    "unsloth": {
       "npm": "@ai-sdk/openai-compatible",
       "options": {
-        "baseURL": "${env:BERG_AGENT_OMNIROUTE_BASE_URL}",
-        "apiKey": "${env:BERG_AGENT_OMNIROUTE_API_KEY}",
+        "baseURL": "${env:BERG_AGENT_UNSLOTH_BASE_URL}",
+        "apiKey": "${env:BERG_AGENT_UNSLOTH_API_KEY}",
         "timeout": 120000
       },
       "models": {
-        "sofia/free-stack-route": {
-          "name": "sofia/free-stack-route",
-          "limit": {
-            "context": 256000,
-            "output": 235929
-          }
+        "lainlives/Qwen3-Coder-30B-A3B-Instruct_Pruned_REAP-15B-A3B-SafeTensors-Q5_0-GGUF:q5_0": {
+          "name": "lainlives/Qwen3-Coder-30B-A3B-Instruct_Pruned_REAP-15B-A3B-SafeTensors-Q5_0-GGUF:q5_0"
         },
-        "sofia/free-routing": {
-          "name": "sofia/free-routing",
-          "limit": {
-            "context": 256000,
-            "output": 235929
-          }
+        "mradermacher/Muse-Glimmer-30B-Hermes-Agentic-i1-GGUF:IQ3_M": {
+          "name": "mradermacher/Muse-Glimmer-30B-Hermes-Agentic-i1-GGUF:IQ3_M"
         },
-        "auto/best-free": {
-          "name": "auto/best-free",
-          "limit": {
-            "context": 256000,
-            "output": 235929
-          }
+        "mradermacher/qwen3-14b-code-reasoning-conversational-GGUF:Q6_K": {
+          "name": "mradermacher/qwen3-14b-code-reasoning-conversational-GGUF:Q6_K"
         },
-        "logfare/logfare/auto": {
-          "name": "logfare/logfare/auto",
-          "limit": {
-            "context": 256000,
-            "output": 235929
-          }
+        "mudler/Qwen3.8-27B-APEX-GGUF:Qwen3.8-27B-APEX-I-Nano": {
+          "name": "mudler/Qwen3.8-27B-APEX-GGUF:Qwen3.8-27B-APEX-I-Nano"
         },
-        "llmkiwi/auto": {
-          "name": "llmkiwi/auto",
-          "limit": {
-            "context": 256000,
-            "output": 235929
-          }
+        "sigmanih/mistralai-Devstral-Small-2-24B-Instruct-2512-GGUF-Q4_K_M:Q4_K_M": {
+          "name": "sigmanih/mistralai-Devstral-Small-2-24B-Instruct-2512-GGUF-Q4_K_M:Q4_K_M"
         },
-        "sofia/free-stack": {
-          "name": "sofia/free-stack",
-          "limit": {
-            "context": 256000,
-            "output": 235929
-          }
+        "unsloth/Devstral-Small-2-24B-Instruct-2512-GGUF:UD-IQ3_XXS": {
+          "name": "unsloth/Devstral-Small-2-24B-Instruct-2512-GGUF:UD-IQ3_XXS"
         },
-        "sofia/base-free-stack": {
-          "name": "sofia/base-free-stack",
-          "limit": {
-            "context": 256000,
-            "output": 235929
-          }
+        "unsloth/LFM2.5-24B-A2B-GGUF:UD-Q3_K_XL": {
+          "name": "unsloth/LFM2.5-24B-A2B-GGUF:UD-Q3_K_XL"
         },
-        "sofia/coding-free": {
-          "name": "sofia/coding-free",
-          "limit": {
-            "context": 256000,
-            "output": 235929
-          }
+        "unsloth/Qwen-AgentWorld-35B-A3B-GGUF:UD-IQ2_M": {
+          "name": "unsloth/Qwen-AgentWorld-35B-A3B-GGUF:UD-IQ2_M"
         },
-        "sofia/logfare": {
-          "name": "sofia/logfare",
-          "limit": {
-            "context": 256000,
-            "output": 235929
-          }
-        },
-        "sofia/nvidia-nim": {
-          "name": "sofia/nvidia-nim",
-          "limit": {
-            "context": 256000,
-            "output": 235929
-          }
-        },
-        "sofia/best-free": {
-          "name": "sofia/best-free",
-          "limit": {
-            "context": 256000,
-            "output": 235929
-          }
+        "yuxinlu1/gemma-4-12B-agentic-fable5-composer2.5-v2-3.5x-tau2-GGUF:Q6_K": {
+          "name": "yuxinlu1/gemma-4-12B-agentic-fable5-composer2.5-v2-3.5x-tau2-GGUF:Q6_K"
         }
-      }
-    },
-    "logfare": {
-      "package": "aisdk:@ai-sdk/openai-compatible",
-      "options": {
-        "baseURL": "${env:BERG_AGENT_LOGFARE_BASE_URL}",
-        "apiKey": "${env:BERG_AGENT_LOGFARE_API_KEY}"
-      },
-      "models": {
-        "logfare/auto": {
-          "name": "logfare/auto",
-          "limit": {
-            "context": 256000,
-            "output": 235929
-          }
-        },
-        "glm-5.2": {
-          "name": "glm-5.2",
-          "limit": {
-            "context": 1048576,
-            "output": 943718
-          }
-        },
-        "gemma-4-31b-it": {
-          "name": "gemma-4-31b-it",
-          "limit": {
-            "context": 262144,
-            "output": 16384
-          }
-        },
-        "qwen-3.8-27b": {
-          "name": "qwen-3.8-27b",
-          "limit": {
-            "context": 262144,
-            "output": 235929
-          }
-        },
-        "gemma-4-26b": {
-          "name": "gemma-4-26b",
-          "limit": {
-            "context": 256000,
-            "output": 235929
-          }
-        },
-        "kimi-k2.6": {
-          "name": "kimi-k2.6",
-          "limit": {
-            "context": 262144,
-            "output": 235929
-          }
-        },
-        "kimi-k2.7-code": {
-          "name": "kimi-k2.7-code",
-          "limit": {
-            "context": 262144,
-            "output": 235929
-          }
-        },
-        "glm-5.3-flash": {
-          "name": "glm-5.3-flash",
-          "limit": {
-            "context": 1048576,
-            "output": 943717
-          }
-        },
-        "glm-5.3": {
-          "name": "glm-5.3",
-          "limit": {
-            "context": 262144,
-            "output": 943718
-          }
-        },
-        "deepseek-v4.1-flash-1017": {
-          "name": "deepseek-v4.1-flash-1017",
-          "limit": {
-            "context": 1048576,
-            "output": 943718
-          }
-        },
-        "economy/kimi-k3.1-pro": {
-          "name": "economy/kimi-k3.1-pro",
-          "limit": {
-            "context": 1048576,
-            "output": 943718
-          }
-        }
+        //        "unsloth/Jan-nano-128k-GGUF:Q8_0S": {
+        //          "name": "unsloth/Jan-nano-128k-GGUF:Q8_0"
+        //        },
+        //        "unsloth/LFM2.5-8B-A1B-GGUF:UD-IQ4_NL": {
+        //          "name": "unsloth/LFM2.5-8B-A1B-GGUF:UD-IQ4_NL"
+        //        }
       }
     }
   },
@@ -342,7 +342,7 @@
   //# BERGAGENTS HARNESS (multi-agent engine)
   //# ---------------------------------------------------------------------------
 
-  // Harness as host (framework-agnostic core)
+  // Harness (framework-agnostic core)
   "harness": {
     "enable_learning": true,
     "enable_hitl": true
@@ -350,73 +350,106 @@
   // Model routing: one model list per complexity level (single axis)
   "model_routing": {
     "models": {
-      "trivial": {
-        "models": [
-          "ssfdre38/gemma4-turbo:latest",
-          "bonsai-2:9b",
-          "mradermacher/qwen3-14b-code-reasoning-conversational-GGUF:Q6_K",
-          "gemma4:12b",
-          "yuxinlu1/gemma-4-12B-agentic-fable5-composer2.5-v2-3.5x-tau2-GGUF:Q6_K",
-          "ornith:9b-q4_K_M"
-        ],
-        "max_tokens": 100000
-      },
-      "standard": {
-        "models": [
-          "gemma4:12b",
-          "ssfdre38/gemma4-turbo:latest",
-          "mradermacher/qwen3-14b-code-reasoning-conversational-GGUF:Q6_K",
-          "bonsai-2:9b",
-          "yuxinlu1/gemma-4-12B-agentic-fable5-composer2.5-v2-3.5x-tau2-GGUF:Q6_K",
-          "sofia/free-routing",
-          "sofia/nvidia-nim",
-          "auto/best-free",
-          "sofia/best-free",
-          "unsloth/Devstral-Small-2-24B-Instruct-2512-GGUF:UD-IQ3_XXS",
-          "mradermacher/Muse-Glimmer-30B-Hermes-Agentic-i1-GGUF:IQ3_M",
-          "mudler/Qwen3.8-27B-APEX-GGUF:Qwen3.8-27B-APEX-I-Nano",
-          "sofia/best-free",
-          "sofia/coding-free",
-          "sofia/logfare",
-          "sofia/free-stack-route"
-        ],
-        "max_tokens": 200000
-      },
       "complex": {
+        "max_tokens": 1000000,
         "models": [
-          "mradermacher/qwen3-14b-code-reasoning-conversational-GGUF:Q6_K",
+          "glm-5.2",
+          "glm-5.3",
+          "glm-5.3-flash",
+          "kimi-k2.6",
+          "kimi-k2.7-code",
+          "logfare/auto",
           "auto/best-free",
-          "ssfdre38/gemma4-turbo:latest",
+          "auto/free-combo",
+          "bonsai-2:9b",
+          "deepseek-v4.1-flash-1017",
+          "economy/kimi-k3.1-pro",
+          "gemma-4-26b",
+          "gemma-4-31b-it",
           "gemma4:12b",
           "logfare/logfare/auto",
-          "bonsai-2:9b",
-          "sofia/logfare",
-          "auto/free-combo",
-          "sofia/nvidia-nim",
+          "mradermacher/qwen3-14b-code-reasoning-conversational-GGUF:Q6_K",
+          "qwen-3.8-27b",
           "sofia/base-free-stack",
-          "sofia/coding-free",
           "sofia/best-free",
-          "sofia/free-stack-route"
-        ],
-        "max_tokens": 230000
+          "sofia/coding-free",
+          "sofia/free-stack-route",
+          "sofia/logfare",
+          "sofia/nvidia-nim",
+          "ssfdre38/gemma4-turbo:latest"
+        ]
       },
       "critical": {
+        "max_tokens": 1000000,
         "models": [
+          "glm-5.2",
+          "glm-5.3",
+          "glm-5.3-flash",
+          "kimi-k2.6",
+          "kimi-k2.7-code",
+          "logfare/auto",
           "auto/best-free",
-          "mradermacher/qwen3-14b-code-reasoning-conversational-GGUF:Q6_K",
-          "ssfdre38/gemma4-turbo:latest",
           "auto/free-combo",
-          "gemma4:12b",
           "bonsai-2:9b",
+          "deepseek-v4.1-flash-1017",
+          "economy/kimi-k3.1-pro",
+          "gemma-4-26b",
+          "gemma-4-31b-it",
+          "gemma4:12b",
+          "logfare/logfare/auto",
+          "mradermacher/qwen3-14b-code-reasoning-conversational-GGUF:Q6_K",
+          "qwen-3.8-27b",
+          "sofia/base-free-stack",
+          "sofia/best-free",
+          "sofia/coding-free",
+          "sofia/free-stack-route",
           "sofia/logfare",
           "sofia/nvidia-nim",
-          "logfare/logfare/auto",
-          "sofia/base-free-stack",
-          "sofia/coding-free",
+          "ssfdre38/gemma4-turbo:latest"
+        ]
+      },
+      "standard": {
+        "max_tokens": 1000000,
+        "models": [
+          "ssfdre38/gemma4-turbo:latest",
+          "bonsai-2:9b",
+          "logfare/auto",
+          "deepseek-v4.1-flash-1017",
+          "economy/kimi-k3.1-pro",
+          "gemma-4-26b",
+          "gemma-4-31b-it",
+          "gemma4:12b",
+          "glm-5.2",
+          "glm-5.3",
+          "glm-5.3-flash",
+          "kimi-k2.6",
+          "kimi-k2.7-code",
+          "auto/best-free",
+          "mradermacher/Muse-Glimmer-30B-Hermes-Agentic-i1-GGUF:IQ3_M",
+          "mradermacher/qwen3-14b-code-reasoning-conversational-GGUF:Q6_K",
+          "mudler/Qwen3.8-27B-APEX-GGUF:Qwen3.8-27B-APEX-I-Nano",
+          "qwen-3.8-27b",
           "sofia/best-free",
-          "sofia/free-stack-route"
-        ],
-        "max_tokens": 230000
+          "sofia/best-free",
+          "sofia/coding-free",
+          "sofia/free-routing",
+          "sofia/free-stack-route",
+          "sofia/logfare",
+          "sofia/nvidia-nim",
+          "unsloth/Devstral-Small-2-24B-Instruct-2512-GGUF:UD-IQ3_XXS",
+          "yuxinlu1/gemma-4-12B-agentic-fable5-composer2.5-v2-3.5x-tau2-GGUF:Q6_K"
+        ]
+      },
+      "trivial": {
+        "max_tokens": 200000,
+        "models": [
+          "bonsai-2:9b",
+          "ornith:9b-q4_K_M",
+          "ssfdre38/gemma4-turbo:latest",
+          "gemma4:12b",
+          "mradermacher/qwen3-14b-code-reasoning-conversational-GGUF:Q6_K",
+          "yuxinlu1/gemma-4-12B-agentic-fable5-composer2.5-v2-3.5x-tau2-GGUF:Q6_K"
+        ]
       }
     }
   },
@@ -449,27 +482,27 @@
   },
   // Agent overrides (optional)
   "agents": {
-    "guardian": {
+    "curator": {
       "preferred_complexity": "trivial"
     },
-    "planner": {
-      "preferred_complexity": "complex"
+    "guardian": {
+      "preferred_complexity": "trivial"
     },
     "implementation": {
       "preferred_complexity": "standard"
     },
-    "curator": {
-      "preferred_complexity": "trivial"
-    },
     "learning": {
       "preferred_complexity": "standard"
+    },
+    "planner": {
+      "preferred_complexity": "complex"
     }
   }
   //# ---------------------------------------------------------------------------
   //# PRESETS (config-driven toolsets/capabilities - optional, all additive).
   //# Uncomment and adapt. Schema: berg_agents/capabilities/specs.py.
   //# NOTE: when uncommenting the block below, add a trailing comma to the
-  //# closing "}" of "agents" above (JSONC allows comments, not stray commas).
+  //# closing "}" of "agents" above.
   //# ---------------------------------------------------------------------------
   //# "toolsets": {
   //#   "default": ["read-only"],

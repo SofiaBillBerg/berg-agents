@@ -628,8 +628,15 @@ class PluginManager:
             return plugin_instance
 
         except Exception as e:
-            logger.exception(f"Failed to import plugin {entry.plugin_id}: {e}")
-            raise PluginError(f"Failed to import {entry.plugin_id}") from e
+            # `entry.plugin_id` is only populated when a caller sets it,
+            # and `register()` never does — so this read `None` for every
+            # discovery-sourced plugin and an import failure announced
+            # itself as "Failed to import None", with the real name
+            # visible only in the outer message. The id lives on the
+            # metadata; read it from there.
+            plugin_id = entry.plugin_id or entry.metadata.id
+            logger.exception(f"Failed to import plugin {plugin_id}: {e}")
+            raise PluginError(f"Failed to import {plugin_id}") from e
 
     async def _load_plugin_settings(self, entry: PluginEntry) -> dict[str, Any]:
         """Resolve a plugin's settings from manifest + config + env.

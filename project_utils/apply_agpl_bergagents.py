@@ -22,7 +22,6 @@
 import os
 import pathlib
 
-
 AGPL_TEXT = (
     "Berg Agents is a sophisticated multi-agent system built with a modular, extensible architecture. \n"
     "The system follows a harness-based execution model with multiple specialized agents working together.\n\n"
@@ -49,7 +48,7 @@ EXCLUDED_DIRS = {
     "build"}
 
 
-def get_commented_header(extension):
+def get_commented_header(extension: str) -> str | None:
     """Get the AGPLv3 header formatted as a comment for the given file extension.
 
     :param extension:  File extension (e.g., '.py', '.js', '.ts', etc.)
@@ -75,13 +74,17 @@ def main() -> None:
         ]
 
         for file in files:
-            _, ext = os.path.splitext(file)
+            _, ext = (
+                pathlib.Path(file).stem,
+                pathlib.Path(file).suffix,
+                pathlib.Path(file).parent,
+            )
             header = get_commented_header(ext.lower())
 
             if not header:
                 continue
 
-            file_path = os.path.join(root, file)
+            file_path = pathlib.Path(root) / file
 
             try:
                 with pathlib.Path(file_path).open(

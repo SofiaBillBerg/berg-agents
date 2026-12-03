@@ -17,7 +17,8 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://gnu.org/licenses/agpl-3.0.html>.
 
-# Permission Categories
+"""Permission Categories."""
+
 # Permission System
 from dataclasses import dataclass
 from enum import StrEnum
@@ -127,6 +128,7 @@ class PermissionChecker:
     """Check plugin permissions at runtime."""
 
     def __init__(self, registry: PluginRegistry) -> None:
+        """Initialize permission checker with plugin registry."""
         self.registry = registry
         self.granted: dict[str, set[Permission]] = {}
 

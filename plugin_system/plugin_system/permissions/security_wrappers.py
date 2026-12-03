@@ -47,6 +47,7 @@ class SecureFilesystem:
     """Filesystem operations with permission checking."""
 
     def __init__(self, plugin_id: str, checker: PermissionChecker) -> None:
+        """Initialize with plugin ID and permission checker."""
         self.plugin_id = plugin_id
         self.checker = checker
 
@@ -86,10 +87,13 @@ class SecureNetwork:
     """Network operations with permission checking."""
 
     def __init__(self, plugin_id: str, checker: PermissionChecker) -> None:
+        """Initialize with plugin ID and permission checker."""
         self.plugin_id = plugin_id
         self.checker = checker
 
-    async def request(self, method: str, url: str, **kwargs) -> httpx.Response:
+    async def request(
+        self, method: str, url: str, **kwargs: dict[str, Any]
+    ) -> httpx.Response:
         """HTTP request with permission check."""
         if not await self.checker.check(
             self.plugin_id, PermissionCategory.NETWORK_OUTBOUND, target=url
@@ -125,6 +129,7 @@ class AuditLogger:
     """Audit log for plugin actions."""
 
     def __init__(self, log_file: Path) -> None:
+        """Initialize audit logger."""
         self.log_file = log_file
         self._lock = asyncio.Lock()
 
@@ -142,7 +147,7 @@ class AuditLogger:
         limit: int = 100,
     ) -> list[AuditEntry]:
         """Query audit log."""
-        entries = []
+        entries: list[AuditEntry] = []
         with self.log_file.open("r", encoding="utf-8") as f:
             for line in f:
                 entry_dict = json.loads(line)
@@ -218,6 +223,7 @@ class TrustManager:
     """Manage plugin trust levels."""
 
     def __init__(self) -> None:
+        """Initialize trust manager."""
         self.trust_levels: dict[str, TrustLevel] = {}
 
     def get_trust_level(self, plugin_id: str) -> TrustLevel:

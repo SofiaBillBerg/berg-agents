@@ -58,6 +58,7 @@ class EventBus:
     """Async event bus for plugin communication."""
 
     def __init__(self) -> None:
+        """Initialize the event bus."""
         self._handlers: dict[str, list[EventHandler]] = {}
         self._queue: asyncio.Queue[Event] = asyncio.Queue()
         self._processing_task: asyncio.Task | None = None

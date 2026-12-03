@@ -30,6 +30,7 @@ class EventEmitter:
     """Mixin for plugins to emit events."""
 
     def __init__(self, plugin_id: str, event_bus: EventBus) -> None:
+        """Initialize with plugin ID and event bus."""
         self.plugin_id = plugin_id
         self.event_bus = event_bus
 
@@ -67,7 +68,7 @@ class BergPlugin(EventEmitter, ABC):
     """Base plugin with event support."""
 
     def __init__(self, plugin_id: str, event_bus: EventBus) -> None:
-        # EventEmitter initialized by context in on_load
+        """EventEmitter initialized by context in on_load."""
         super().__init__(plugin_id, event_bus)
 
     async def on_load(self, context: PluginContext) -> None:

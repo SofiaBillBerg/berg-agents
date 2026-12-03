@@ -16,6 +16,7 @@
 #
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://gnu.org/licenses/agpl-3.0.html>.
+"""Plugin manifest validation."""
 
 import importlib
 from pathlib import Path
@@ -49,7 +50,7 @@ class ManifestValidator:
         Returns:
             Tuple of (validated manifest, warnings)
         """
-        warnings = []
+        warnings: list[str] = []
 
         # Read file
         try:

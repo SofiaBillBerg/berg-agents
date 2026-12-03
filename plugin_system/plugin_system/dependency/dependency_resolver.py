@@ -16,6 +16,7 @@
 #
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://gnu.org/licenses/agpl-3.0.html>.
+"""Dependency resolution and load order calculation."""
 
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -85,7 +86,7 @@ class ConflictResolver:
             )
 
             # Collect all constraints for this plugin
-            constraints = []
+            constraints: list[str] = []
             for plugin in plugins:
                 for dep in plugin.dependencies:
                     if dep.id == plugin_id:

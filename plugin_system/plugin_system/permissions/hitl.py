@@ -66,6 +66,7 @@ class HITLManager:
     """
 
     def __init__(self, app: Any = None) -> None:
+        """Initialize HITL manager with optional berg_agents app."""
         self.app = app
         self.requests: dict[str, HITLRequest] = {}
         self.pending: asyncio.Queue[HITLRequest] = asyncio.Queue()
