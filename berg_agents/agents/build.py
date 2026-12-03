@@ -260,6 +260,7 @@ def build_agent(
     capabilities: list[Any] | None = None,
     agent_models: dict[str, str] | None = None,
     _card: Any | None = None,
+    _inside_delegation: str | None = None,
 ) -> Any:
     """Build one agent, whatever kind it is.
 
@@ -379,6 +380,8 @@ def _shared(**kwargs: Any) -> dict[str, Any]:
         "active_agent_description",
         "cfg",
         "complexity",
+        # The delegation-cycle guard, forwarded from the delegate's build.
+        "_inside_delegation",
         # A user-installed agent's own spec. Absent from this list, the
         # spec stopped here: _assemble never saw it, so Agent.from_spec
         # was never reached, and every field the spec declared beyond
@@ -430,6 +433,13 @@ def _assemble(
         instructions = f"{base}\n\n{extra}" if base else extra
     capabilities = kwargs.get("capabilities")
     cfg = kwargs.get("cfg")
+    # Set when this build is the DELEGATE inside a delegation. It drops the
+    # delegation capability, so a delegate whose profile carries it builds
+    # nothing further - the guard lives at the call, not in a flag
+    # restriction, so the flag can be flipped freely. The keyword keeps its
+    # underscore (a caller outside berg cannot set it by accident); the
+    # local does not need one, and ruff rejects one.
+    inside_delegation = kwargs.get("_inside_delegation")
 
     from pathlib import Path
 
@@ -876,8 +886,12 @@ def _assemble(
         # in-process under step persistence and the conversation store, so
         # the durable path is not wired here any more - and a parameter
         # nobody passes is worse than an absent one.
-        build_delegation_capabilities(plan_tools, agent_models=agent_models)
+        build_delegation_capabilities(
+            plan_tools, agent_models=agent_models, _delegating=profile.name
+        )
         if profile.delegation
+        and not _delegate_cycle(profile.name)
+        and not inside_delegation
         else []
     )
     # Tool search over the whole inventory: this agent holds the workspace
@@ -1186,6 +1200,32 @@ def _apply_spec(spec: Any, agent_kwargs: dict[str, Any]) -> dict[str, Any]:
     return kwargs
 
 
+#: The delegate `build_delegation_capabilities` builds. Building a delegate
+#: that builds delegates has no exit, so the cycle is named here rather than
+#: left to a stack trace.
+_DELEGATE_NAME = "implementation"
+
+
+def _delegate_cycle(profile_name: str | None) -> bool:
+    """Whether this agent IS the delegate the delegation path builds.
+
+    A guard, not a policy. `build_delegation_capabilities` assembles the
+    implementer as its delegate, so a delegate carrying `delegation=True`
+    builds a delegation capability, which builds the delegate, which builds
+    another - one cycle with no exit, observed as `RecursionError` on every
+    agent in the roster.
+
+    Returning True drops the capability for this build only. The flag can
+    then be flipped freely without a stack trace being the thing that tells
+    you it was a mistake - which is the difference between a safety net and
+    a restriction.
+
+    :param profile_name: The agent being built, or None for a user's spec.
+    :return: True when building here would recurse.
+    """
+    return profile_name == _DELEGATE_NAME
+
+
 def _build_general(model_id: str | None, **kwargs: Any) -> Any:
     """The generalist, and the default: talks with the user, calls on the
     others.
@@ -1305,10 +1345,18 @@ _ORCHESTRATOR = AgentProfile(
 )
 
 #: The implementer: EXECUTES a stored plan. It writes, so its files are not
-#: read-only and its shell is unconditional; it has no ask-user of its own
-#: (a delegated implementer asks through the coordinator), no skills, no
-#: tool search and no authoring - a narrow job, and the capabilities that
-#: would be noise are off. Its own model row is read by whoever starts it.
+#: read-only and its shell is unconditional. Sofia turned the rest of the
+#: capability set on for it - skills, ask-user, tool search, authoring, the
+#: web tools - which is right: an agent that executes work needs the tools
+#: the work calls for.
+#:
+#: `delegation` is the one flag that cannot be true HERE, and the reason is
+#: structural rather than a judgement about the agent:
+#: `build_delegation_capabilities` builds THIS agent as the delegate, so a
+#: delegate that builds delegates recurses without exit (observed: every
+#: agent in the roster failing with RecursionError). The coordinator asks on
+#: the implementer's behalf, so the ability is not lost - it lives one level
+#: up, where the delegating agent holds it.
 _IMPLEMENTATION = AgentProfile(
     name=IMPLEMENTATION_AGENT_NAME,
     share_context_tools=True,
@@ -1323,7 +1371,7 @@ _IMPLEMENTATION = AgentProfile(
     ask_user=True,
     tool_search=True,
     capability_authoring=True,
-    delegation=True,
+    delegation=False,
     reinject_prompt=True,
 )
 

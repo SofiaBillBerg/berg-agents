@@ -570,13 +570,6 @@ class Settings(BaseSettings):
     #: Maps to ``BERG_AGENT_MEMORY`` (JSON array of strings).
     memory: list[str] | None = None
 
-    #: --- BergAgents todo list ----------------------------------------------
-    #: When true (default) a
-    #: :class:`` is added to
-    #: the agent so it can maintain a structured ``write_todos`` task list.
-    #: Maps to ``BERG_AGENT_TODOS_ENABLED``.
-    todos_enabled: bool = True
-
     #: --- BergAgents summarization (context offloading) ---------------------
     #: Explicit summarization threshold(s) for the harness's
     #: :class:``.  Accepts a

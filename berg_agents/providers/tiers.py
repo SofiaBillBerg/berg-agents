@@ -44,12 +44,10 @@ def model_for_complexity(
     Reads ``model_routing.models`` from config; each level carries
     its own ``models`` list plus ``max_tokens``.
 
-    Args:
-        complexity: Complexity level (e.g. ``"standard"``).
-        cfg: Optional plain configuration dictionary.
+    :param complexity: Complexity level (e.g. ``"standard"``).
+    :param cfg: Optional plain configuration dictionary.
 
-    Returns:
-        First model id of the level, or None when unknown/empty.
+    :return: First model id of the level, or None when unknown/empty.
     """
     if cfg is None:
         cfg = get_settings().model_dump()
@@ -63,12 +61,10 @@ def model_for_complexity(
 def _level_models(cfg: dict[str, Any], level: str) -> list[str]:
     """The models one complexity level declares, in order.
 
-    Args:
-        cfg: Plain configuration dictionary.
-        level: Complexity level name.
+    :param cfg: Plain configuration dictionary.
+    :param level: Complexity level name.
 
-    Returns:
-        The level's model ids in declaration order, best first.
+    :return: The level's model ids in declaration order, best first.
     """
     return [
         str(model)
@@ -90,12 +86,10 @@ def failover_chain(
     berg already maintains. A model that appears in no tier — a one-off the
     caller named explicitly — has no fallback, so its chain is itself alone.
 
-    Args:
-        model_id: The model the run would use first.
-        cfg: Optional plain configuration dictionary.
+    :param model_id: The model the run would use first.
+    :param cfg: Optional plain configuration dictionary.
 
-    Returns:
-        Models to try in order, first being ``model_id`` when it is set.
+    :return: Models to try in order, first being ``model_id`` when it is set.
     """
     if cfg is None:
         cfg = get_settings().model_dump()

@@ -61,36 +61,33 @@ def resolve_model_string(
     from a global flag, so adding a new OpenAI-compatible
     endpoint needs zero code changes here.
 
-    Args:
-        model_id: Model identifier exactly as declared
+    :param model_id: Model identifier exactly as declared
             under a provider's ``models`` map (for
             example ``"qwen3.5:9b"``). ``None`` (or an
             empty/blank string) selects the first
             declared model as the default.
-        cfg: Optional plain configuration dictionary
+    :param cfg: Optional plain configuration dictionary
             override. Defaults to the app settings when
             ``None``.
 
-    Returns:
-        The Pydantic AI model string in
+    :return: The Pydantic AI model string in
         ``provider:model`` format, for example
         ``"ollama:qwen3.5:9b"``. Never a bare id.
 
-    Raises:
-        TypeError: If *model_id* is neither ``None``
+    :raises TypeError: If *model_id* is neither ``None``
             nor a string, or *cfg* is neither ``None``
             nor a dictionary.
-        KeyError: If *model_id* is not declared in any
+    :raises KeyError: If *model_id* is not declared in any
             provider block, or no models are
             configured at all.
-        ValueError: If the registry resolves to an
+    :raises ValueError: If the registry resolves to an
             empty provider or model name (defensive;
             should be unreachable).
 
     Example:
         >>> resolve_model_string(
-        ...     "qwen3.5:9b", {"providers": {"ollama": {
-        ...         "models": {"qwen3.5:9b": {}}}}}}
+        ...     "qwen3.5:9b",
+        ...     {"providers": {"ollama": {"models": {"qwen3.5:9b": {}}}}},
         ... )
         'ollama:qwen3.5:9b'
     """
@@ -240,27 +237,24 @@ def resolve_model_instance(
     converted to seconds once here and applied to the HTTP client of
     either flavor. Without it the provider's own default applies.
 
-    Args:
-        model_id: Model identifier exactly as declared
+    :param model_id: Model identifier exactly as declared
             under a provider's ``models`` map.
             ``None`` (or an empty/blank string) selects
             the first declared model as the default.
-        cfg: Optional plain configuration dictionary
+    :param cfg: Optional plain configuration dictionary
             override. Defaults to the app settings when
             ``None``.
 
-    Returns:
-        An ``OpenAIChatModel`` bound to the resolved
+    :return: An ``OpenAIChatModel`` bound to the resolved
         endpoint, suitable for ``Agent(...)`` directly.
 
-    Raises:
-        TypeError: If *model_id* is neither ``None``
+    :raises TypeError: If *model_id* is neither ``None``
             nor a string, or *cfg* is neither ``None``
             nor a dictionary.
-        KeyError: If *model_id* is not declared in any
+    :raises KeyError: If *model_id* is not declared in any
             provider block, or no models are
             configured at all.
-        ValueError: If the registry resolves to an
+    :raises ValueError: If the registry resolves to an
             empty model name or base URL (defensive;
             should be unreachable).
     """

@@ -102,30 +102,18 @@ async def start_agent(
             f"{agent!r} is not an agent this orchestrator may delegate to: "
             f"choose one of {', '.join(_delegable_agents(registry))}"
         )
-    from plugin_system.chat_integration import (
-        get_plan_store_tools,
-        get_plugin_tools_for,
-    )
+    from plugin_system.chat_integration import get_plugin_tools_for
+
+    from berg_agents.plans import plan_tools
 
     run_id = conversation_store.mint_session_id("agent")
     plugin_tools = await get_plugin_tools_for(
         "chat", root_dir=root_dir or None, session_id=run_id
     )
-    # The plan store is core, not a role-gated membership: a delegated
-    # agent reads and checks off the same list the user edits, so it gets
-    # the same store the chat turn gets. Deduped BY NAME - both binds
-    # produce distinct objects with one name.
-    store_tools = await get_plan_store_tools(
-        root_dir=root_dir or None, session_id=run_id
-    )
-    named = {getattr(tool, "name", "") for tool in plugin_tools}
-    plugin_tools = [
-        *plugin_tools,
-        *[
-            tool
-            for tool in store_tools
-            if getattr(tool, "name", "") not in named
-        ]]
+    # A delegated agent checks off the same list the user edits, so it
+    # gets the same store the chat turn gets - berg's own now, resolved
+    # the same way (berg_agents.plans), not through a plugin registry.
+    plugin_tools = [*plugin_tools, *plan_tools(root_dir or None, run_id)]
     built = registry.get_agent(agent).build_agent(
         model_id=model_id or None,
         root_dir=root_dir or ".",

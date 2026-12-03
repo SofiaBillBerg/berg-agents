@@ -34,6 +34,7 @@ from berg_agents.ui.route_handlers.agents import register_agent_routes
 from berg_agents.ui.route_handlers.chat import register_chat_routes
 from berg_agents.ui.route_handlers.compaction import register_compaction_routes
 from berg_agents.ui.route_handlers.context import register_context_routes
+from berg_agents.ui.route_handlers.plans import register_plan_routes
 from berg_agents.ui.route_handlers.plugins import register_plugin_routes
 from berg_agents.ui.route_handlers.providers import register_provider_routes
 from berg_agents.ui.route_handlers.router_stats import (
@@ -76,6 +77,7 @@ def create_router(
     register_context_routes(router, sessions=sessions)
     register_router_stats_routes(router, harness=harness)
     register_plugin_routes(router, sessions=sessions)
+    register_plan_routes(router)
     register_session_routes(router, sessions=sessions)
     register_session_agent_routes(router, harness=harness, sessions=sessions)
     register_tool_routes(router, harness=harness, sessions=sessions)

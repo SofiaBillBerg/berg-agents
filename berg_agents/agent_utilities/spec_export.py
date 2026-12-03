@@ -61,6 +61,12 @@ _FLAG_CAPABILITIES: dict[str, tuple[str, bool]] = {
     # SubAgents cannot be declared: its get_serialization_name() returns
     # None, the library opting out.
     "delegation": ("SubAgents", False),
+    # berg's own delegation gate. NOT a profile flag: berg adds it for
+    # every agent, with ``BERG_DELEGATION_GATE`` as the kill switch, so
+    # there is no flag for a profile to turn off. It rides in
+    # ``custom_capability_types``, so a spec CAN declare it, and
+    # ``_apply_spec`` drops berg's copy when one does - which is why it is
+    # reported in the berg-adds list rather than omitted from both.
     "delegation_gate": ("DelegationApprovalGate", True),
     "capability_authoring": ("CapabilityCreation", True),
     "reinject_prompt": ("ReinjectSystemPrompt", True),
@@ -109,7 +115,16 @@ def _capability_names(agent: str) -> tuple[list[str], list[str]]:
     declarable: list[str] = []
     as_kwargs: list[str] = []
     for flag, (name, is_library) in _FLAG_CAPABILITIES.items():
-        if not getattr(profile, flag, False):
+        on = getattr(profile, flag, None)
+        if on is None:
+            # No profile field: berg adds this one for every agent
+            # regardless of the profile (the gate, held behind an env
+            # kill switch). It cannot be withheld, and it cannot be
+            # offered as this profile's choice - it is reported where the
+            # rest of berg's assembly is.
+            as_kwargs.append(name)
+            continue
+        if not on:
             continue
         (declarable if is_library else as_kwargs).append(name)
     for flag in _WORKSPACE_FLAGS:
@@ -429,15 +444,16 @@ def _describe_comment(agent: str) -> str:
             "#   tools of its own (Python; a spec cannot carry them): "
             + ", ".join(own_tools)
         )
-    # The plugin tools are named as ABSENT, with the reason, rather than
-    # left out: they arrive per turn (get_plugin_tools_for /
-    # get_plan_store_tools, bound to a session) and not at construction,
-    # so no build - including this export's - can enumerate them. The
-    # shared-todo plan store is core, so a file that did not say so read
-    # as if the agent had no plan store at all.
+    # The per-session tools are named as ABSENT, with the reason, rather
+    # than left out: berg's plan store and every enabled plugin's tools
+    # are bound to a session at turn time (berg_agents.plans.plan_tools /
+    # get_plugin_tools_for), not at construction, so no build - including
+    # this export's - can enumerate them. The plan store is core, so a
+    # file that did not say so read as if the agent had no plan store at
+    # all.
     lines.append(
-        "#   tools bound per turn, not carried here: the shared-todo plan "
-        "store and every enabled plugin's tools (they need a session id)"
+        "#   tools bound per turn, not carried here: berg's plan store "
+        "and every enabled plugin's tools (they need a session id)"
     )
     if withheld:
         lines.append(

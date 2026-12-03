@@ -45,7 +45,18 @@ logger = logging.getLogger(__name__)
 _PROJECT_DIR_NAMES = (".berg-agents", ".berg-config")
 
 #: Name used when creating a fresh global directory.
-_GLOBAL_DIR_NAME = "${HOME}/.berg-agents"
+#:
+#: A plain NAME, never a path: both call sites below join it onto
+#: ``Path.home()``, so the resolved global directory is always
+#: ``~/.berg-agents`` and the process's working directory never enters
+#: into it. It used to read ``"${HOME}/.berg-agents"``, which
+#: ``Path.home() / ...`` joined as a LITERAL segment - producing a real
+#: directory named ``${HOME}`` under the home directory for every process
+#: that did not set ``BERG_AGENTS_CONFIG_DIR``. The dev server and the
+#: test suite set that variable, so neither ever saw it; a bare process
+#: (the spec-export CLI, any script) silently wrote its config, project
+#: records and plan store into the wrong tree.
+_GLOBAL_DIR_NAME = ".berg-agents"
 
 #: Environment variable that names the project root. NEVER derived from
 #: ``__file__``: an installed wheel has no checkout around it, so a path
@@ -79,14 +90,13 @@ def project_root() -> Path:
 
     **Example**:
     >>> # No override, no config: defaults to CWD:
-    >>> root = project_root()
-    >>> print(root)
-    /home/user/projects/berg-agents
+    >>> project_root()
+    PosixPath('/home/sofiabillberg/code-projects/berg-agents/berg_agents/config')
     >>> # Explicit override in .env file:
-    >>> BERG_AGENT_ROOT_DIR = "/home/user/projetcs/berg-config"
-    >>> root = project_root()
-    >>> print(root)
-    /home/user/projects/berg-config
+    >>> import os
+    >>> os.environ["BERG_AGENT_ROOT_DIR"] = "/home/user/projects/berg-config"
+    >>> project_root()
+    PosixPath('/home/user/projects/berg-config')
     """
     override = (os.environ.get(ROOT_DIR_ENV) or "").strip()
     if override:
@@ -104,16 +114,6 @@ def _configured_root_dir() -> str | None:
     from this module — so berg reads the config of the project it runs
     in. An ``${env:...}`` reference is skipped: it forwards to the
     environment, which :func:`project_root` already consulted.
-
-    **Example**:
-    >>> # .env file:
-    >>> BERG_AGENT_ROOT_DIR = "/home/user/projects/berg-agents"
-    >>> # in the config file at BERG_AGENT_ROOT_DIR/.berg-agents/bergagents.jsonc:
-    >>> # {  "BERG_AGENT_ROOT_DIR": "${env:BERG_AGENT_ROOT_DIR}" }
-    >>> project_config = _configured_root_dir()
-    >>> print(project_config)
-    /home/user/projects/berg-agents
-
     """
     for directory in [Path.cwd().resolve(), *Path.cwd().resolve().parents]:
         for name in _PROJECT_DIR_NAMES:
@@ -151,9 +151,8 @@ def global_config_dir() -> Path:
     :return: Absolute path to the global config dir.
 
     **Example**:
-    >>> global_dir = global_config_dir()
-    >>> print(global_dir)
-    /home/user/.berg-agents
+    >>> global_config_dir()
+    PosixPath('/home/sofiabillberg/.berg-agents')
     """
     override = (os.environ.get("BERG_AGENTS_CONFIG_DIR") or "").strip()
     if override:
@@ -172,18 +171,15 @@ def resolve_config_dir(root: str | Path | None = None) -> Path:
 
     **Example**:
     >>> # Default behavior
-    >>> config_dir = resolve_config_dir()
-    >>> print(config_dir)
-    /home/user/projects/berg-agents/.berg-agents
-    >>> ## With explicit .env file:
-    >>> BERG_AGENTS_CONFIG_DIR=/home/user/projects/berg-agents/.berg-config
-    >>> config_dir = resolve_config_dir()
-    >>> print(config_dir)
-    /home/user/projects/berg-agents/.berg-config
-    >>> ## Global fallback
-    >>> config_dir = resolve_config_dir()
-    >>> print(config_dir)
-    /home/user/.berg-agents
+    >>> resolve_config_dir()
+    PosixPath('/home/sofiabillberg/.berg-agents')
+    >>> ## With explicit override, put BERG_AGENTS_CONFIG_DIR in .env file:
+    >>> import os
+    >>> os.environ["BERG_AGENTS_CONFIG_DIR"] = (
+    ...     "/home/user/projects/berg-agents/.berg-config"
+    ... )
+    >>> resolve_config_dir()
+    PosixPath('/home/user/projects/berg-agents/.berg-config')
     """
     # 1. Explicit override always wins.
     override = (os.environ.get("BERG_AGENTS_CONFIG_DIR") or "").strip()
@@ -280,7 +276,7 @@ def project_dir(project_id: str) -> Path:
     >>> project_id = "my_project"
     >>> project_dir = project_dir(project_id)
     >>> print(project_dir)
-    /home/user/.berg-agents/projects/my_project
+    /home/sofiabillberg/.berg-agents/projects/my_project
     """
     return projects_dir() / project_id
 

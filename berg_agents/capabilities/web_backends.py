@@ -91,7 +91,7 @@ def _ollama_search(query: str, max_results: int) -> str | None:
     results = (resp.json() or {}).get("results", [])
     if not results:
         return None
-    lines = []
+    lines: list[str] = []
     for i, r in enumerate(results[:max_results], start=1):
         lines.append(
             f"{i}. {r.get('title') or 'untitled'} - {r.get('url', '')}\n"
@@ -137,7 +137,7 @@ def _duckduckgo_search(query: str, max_results: int) -> str | None:
     hits = DDGS().text(query, max_results=max_results) or []
     if not hits:
         return None
-    lines = []
+    lines: list[str] = []
     for i, h in enumerate(hits[:max_results], start=1):
         lines.append(
             f"{i}. {h.get('title') or 'untitled'} - {h.get('href', '')}\n"
@@ -190,7 +190,7 @@ def _ordered_backends(
 ) -> list[WebBackend]:
     """Resolve configured names to backends supporting *kind*."""
     names = order or DEFAULT_BACKEND_ORDER
-    resolved = []
+    resolved: list[WebBackend] = []
     for name in names:
         backend = BACKENDS.get(name.strip().lower())
         if backend is None:

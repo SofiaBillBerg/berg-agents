@@ -40,24 +40,18 @@ def build_delegation_capabilities(
     agent_models: dict[str, str] | None = None,
     *,
     durable: bool = False,
+    _delegating: str | None = None,
 ) -> list[Any]:
     """Build the delegation capabilities for the chat agent.
 
-    The implementer is the same agent the staged delegate runs, wired as a
-    roster entry with the plan store's tools so a delegated run reads and
-    checks off the same plan the user sees.
-
-    No workspace root is taken here: the implementer's file tools read
-    ``ctx.deps.workspace_root``, so the root a delegated run works in is
-    the one the chat run's deps carry, not one bound at build time.
-
-    :param plan_tools: Session-bound plan-store tools, forwarded to the
-        implementer exactly as ``_make_implement_task`` forwards them.
-    :param agent_models: Per-agent model choices this session made. The
-        implementer reads its own row; an absent row keeps the configured
-        tier default, exactly as it did before per-agent choices existed.
-    :return: The capability list, or an empty list when delegation is
-        unavailable (the staged delegates carry the turn alone).
+    :param plan_tools: The shared-todo plan store's tools.
+    :param agent_models: Per-agent model choices this session made.
+    :param durable: Unused: the durable host is gone, live turns run
+        in-process. Kept named so a caller passing it fails here rather
+        than being silently accepted.
+    :param _delegating: The agent whose build this is called from. Carried
+        for symmetry with ``build_agent``'s guard; the delegate's build is
+        what carries the marker that breaks the cycle.
     """
     try:
         from berg_agents.agents.build import build_agent
@@ -113,6 +107,12 @@ def build_delegation_capabilities(
         # behaves exactly as it did; a chosen model takes priority over it.
         model_id=(agent_models or {}).get(DELEGATE_NAME) or None,
         extra_instructions=delegation_instructions,
+        # The guard, passed THROUGH: a delegate that delegates would build
+        # this capability again, and again, with nothing to stop it. The
+        # build knows it is inside a delegation, so it declines. This is
+        # what makes `delegation=True` on the implementer's own profile
+        # safe to flip, rather than a stack trace being the signal.
+        _inside_delegation=DELEGATE_NAME,
     )
     return [
         SubAgents(

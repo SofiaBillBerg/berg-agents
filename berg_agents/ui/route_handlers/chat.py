@@ -37,6 +37,7 @@ from berg_agents.core.harness import Harness
 from berg_agents.durable_management.gate import StaleAnswerError
 from berg_agents.durable_management.projects import resolve_project
 from berg_agents.durable_management.transcripts import ensure_transcript
+from berg_agents.plans import plan_tools
 from berg_agents.ui.delegation_stream import build_delegation_event_stream
 from berg_agents.ui.live_run import LiveRun
 from berg_agents.ui.live_run import get as live_run_for
@@ -1303,31 +1304,16 @@ async def _build_turn_agent(
     :return: A configured pydantic-ai ``Agent``.
     """
     root_dir = str(sessions._harness_root_dir())
-    from plugin_system.chat_integration import (
-        get_plan_store_tools,
-        get_plugin_tools_for,
-    )
+    from plugin_system.chat_integration import get_plugin_tools_for
 
+    # The plan store is BERG'S OWN now (berg_agents.plans), so it is
+    # resolved directly rather than through the plugin registry that used
+    # to have to be bypassed for it. Everything else a turn carries still
+    # comes from enabled plugins.
     plugin_tools = await get_plugin_tools_for(
         "chat", root_dir=root_dir, session_id=session_id
     )
-    # The plan store is core, not a role-gated membership: it is resolved
-    # for every agent so a manifest's role list can never take it away
-    # from a turn. The role-gated list still carries everything else.
-    # Deduped BY NAME: both loads bind the same plugin's tool to the same
-    # session, producing distinct objects with one name, and registering
-    # both is a name conflict in the toolset.
-    store_tools = await get_plan_store_tools(
-        root_dir=root_dir, session_id=session_id
-    )
-    named = {getattr(tool, "name", "") for tool in plugin_tools}
-    plugin_tools = [
-        *plugin_tools,
-        *[
-            tool
-            for tool in store_tools
-            if getattr(tool, "name", "") not in named
-        ]]
+    plugin_tools = [*plugin_tools, *plan_tools(root_dir, session_id)]
     from berg_agents.durable_management import step_store
 
     recording = step_store.persistence_capability(agent or DEFAULT_AGENT)

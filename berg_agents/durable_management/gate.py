@@ -67,7 +67,7 @@ def described(answer: Any) -> str:
         return "no decision"
     calls = answer.get("calls")
     if isinstance(calls, dict):
-        names = []
+        names: list[str] = []
         for call_id, decision in calls.items():
             state = "approved" if decision.get("approved") else "denied"
             names.append(f"{call_id}:{state}")
