@@ -152,7 +152,20 @@ export function usePluginSurface(deps: UsePluginSurfaceDeps): PluginSurface {
   // stale. Keying on the plugin as well resets the baseline on a
   // switch, and a transcript that is replaced (new session, restore)
   // changes the count and refreshes too.
-  const activeTools = activeSurface?.tools ?? [];
+  // A surface's refresh trigger is what its OWN manifest declares in
+  // `ui.refresh_tools`, falling back to the plugin's declared tools.
+  // The fallback matters for a plugin that both declares tools and
+  // renders them; `refresh_tools` matters for one that renders data
+  // written by tools it does not own — which is what the Todos panel
+  // became when the plan store moved into berg and the plugin kept only
+  // its surface.
+  // `ui` is widened to a plain record upstream, so the declared list is
+  // re-narrowed here rather than trusted as unknown.
+  const declaredRefresh = activeSurface?.ui as
+    { refresh_tools?: unknown } | null | undefined;
+  const activeTools = Array.isArray(declaredRefresh?.refresh_tools)
+    ? (declaredRefresh.refresh_tools as string[])
+    : (activeSurface?.tools ?? []);
   const pluginActivity = messages.reduce(
     (n, m) =>
       n +

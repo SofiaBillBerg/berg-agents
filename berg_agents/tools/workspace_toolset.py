@@ -448,8 +448,10 @@ class WorkspaceToolset(WrapperToolset[None]):
             # what it plans.
             logger.warning(
                 "Workspace stage tools withheld: plan store tools missing "
-                "(%s). The todo plugin must grant the planner and "
-                "implementer roles.",
+                "(%s). The caller resolved berg's plan store "
+                "(berg_agents.plans.plan_tools) but the tools did not "
+                "arrive, so the staged delegate has nowhere to store "
+                "its plan.",
                 ", ".join(missing),
             )
 

@@ -50,7 +50,9 @@ Full walkthrough: [QUICKSTART](docs/QUICKSTART.qmd).
   `baseURL` and `apiKey`. No global provider flag. See
   [CONFIGURATION](docs/CONFIGURATION.qmd).
 - **Real plugin system** — discovery, capabilities, generic tool
-  dispatch, and plugin-owned UI bundles. Pilot: shared-todo. See
+  dispatch, and plugin-owned UI bundles. Pilot: shared-todo, now a
+  surface-only plugin that ships the Todos panel over berg’s own plan
+  store (`berg_agents/plans`). See
   [Shared-ToDo](docs/plugins/SHARED-TODO.qmd) and [Plugin
   UI](docs/plugins/PLUGIN-UI.qmd).
 - **Memory that persists** — a `MEMORY.md` notebook injected every
@@ -108,7 +110,7 @@ title="Berg Agents Config Modules" alt="Berg-Agents Config" />
 | [CONFIGURATION](docs/CONFIGURATION.qmd)     | Provider-centric config, `.env`, and env vars |
 | [MEMORY](docs/MEMORY.qmd)                   | Memory, compaction, and persistence           |
 | [PLUGIN-UI](docs/plugins/PLUGIN-UI.qmd)     | Runtime plugin UI bridge                      |
-| [SHARED-TODO](docs/plugins/SHARED-TODO.qmd) | Plugin pilot walkthrough                      |
+| [SHARED-TODO](docs/plugins/SHARED-TODO.qmd) | UI-surface plugin pilot walkthrough           |
 | [MANIFEST](docs/plugins/MANIFEST.qmd)       | Plugin manifest reference                     |
 | [CHEATSHEET](docs/CHEATSHEET.qmd)           | Commands, endpoints, and env keys             |
 | [CONTRIBUTING](docs/CONTRIBUTING.qmd)       | Guidelines for contributing                   |

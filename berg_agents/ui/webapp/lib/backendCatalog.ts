@@ -66,6 +66,16 @@ export interface PluginUiDeclaration {
   placement?: string;
   label?: string;
   width?: number;
+  /**
+   * Tool names whose appearance in a transcript refreshes this surface.
+   *
+   * A surface that renders data an agent writes through tools it does
+   * NOT own needs this: the panel used to refresh off the plugin's own
+   * declared tools, which worked while the plan store was a plugin's
+   * and went silent once the tools became berg's. The manifest names
+   * them so the host stays domain-agnostic.
+   */
+  refresh_tools?: string[];
 }
 
 /** One plugin as /api/plugins reports it. */

@@ -19,18 +19,20 @@
  * along with this program.  If not, see <https://gnu.org/licenses/agpl-3.0.html>.
  */
 import js from "@eslint/js";
-import { defineConfig, globalIgnores } from "eslint/config";
+import { defineConfig } from "eslint/config";
 import tseslint from "typescript-eslint";
 import importPlugin from "eslint-plugin-import-x";
 import unusedImports from "eslint-plugin-unused-imports";
 import globals from "globals";
-import nextPlugin from "@next/eslint-plugin-next";
 import reactPlugin from "eslint-plugin-react";
 import hooksPlugin from "eslint-plugin-react-hooks";
 import jsxA11yPlugin from "eslint-plugin-jsx-a11y";
 
+// NOTE: no `globalIgnores` call. It used to carry the Next build-output
+// patterns, and eslint rejects an EMPTY ignore list — so the call went
+// when the Next paths did. Everything still ignored is in `ignores:`
+// below.
 export default defineConfig(
-  globalIgnores([".next/**", "out/**", "build/**", "next-env.d.ts"]),
   {
     ignores: [
       ".now/*",
@@ -45,7 +47,6 @@ export default defineConfig(
       "**/.DS_Store",
       "**/node_modules",
       "**/coverage",
-      "**/.next",
       "**/build",
       "**/*config*.mjs",
       "**/*dir*.mjs",
@@ -53,7 +54,6 @@ export default defineConfig(
       "**/.DS_Store",
       "**/node_modules",
       "**/coverage",
-      "**/.next",
       "**/build",
       "**/_site",
       "**/apidocs",
@@ -61,15 +61,10 @@ export default defineConfig(
       "**/.venv",
       "**/*cache*",
       "**/rvenv*",
-      ".*/",
-      ".next/**",
-      "out/**",
-      "build/**",
-      "next-env.d.ts"],
+      ".*/"],
     plugins: {
       "unused-imports": unusedImports,
       "@typescript-eslint": tseslint.plugin,
-      "@next/next": nextPlugin,
       react: reactPlugin,
       "react-hooks": hooksPlugin,
       "jsx-a11y": jsxA11yPlugin,
@@ -92,7 +87,6 @@ export default defineConfig(
         version: "detect"}},
     extends: [tseslint.configs.recommended, js.configs.recommended],
     rules: {
-      "no-html-link-for-pages": "off",
       "no-console": "off",
       "react/prop-types": "off",
       "react/jsx-uses-react": "off",

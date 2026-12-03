@@ -51,15 +51,17 @@ export interface TodoPanelProps {
 
 type TodoFilter = "all" | "open" | "done";
 
-const PLUGIN_ID = "berg-plugin-shared-todo";
-
 async function callTool(
   tool: string,
   args: Record<string, unknown> = {},
 ): Promise<string> {
   const sid = sessionId();
   const body = sid ? { ...args, sessionId: sid } : args;
-  const resp = await apiFetch(`/api/plugins/${PLUGIN_ID}/tools/${tool}`, {
+  // Berg's own plan store endpoint. The tools used to live in this
+  // plugin and were reached through the plugin system's generic
+  // dispatch; they moved into berg_agents.plans, so the panel talks to
+  // berg directly and the plugin system is no longer in the path at all.
+  const resp = await apiFetch(`/api/plans/tools/${tool}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body)});

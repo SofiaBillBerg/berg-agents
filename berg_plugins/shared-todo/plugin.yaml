@@ -1,4 +1,4 @@
-# Shared ToDo Plugin for Berg-Agents
+# Shared ToDo Plugin for Berg-Agents — the plan store's own surface.
 # === Identity (Required) ===
 id: "berg-plugin-shared-todo"
 version: "0.0.1"
@@ -6,10 +6,15 @@ name: "Shared ToDo"
 
 # === Description (Required) ===
 description: |
-  Collaborative planning and todo list for user-agent development. This plugin enables user and agent to create, 
-  review and edit todo-lists and plans both interactively and independently.
-  It provides a shared tool where an agent can propose a plan and todo-list that also the user can edit and change 
-  as needed. ToDo-lists and plans are saved as markdown documents in sharedtodo directory.
+  The Todos panel: the user-facing surface over berg's own plan store.
+
+  The plan itself - its tools, its Markdown files, its per-session storage -
+  lives in berg_agents.plans, because a plan is the substrate the whole
+  collaborative loop runs on and core capability does not belong in a
+  plugin registry. What remains here is the interface a human reads and
+  edits that list through, which is the part the host should never import:
+  it ships its own bundle, declares where it mounts, and knows nothing
+  about how berg stores a plan.
 
 # === Metadata (Optional) ===
 author:
@@ -30,7 +35,10 @@ tags:
 icon: "📋"
 
 # === Entry Point (Required) ===
-# NOTE: Must be an importable module path (no hyphens).
+# A surface-only plugin still needs an importable entry point: the host
+# discovers and mounts plugins by id, and a manifest without one is not a
+# plugin at all. The class is deliberately inert - it contributes no
+# tools, no settings and no lifecycle work.
 entry_point: "shared_todo.shared_todo:SharedToDoPlugin"
 
 # === Requirements (Optional) ===
@@ -41,70 +49,12 @@ requirements:
 # === Dependencies (Optional) ===
 dependencies: []
 
-# === Capabilities (Optional) ===
-capabilities:
-  - type: tool
-    id: "shared-todo"
-    name: "Shared ToDo"
-    description: "Manage shared todo lists"
-    tools:
-      - "create_todo"
-      - "list_todos"
-      - "update_todo"
-      - "complete_todo"
-      - "delete_todo"
-      - "add_subtask"
-      - "set_subtask_done"
-      - "rename_subtask"
-      - "delete_subtask"
-    risk_level: "low"
-
-# === Settings Schema (Optional) ===
-settings_schema:
-  type: object
-  properties:
-    todo_path:
-      type: string
-      description: "Path to directory to use for todo-lists"
-      default: "./sharedtodos/"
-      secret: false
-
-# === Per-session storage ===
-# The plan belongs to one conversation, not to the process. Every tool
-# below takes `todo_path`; declaring it here makes the plugin system bind
-# that argument to
-#   ~/.berg-agents/projects/<project-id>/todos/<session-key>/
-# and drop it from the model-visible schema, so a model cannot redirect
-# the store and two sessions keep different plans.
-session_scope:
-  parameter: "todo_path"
-  subdir: "todos"
-  default_key: "_default"
-
-# === Which agents may use these tools ===
-# Planning is shared work: the planner authors the plan, the chat agent
-# discusses it with the user, and an implementer works it. Every one of
-# them reads and writes the same list, which is the point.
-toolset:
-  roles:
-    - "chat"
-    - "planner"
-    - "implementer"
-    - "implmentation"
-    - "orchestrator"
-
-# === Permissions (Optional) ===
-permissions:
-  - filesystem:read
-  - filesystem:write
-
-# === UI Surface (Optional) ===
-# Declares that this plugin ships its own UI component. The host
-# renders whatever the manifest names, and never knows the plugin's
-# domain (see berg_plugins/shared-todo/ui/).
+# === UI Surface (Required here) ===
+# This plugin exists to ship the plan store's panel. The host renders
+# whatever the manifest names and never knows the plugin's domain.
 ui:
   # Built JS bundle (relative to the manifest), served by the host at
-  # /berg-plugins/<plugin-dir>/ui/dist/todo-surface.js. The browser
+  # /berg-plugins/shared-todo/ui/dist/todo-surface.js. The browser
   # runtime-imports this — the host never imports plugin source.
   entry: "ui/dist/todo-surface.js"
   # Named export the host mounts from that bundle.
@@ -115,6 +65,25 @@ ui:
   label: "📋 Todos"
   # Panel width in the docked view.
   width: 340
+  # Tool activity that refreshes this panel, so an agent's edits appear
+  # without a manual reload. The host bumps a surface's refresh key off
+  # the tools ITS OWN MANIFEST declares - which worked while this plugin
+  # owned the plan store and went silent once the tools became berg's
+  # (berg_agents.plans), because a surface-only plugin declares none.
+  # Naming them here keeps the host domain-agnostic: it still never knows
+  # what "todos" are, only that this surface cares about these calls.
+  refresh_tools:
+    - "create_todo"
+    - "list_todos"
+    - "list_todo_items"
+    - "update_todo"
+    - "complete_todo"
+    - "delete_todo"
+    - "add_subtask"
+    - "list_subtasks"
+    - "set_subtask_done"
+    - "rename_subtask"
+    - "delete_subtask"
 
 # === Lifecycle (Optional) ===
 lifecycle:
