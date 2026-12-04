@@ -50,6 +50,34 @@ const FOLLOW_POLL_LIVE_MS = 3000;
 /** How often it samples an idle session (it must notice a new run). */
 const FOLLOW_POLL_IDLE_MS = 15000;
 
+/**
+ * Whether a settled run should be adopted WITHOUT acting on it.
+ *
+ * True only when this tab neither followed the run nor started it: a
+ * failure that aged in before the tab loaded is history, the transcript
+ * already carries the durable note, and a load must never pop a modal for
+ * a run this browser never watched.
+ *
+ * A run THIS tab started must never be adopted silently, even when the
+ * server never reported it live - a capability error, an unsupported tool
+ * or an unresolvable model raises before the first model request, so a
+ * turn can fail without `live` ever being observed. Without the
+ * `startedRun` term, such a failure was swallowed here: no dialog, no
+ * reload, and a sent message that simply vanished.
+ *
+ * @param known - The settled run this tab last accounted for, if any.
+ * @param isFollowing - Whether this tab is subscribed to a live run.
+ * @param startedRun - Whether this tab started a run not yet accounted for.
+ * @returns True when the settled run is history rather than news.
+ */
+export function shouldAdoptSilently(
+  known: { session: string; fingerprint: string } | null,
+  isFollowing: boolean,
+  startedRun: boolean,
+): boolean {
+  return known === null && !isFollowing && !startedRun;
+}
+
 /** The run status as the server sends it, untyped. */
 interface RunStatusPayload {
   live?: unknown;
@@ -299,9 +327,11 @@ export function useRunWatch(deps: UseRunWatchDeps): RunWatch {
               const fingerprint = settled.fingerprint;
               const known = settledRunRef.current;
               if (
-                known === null &&
-                !isFollowingRef.current &&
-                !startedRunRef.current
+                shouldAdoptSilently(
+                  known,
+                  isFollowingRef.current,
+                  startedRunRef.current,
+                )
               ) {
                 // The settled run predates this tab's watch of
                 // the session — adopt it without acting. The run this

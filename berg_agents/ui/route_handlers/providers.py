@@ -196,18 +196,21 @@ def register_provider_routes(
     async def set_active_provider(selection: ActiveProvider) -> ActiveProvider:
         """Switch the active provider/model pair.
 
-        Writes the CHAT agent's row: the session's brain is one agent in
-        the map like every other, so this is one row's pick rather than a
-        process-global switch that happened to also be the chat model.
+        Writes the row of the agent the session is RUNNING AS, not the
+        generalist's. A header pick made while running as `master-agent`
+        used to write `general`'s row - a row nothing read - so the turn
+        read `master-agent`'s untouched row, found no pick, and fell back
+        to the tier default: the choice appeared to reset the moment it
+        was made.
 
         :param selection: Provider/model to activate.
         :return: The activated provider.
         """
         sessions.active_provider = selection.provider
-        sessions.agent_models[DEFAULT_AGENT] = selection.model
+        row = sessions.active_agent or DEFAULT_AGENT
+        sessions.agent_models[row] = selection.model
         # Persisted: the choice belongs to the project, not to this process.
         write_selection(
-            agents={DEFAULT_AGENT: selection.model},
-            root_dir=sessions._harness_root_dir(),
+            agents={row: selection.model}, root_dir=sessions._harness_root_dir()
         )
         return selection
