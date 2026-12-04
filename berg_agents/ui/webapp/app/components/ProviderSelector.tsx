@@ -47,6 +47,10 @@ import useSWR, { mutate } from "swr";
 import { getProviderData, switchProvider } from "../actions/providers";
 
 import { useSessionSelection } from "@/app/hooks/useSessionSelection";
+import {
+  ACTIVE_AGENT_KEY,
+  CATALOG_SWR_OPTIONS,
+  fetchActiveAgent} from "@/lib/backendCatalog";
 import { Alert, AlertTitle } from "@/components/ui/alert";
 import {
   Select,
@@ -112,7 +116,15 @@ export function ProviderSelector({
   // on the general agent's row, and the second call sent the flat
   // `{agent, model}` body this server no longer reads - it looked like a
   // write and was a no-op.
-  const { selection } = useSessionSelection(sessionIdProp);
+  const { selection, record } = useSessionSelection(sessionIdProp);
+  // Which agent this conversation is running as, so the model pick
+  // writes THAT agent's row. Read from the same shared key the header's
+  // agent picker uses, so the two agree without a second fetch.
+  const { data: activeAgent } = useSWR(
+    sessionIdProp ? ACTIVE_AGENT_KEY : null,
+    fetchActiveAgent,
+    CATALOG_SWR_OPTIONS,
+  );
   // What the OPEN CONVERSATION runs on. Its own recorded choice names
   // that; a session that has recorded none yet runs whatever the
   // process-global selection names, which is what a fresh chat starts
@@ -151,6 +163,13 @@ export function ProviderSelector({
 
       if (result.success) {
         const newState = result.active || { provider, model };
+        // The one writer: this conversation's row for the agent it runs
+        // as. The process-global switch below writes `general`'s row,
+        // which a conversation running as anything else never reads - so
+        // without this the pick lasted until the next restore and then
+        // appeared to reset.
+        void record({
+          agents: { [activeAgent?.agent || selection.agent || ""]: model }});
         setSwitchedTo(newState);
         void mutate(
           PROVIDERS_KEY,
@@ -189,10 +208,15 @@ export function ProviderSelector({
       : null;
 
   return (
-    <div className="provider-selector flex items-center gap-2">
+    <div className="flex items-center gap-2">
+      {/* Styled like the header's agent picker, and with nothing of its
+          own: the legacy `.provider-select` rule drew a second border,
+          radius, padding and background AROUND the trigger's, so this
+          one control carried a frame its neighbours do not. The trigger
+          is the frame now. */}
       <Select
         aria-label="Provider"
-        className="provider-select max-w-72 text-xs"
+        className="max-w-72 text-xs"
         isDisabled={isSwitching}
         name="provider"
         placeholder={

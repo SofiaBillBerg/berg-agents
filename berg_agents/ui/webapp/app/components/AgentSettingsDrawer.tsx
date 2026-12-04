@@ -52,6 +52,27 @@ export interface AgentSettingsDrawerProps {
   sessionId: string | null;
 }
 
+/** Default panel width, matching the 24rem the popup would use anyway. */
+const DEFAULT_WIDTH = 384;
+/** Narrowest the panel may be dragged to: below this the agent rows
+    cannot show a model name and its picker side by side. */
+const MIN_WIDTH = 320;
+/** Widest, so a very wide panel cannot swallow the transcript it is
+    meant to sit beside. */
+const MAX_WIDTH_FRACTION = 0.8;
+
+/** The panel width, restored from what the user last dragged it to. */
+function loadWidth(): number {
+  if (typeof window === "undefined") return DEFAULT_WIDTH;
+  const stored = Number(window.localStorage.getItem(DRAWER_WIDTH_KEY) ?? "");
+  return Number.isFinite(stored) && stored >= MIN_WIDTH
+    ? stored
+    : DEFAULT_WIDTH;
+}
+
+/** Where the chosen width is remembered between opens and reloads. */
+const DRAWER_WIDTH_KEY = "berg-agent-settings-width";
+
 /**
  * Which agent this conversation talks as.
  *
@@ -124,7 +145,15 @@ function ActiveAgentPicker({
                     id={agent.id}
                     textValue={`${agent.id} ${agent.name}`}
                   >
-                    {agent.name || agent.id}
+                    {/* The description rides a span's own title: a list
+                        row shows the description truncated, and
+                        ListBoxItem takes no `title` of its own. */}
+                    <span
+                      className="truncate"
+                      title={`${agent.id} — ${agent.name || "no description"}`}
+                    >
+                      {agent.name || agent.id}
+                    </span>
                   </SelectItem>
                 ))}
               </SelectList>
@@ -145,6 +174,7 @@ function useSearchFilter() {
 function AgentRow({
   id,
   label,
+  description,
   model,
   catalog,
   onChange,
@@ -152,6 +182,8 @@ function AgentRow({
   specPath}: {
   id: string;
   label: string;
+  /** What the agent is, in a sentence - shown as a hover tooltip. */
+  description?: string;
   model: string;
   catalog: { name: string; model: string }[];
   onChange: (model: string) => void;
@@ -176,7 +208,17 @@ function AgentRow({
     <div className="flex items-center justify-between gap-3 py-2">
       <div className="min-w-0">
         <div className="flex items-center gap-2">
-          <span className="truncate text-sm font-medium">{label}</span>
+          {/* The agent's NAME is the label - short and unique, so a row can be
+              identified at a glance. The description is the long part,
+              so it rides the hover and can be read whole: labelling a
+              row by a truncated sentence (what this did before) made
+              the list impossible to scan. */}
+          <span
+            className="truncate text-sm font-medium"
+            title={description ? `${label} — ${description}` : label}
+          >
+            {label}
+          </span>
           {/* The chat agent, by the CONSTANT rather than the literal:
               the roster renamed `chat` to `general`, and a row keyed on
               the old name silently stopped matching - a badge that
@@ -196,7 +238,15 @@ function AgentRow({
             </Badge>
           )}
         </div>
-        <p className="truncate text-xs text-muted-foreground">{display}</p>
+        {/* The model line is truncated too, and "Configured default" says
+              nothing about WHICH model - so the hover names it, or says
+              plainly that configuration decides. */}
+        <p
+          className="truncate text-xs text-muted-foreground"
+          title={model || "The model this agent's configuration gives it"}
+        >
+          {display}
+        </p>
       </div>
       <div className="flex shrink-0 items-center gap-1.5">
         {dirty && (
@@ -270,6 +320,42 @@ export function AgentSettingsDrawer({ sessionId }: AgentSettingsDrawerProps) {
     save} = useAgentSettings(sessionId);
   const [open, setOpen] = React.useState(false);
   const rows = draft.rows;
+  // The panel's width, draggable from its left edge. Read once on mount
+  // rather than on every open: a width chosen last week is still the one
+  // wanted, and reading per-open would fight a width dragged mid-session.
+  const [width, setWidth] = React.useState(loadWidth);
+
+  /**
+   * Drag the panel's left edge.
+   *
+   * The drawer sits against the right of the window, so dragging LEFT
+   * widens it and dragging right narrows it - which is the direction a
+   * resize handle on a right-hand panel reads as, and the opposite of
+   * what a naive `clientX` delta would do.
+   *
+   * @param event - The pointer press that starts the drag.
+   */
+  const onResizePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    const startX = event.clientX;
+    const startWidth = width;
+    const limit = Math.max(
+      MIN_WIDTH,
+      Math.round(window.innerWidth * MAX_WIDTH_FRACTION),
+    );
+    event.currentTarget.setPointerCapture(event.pointerId);
+    const move = (moveEvent: PointerEvent) => {
+      const next = startWidth + (startX - moveEvent.clientX);
+      setWidth(Math.min(limit, Math.max(MIN_WIDTH, next)));
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.localStorage.setItem(DRAWER_WIDTH_KEY, String(width));
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
 
   return (
     <Drawer
@@ -296,7 +382,27 @@ export function AgentSettingsDrawer({ sessionId }: AgentSettingsDrawerProps) {
           </Button>
         }
       />
-      <DrawerContent className="w-96">
+      <DrawerContent
+        className="w-[var(--drawer-content-width)]"
+        style={
+          {
+            // The popup sizes itself from this variable; setting it here
+            // is what makes the panel draggable at all, because its own
+            // width is fixed at 24rem by the component's classes.
+            "--drawer-content-width": `${width}px`} as React.CSSProperties
+        }
+      >
+        {/* The handle, on the panel's free (left) edge. Invisible bars
+            are hard to find, so it carries a visible grip; it sits above
+            the panel's own content and takes the pointer exclusively. */}
+        <div
+          aria-hidden="true"
+          className="absolute inset-y-0 left-0 z-10 w-1.5 cursor-col-resize bg-border/40 opacity-0 transition-opacity hover:opacity-100 focus-visible:opacity-100"
+          role="separator"
+          tabIndex={-1}
+          title="Drag to resize"
+          onPointerDown={onResizePointerDown}
+        />
         <DrawerHeader className="border-b">
           <DrawerTitle>Agents & models</DrawerTitle>
           <DrawerDescription>
@@ -322,7 +428,11 @@ export function AgentSettingsDrawer({ sessionId }: AgentSettingsDrawerProps) {
                   active={draft.activeAgent}
                   agents={rows.map((row) => ({
                     id: row.id,
-                    name: row.name || row.id}))}
+                    // The NAME here too, not the description: the picker
+                    // lists the agents, and a list of sentences cannot be
+                    // scanned for the one wanted.
+                    name: row.name || row.id,
+                    description: row.description}))}
                   onChange={setActiveAgent}
                 />
               </div>
@@ -331,6 +441,7 @@ export function AgentSettingsDrawer({ sessionId }: AgentSettingsDrawerProps) {
                   <AgentRow
                     key={row.id}
                     catalog={draft.catalog}
+                    description={row.description}
                     id={row.id}
                     label={row.name || row.id}
                     model={draft.models[row.id] ?? ""}

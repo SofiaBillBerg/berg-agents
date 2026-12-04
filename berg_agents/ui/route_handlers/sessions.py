@@ -626,7 +626,14 @@ def register_session_agent_routes(
                 source = "default"
             rows.append({
                 "id": agent_id,
-                "name": str(info.get("description") or agent_id),
+                # The agent's own NAME, and its description beside it.
+                # `name` used to carry the description, which left a
+                # row labelled by a truncated sentence with no way to
+                # tell which agent it was - and the description is the
+                # long part, so it belongs in the hover where it can be
+                # read whole.
+                "name": str(info.get("name") or agent_id),
+                "description": str(info.get("description") or ""),
                 "model": model,
                 "source": source,
                 # Where this agent CAME FROM, which is a different

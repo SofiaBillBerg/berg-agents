@@ -192,8 +192,14 @@ export const DEFAULT_AGENT = "general";
 export interface AgentModelRow {
   /** Registry id: `general`, `planner`, `implementation`, or a user's own. */
   id: string;
-  /** Human-readable label for the row. */
+  /** The agent's own name: short, and unique in the roster. */
   name: string;
+  /**
+   * What the agent IS, in a sentence - shown as a hover tooltip rather
+   * than as the row's label, because the label has to fit on one line
+   * and identify the row, which a truncated description cannot.
+   */
+  description?: string;
   /** The model this agent effectively runs on; empty = configured default. */
   model: string;
   /** Where that value came from, so a row can show chosen vs inherited. */
@@ -298,33 +304,6 @@ export async function fetchSessionSelection(
   return {
     agent: typeof session.agent === "string" ? session.agent : "",
     model: typeof session.model === "string" ? session.model : ""};
-}
-
-/**
- * Record what a conversation runs under.
- *
- * The pickers write here rather than only to the process-global choice,
- * so a resumed conversation still runs what the user picked for IT. A
- * half left out keeps the recorded value: the record is the truth, so a
- * picker that changes only the model cannot clear the agent.
- *
- * @param sessionId - The conversation the choice belongs to.
- * @param change - The half that changed: the agent or the model.
- */
-export async function storeSessionSelection(
-  sessionId: string,
-  change: Partial<SessionSelection>,
-): Promise<void> {
-  const body: Record<string, string> = {};
-  if (change.agent !== undefined) body.agent = change.agent;
-  if (change.model !== undefined) body.model = change.model;
-  await fetch(
-    `${API_BASE}/api/sessions/${encodeURIComponent(sessionId)}/selection`,
-    {
-      method: "PATCH",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(body)},
-  );
 }
 
 /** localStorage key the header reads for offline display. */

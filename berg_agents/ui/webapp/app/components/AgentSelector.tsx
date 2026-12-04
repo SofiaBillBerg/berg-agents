@@ -61,10 +61,7 @@ export default function AgentSelector({
     fetchAgents,
     CATALOG_SWR_OPTIONS,
   );
-  const { data: activePayload, mutate: mutateActive } = useSWR(
-    ACTIVE_AGENT_KEY,
-    fetchActiveAgent,
-  );
+  const { data: activePayload } = useSWR(ACTIVE_AGENT_KEY, fetchActiveAgent);
   const active = activePayload?.agent ?? null;
 
   // Mirror the server's answer into localStorage for offline display.
@@ -92,27 +89,13 @@ export default function AgentSelector({
 
   const onChange = (name: string) => {
     const next = name === "" ? null : name;
+    // Optimistic in the local mirror, then the recorder: ONE writer.
+    // The PUT to the process-global pointer went with it - that pointer
+    // is what a fresh chat starts from, and a restore overwrites it from
+    // the record anyway, so writing it here only ever created a second
+    // place that could disagree with this one.
     storeActiveAgent(next);
-    // The process-global pointer routes the next turn; the session's
-    // record is what a resume restores. Both, because they answer
-    // different questions.
     void record({ agent: next ?? "" });
-    // Optimistic: show the choice at once, then confirm it against the
-    // server. `revalidate: false` keeps the PUT's own answer as the
-    // final word instead of immediately re-fetching over it.
-    void mutateActive(
-      async () => {
-        const resp = await fetch(ACTIVE_AGENT_KEY, {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ agent: next })});
-        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-        return (await resp.json()) as { agent: string | null };
-      },
-      {
-        optimisticData: { agent: next },
-        revalidate: false},
-    ).catch(() => undefined);
   };
 
   return (
@@ -131,7 +114,14 @@ export default function AgentSelector({
     >
       <option value="">Default chat agent</option>
       {agents.map((a) => (
-        <option key={a.name} value={a.name}>
+        <option
+          key={a.name}
+          // A native option cannot hold a nested tooltip, so the
+          // description rides the option's own title: the picker is one
+          // line wide and the description is not.
+          title={`${a.name} — ${a.description || "no description"}`}
+          value={a.name}
+        >
           {a.name}
           {/* A user's own agent is marked as theirs in the picker too,
               not only in the drawer - the two lists should not disagree

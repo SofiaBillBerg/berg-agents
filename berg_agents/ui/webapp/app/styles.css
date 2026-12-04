@@ -241,21 +241,11 @@ button:disabled {
 
 /* =================== Provider selector =================== */
 
-.provider-selector {
-  margin-bottom: var(--berg-sp-4);
-}
-
-.provider-select {
-  min-width: min(220px, 40vw);
-  padding: var(--berg-sp-2) var(--berg-sp-3);
-  border: 1px solid var(--berg-border);
-  border-radius: var(--berg-radius);
-
-  font-family: var(--berg-font-sans), sans-serif;
-  font-size: var(--berg-fs-sm);
-
-  background: var(--berg-surface);
-}
+/* Nothing for this control: the Select trigger draws its own frame, and
+   the rules that used to be here drew a SECOND one around it - a border,
+   radius, padding, background and min-width the header's agent picker
+   does not have, so one control in a row of them sat in a different box
+   at a different size. The trigger is the frame. */
 
 /* === Harness Panels === */
 

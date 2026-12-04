@@ -31,6 +31,7 @@ title evolves.
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 from datetime import UTC, datetime
 import logging
@@ -51,6 +52,18 @@ from pydantic_ai.conversation_store import (
 from pydantic_ai_harness.conversation_store import PostgresConversationStore
 
 logger = logging.getLogger(__name__)
+
+#: How many times ``record_turn`` tries to land its write before treating
+#: the loss as a failure. The first attempt is the optimistic one; the
+#: rest exist because a cross-process writer (a durable task host is its
+#: own process) can move the revision between Berg's read and its write.
+#: Three covers that race without a retry storm on the record.
+_SAVE_ATTEMPTS = 3
+
+#: Seconds to wait before each retry, scaled by attempt number. Linear
+#: backoff: the competing writer is mid-flight, and hammering the same
+#: revision just conflicts again.
+_SAVE_BACKOFF_SECONDS = 0.05
 
 #: Session ids must stay narrow (they become filenames/keys). The cap is
 #: sized for a id that names its project: a 32-character unique part, the
@@ -942,30 +955,81 @@ async def ensure_session(
 
 
 async def record_turn(store: Any, session_id: str, messages: Any) -> Any | None:
-    """Persist a completed turn's messages (one CAS retry on conflict).
+    """Persist a completed turn's messages, retrying a write conflict.
+
+    A lost write is a data-loss event, so it can never be silent: a
+    session whose turn fails to persist loses that turn's messages the
+    moment the client reloads, and the user sees their conversation
+    simply end. Returning ``None`` did exactly that — ``None`` is not an
+    exception, so the caller's ``except`` never fired and the pass
+    continued as if it had saved.
+
+    NOTE: this is NOT what made the turns disappear. The turns that
+    vanished died on a provider error before a pass ever finished, so
+    nothing reached this function at all (see the run's failure in
+    ``step_persistence_events.error``). The write path was a real
+    defect found while looking; it was not the reported bug.
 
     :param store: Conversation store.
     :param session_id: Session identifier.
     :param messages: ``ModelMessage`` list (e.g. ``result.all_messages()``).
-    :return: Updated summary, or None when the session is gone/failing.
+    :return: Updated summary.
+    :raises RuntimeError: When the write cannot be made to land after
+        every attempt, naming the session and the attempts spent.
     """
     try:
         saved = await store.get(conversation_id=session_id)
     except LookupError:
+        # A session that no longer exists cannot be written to, and that
+        # is a deletion rather than a loss: it is the one case where
+        # there is nothing to report.
         logger.warning("Session vanished, skipping save: %s", session_id)
         return None
-    for _ in range(2):
-        try:
-            return await store.save(summary=saved.summary, messages=messages)
-        except ConversationConflict:
-            # NOTE: Another tab/process wrote first — reload fresh
-            # revision and retry once, then give up loudly in logs.
-            logger.warning("Session write conflict, retrying: %s", session_id)
+
+    # Serialize THIS process's writes to this session. Everything here
+    # runs in the one backend process: the live run persists after each
+    # pass, the usage/state save rides the same record, and a restore
+    # can backfill it while a pass is streaming. The lock removes that
+    # race at its source instead of recovering from it. It is per-process
+    # only, which is why the CAS retry below stays.
+    from berg_agents.durable_management.session_write_lock import (
+        session_write_lock,
+    )
+
+    async with session_write_lock(session_id):
+        # Re-read inside the lock: a write made while this coroutine
+        # waited for it changed the revision, and saving against a
+        # stale one is the conflict being avoided.
+        saved = await store.get(conversation_id=session_id)
+        attempts = _SAVE_ATTEMPTS
+        for attempt in range(attempts):
             try:
-                saved = await store.get(conversation_id=session_id)
-            except LookupError:
-                return None
-    return None
+                return await store.save(
+                    summary=saved.summary, messages=messages
+                )
+            except ConversationConflict:
+                if attempt == attempts - 1:
+                    break
+                # Back off before re-reading: the competing writer is
+                # mid-flight, and retrying into it just conflicts again.
+                await asyncio.sleep(_SAVE_BACKOFF_SECONDS * (attempt + 1))
+                logger.warning(
+                    "Session write conflict (attempt %d/%d): %s",
+                    attempt + 1,
+                    attempts,
+                    session_id,
+                )
+                try:
+                    saved = await store.get(conversation_id=session_id)
+                except LookupError:
+                    logger.warning("Session vanished mid-save: %s", session_id)
+                    return None
+    # Unreachable in the common case; the only way here is a conflict on
+    # every attempt.
+    raise RuntimeError(
+        f"Session {session_id} could not be written after {attempts} "
+        f"attempts (write conflict); this turn's messages were NOT saved"
+    )
 
 
 async def compact_session(

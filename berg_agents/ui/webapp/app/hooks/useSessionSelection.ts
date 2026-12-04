@@ -18,7 +18,7 @@ import useSWR from "swr";
 
 import {
   fetchSessionSelection,
-  storeSessionSelection} from "@/lib/backendCatalog";
+  storeAgentSettings} from "@/lib/backendCatalog";
 
 /** What a conversation recorded as its own choice. */
 export interface SessionSelectionState {
@@ -26,6 +26,21 @@ export interface SessionSelectionState {
   agent: string;
   /** Model id the picker names, or "" for the configured default. */
   model: string;
+}
+
+/**
+ * The half of a conversation's choice being changed.
+ *
+ * Deliberately NOT the flat `{agent, model}` the header pickers used to
+ * send: that shape names only the DEFAULT agent's row, so a pick made
+ * while running as another agent wrote a row nothing read. `agents`
+ * names the row, which is what makes a pick land.
+ */
+export interface SessionSelectionChange {
+  /** Agent the conversation runs as, or "". */
+  agent?: string;
+  /** agent id -> model id, merged onto the recorded map. */
+  agents?: Record<string, string>;
 }
 
 const EMPTY: SessionSelectionState = { agent: "", model: "" };
@@ -44,7 +59,7 @@ const EMPTY: SessionSelectionState = { agent: "", model: "" };
  */
 export function useSessionSelection(sessionId: string | null): {
   selection: SessionSelectionState;
-  record: (change: Partial<SessionSelectionState>) => Promise<void>;
+  record: (change: SessionSelectionChange) => Promise<void>;
   sessionId: string;
 } {
   const current = sessionId ?? "";
@@ -57,19 +72,24 @@ export function useSessionSelection(sessionId: string | null): {
   const selection = data ?? EMPTY;
 
   /**
-   * Record one half of the choice, leaving the other as recorded.
+   * Record part of the choice, leaving the rest as recorded.
    *
-   * Only the half that changed is sent, and the record fills in the
-   * rest: merging on the client would race the read, and an unloaded
-   * cache would clear the half it had not seen yet.
+   * Writes through the SAME writer the settings drawer uses: the two
+   * pickers used to send a flat `{agent, model}` of their own, which
+   * names only the default agent's row - so a pick made while running
+   * as another agent wrote a row nothing read. `agents` names the row.
    *
-   * @param change - The half to change: the agent or the model.
+   * Only what changed is sent, and the record fills in the rest:
+   * merging on the client would race the read, and an unloaded cache
+   * would clear the half it had not seen yet.
+   *
+   * @param change - The agent, or the per-agent model rows, to change.
    */
-  const record = async (
-    change: Partial<SessionSelectionState>,
-  ): Promise<void> => {
+  const record = async (change: SessionSelectionChange): Promise<void> => {
     if (!current) return;
-    await storeSessionSelection(current, change);
+    await storeAgentSettings(current, {
+      activeAgent: change.agent,
+      agents: change.agents});
     await mutate();
   };
 

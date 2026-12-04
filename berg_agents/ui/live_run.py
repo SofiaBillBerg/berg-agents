@@ -469,7 +469,15 @@ class LiveRun:
             raise
         except Exception as exc:  # ruff: ignore[blind-except] - recorded
             self.state = "failed"
+            await self._persist_failure(
+                _failure_detail(exc, model_id, self.session_id),
+                list(self.history or []),
+            )
             self.detail = _failure_detail(exc, model_id, self.session_id)
+            # Logged for the same reason the live path logs it: a resumed
+            # pass that fails is a failed turn, and the terminal is where
+            # the operator looks.
+            logger.exception("resumed turn FAILED: %s", self.detail)
             self.outcome = {
                 "kind": "run",
                 "detail": self.detail,
@@ -567,11 +575,28 @@ class LiveRun:
                 raise
             except Exception as exc:  # ruff: ignore[blind-except] - recorded
                 self.state = "failed"
+                # The turn that just died is written before anything else:
+                # this is the only moment its messages exist anywhere but
+                # the browser, and losing them is the disappearance.
+                await self._persist_failure(
+                    _failure_detail(exc, model_id, self.session_id),
+                    list(history or []),
+                    prompt,
+                )
                 # Named, not bare: see _failure_detail. The exception's
                 # own text is kept verbatim and what was being attempted
                 # rides with it, so "Connection error." is readable as a
                 # specific cause instead of a generic one.
                 self.detail = _failure_detail(exc, model_id, self.session_id)
+                # LOGGED, not just carried. This is the line that makes a
+                # failed turn visible in the terminal at the moment it
+                # fails. Without it the failure lives only on this
+                # in-process object, which `forget` drops at the end of
+                # the turn, so the operator's log holds nothing but 200
+                # OKs while the user's messages disappear. Observed: a
+                # provider 500 on a live turn, recorded in
+                # step_persistence_events.error and nowhere else.
+                logger.exception("turn FAILED: %s", self.detail)
                 self.outcome = {
                     "kind": "run",
                     "detail": self.detail,
@@ -665,6 +690,74 @@ class LiveRun:
             )
         except Exception as exc:  # ruff: ignore[blind-except] - logged
             logger.warning("session persist skipped: %s", exc)
+
+    async def _persist_failure(
+        self, detail: str, prior: list[Any], prompt: str = ""
+    ) -> None:
+        """Write the turn that failed, so a reload still shows it.
+
+        A pass that dies mid-stream writes nothing: ``_finish_pass`` is
+        never reached, so the store holds only the turns before it and
+        the user's message and the partial answer exist nowhere but the
+        browser. Reloading then shows a conversation that skips the turn
+        - the disappearance this fixes.
+
+        The user's own message is rebuilt from the prompt, because a
+        prompt arrives as a string and not as a message, and the failure
+        is written as a closing note: the transcript reads why the turn
+        has no answer instead of never having happened.
+
+        Failure-isolated. A store hiccup here must not mask the
+        exception that is already being reported.
+
+        :param detail: Why the turn failed, named by ``_failure_detail``.
+        :param prior: The messages this turn continued from.
+        :param prompt: The user's message, when the turn has one.
+        """
+        from pydantic_ai.messages import (
+            ModelRequest,
+            ModelResponse,
+            TextPart,
+            UserPromptPart,
+        )
+
+        messages = list(prior)
+        if prompt:
+            messages.append(
+                ModelRequest(parts=[UserPromptPart(content=prompt)])
+            )
+        messages.append(
+            ModelResponse(
+                parts=[TextPart(content=f"\u274c This turn failed: {detail}")]
+            )
+        )
+        try:
+            from berg_agents.durable_management import (
+                conversation_store,
+                transcripts,
+            )
+            from berg_agents.durable_management.projects import resolve_project
+
+            root = self.root_dir
+            transcripts.append_new_messages(
+                self.session_id, resolve_project(root), messages
+            )
+            store = conversation_store.get_store(root)
+            await conversation_store.record_turn(
+                store, self.session_id, messages
+            )
+            logger.error(
+                "failed turn persisted for the record: %s", self.session_id
+            )
+        except Exception as exc:  # ruff: ignore[blind-except] - logged
+            # The original failure is the news; this one is secondary,
+            # but it is still logged, because a turn that cannot be
+            # written at all is a second loss.
+            logger.exception(
+                "failed turn could NOT be persisted: %s (%s)",
+                self.session_id,
+                exc,
+            )
 
     def _resume_payload(self) -> dict[str, Any]:
         """What the resume carries: approvals, and results for questions.
@@ -906,12 +999,3 @@ def register(run: LiveRun) -> LiveRun:
     """Remember a session's run so later requests reach it."""
     _runs[run.session_id] = run
     return run
-
-
-def forget(session_id: str | None) -> None:
-    """Drop a session's run, at the end of a turn or a process restart.
-
-    :param session_id: The conversation's id.
-    """
-    if session_id:
-        _runs.pop(session_id, None)
