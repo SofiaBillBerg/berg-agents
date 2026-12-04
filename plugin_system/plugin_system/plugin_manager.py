@@ -437,13 +437,35 @@ class PluginManager:
         logger.info(f"Resolved load order for {len(load_order)} plugins")
 
         # Load plugins in dependency order
+        failed: list[str] = []
         for plugin_id in load_order:
             try:
                 await self.load_plugin(plugin_id or "unknown")
             except Exception as e:
+                # The traceback stays, because the cause is in it. What
+                # does NOT is worth having: a per-plugin traceback is
+                # noise when several break at once, and the count and
+                # the names are the thing an operator reads first.
+                failed.append(plugin_id or "unknown")
                 logger.exception(
                     f"Failed to load {plugin_id or 'unknown'}, continuing: {e}"
                 )
+
+        # NAMED, not counted. "3 plugins failed" sends the reader hunting
+        # through the scrollback for which three; the names are the
+        # answer, and they are short enough to log whole. This is the
+        # line that says first-hand whether a breakage is one plugin or
+        # all of them — the difference between a bad config entry and a
+        # broken plugin base class.
+        if failed:
+            logger.warning(
+                "Plugins loaded with %d failure(s): %s (of %d discovered)",
+                len(failed),
+                ", ".join(failed),
+                len(load_order),
+            )
+        else:
+            logger.info("Plugins loaded: %d, no failures", len(load_order))
 
         logger.info("Plugin loading complete")
 

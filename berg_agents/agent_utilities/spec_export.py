@@ -47,16 +47,27 @@ logger = logging.getLogger(__name__)
 #: capability arrives EITHER from the file OR from berg - never both, which is
 #: the whole point of making it configurable at all.
 _FLAG_CAPABILITIES: dict[str, tuple[str, bool]] = {
-    "web_tools": ("WebSearch", True),
+    # berg's own web search is a LOCAL backend (web_backends.make_web_search),
+    # so it works on every provider. The library's WebSearch uses the model's
+    # NATIVE tool and raises UserError on models without it - so a spec that
+    # declares WebSearch turns berg's working local search off for a native
+    # tool that needs the Responses API, and every turn then fails with
+    # "WebSearchTool is not supported with OpenAIChatModel". That is what the
+    # export did to Sofia's spec; it does not do it again.
+    "web_tools": ("WebSearch", False),
     # Skills and ToolSearch now ride in ``custom_capability_types`` at the
     # spec build (the documented mechanism, and the reason a YAML file can
     # name them). They were listed as kwarg-only, which is why an agent
     # that had skills exported them as "berg adds these" instead of
     # declaring them in the file.
-    "skills": ("Skills", True),
+    # Skills needs `directories`; a bare name in the file fails with
+    # "from_spec() missing 1 required positional argument".
+    "skills": ("Skills", False),
     "ask_user": ("AskUser", True),
-    "runaway_guard": ("RunawayGuard", True),
-    "wall_clock_guard": ("WallClockGuard", True),
+    # RunawayGuard needs `limit`.
+    "runaway_guard": ("RunawayGuard", False),
+    # WallClockGuard needs `limit_seconds`.
+    "wall_clock_guard": ("WallClockGuard", False),
     "tool_search": ("ToolSearch", True),
     # SubAgents cannot be declared: its get_serialization_name() returns
     # None, the library opting out.
@@ -68,11 +79,17 @@ _FLAG_CAPABILITIES: dict[str, tuple[str, bool]] = {
     # ``_apply_spec`` drops berg's copy when one does - which is why it is
     # reported in the berg-adds list rather than omitted from both.
     "delegation_gate": ("DelegationApprovalGate", True),
-    "capability_authoring": ("CapabilityCreation", True),
+    "capability_authoring": ("CapabilityCreation", False),
     "reinject_prompt": ("ReinjectSystemPrompt", True),
     "model_retries": ("RetryOnModelErrors", True),
-    "mcp_toolsets": ("MCP", True),
-    "context_capabilities": ("CompactOnRequest", True)}
+    # MCP needs `url`.
+    "mcp_toolsets": ("MCP", False),
+    # CompactOnRequest is a HARNESS class, not a library one, and berg
+    # does not register it in `custom_capability_types` - so a spec
+    # naming it fails with "Capability 'CompactOnRequest' is not in the
+    # provided custom_capability_types". It has a serialization name and
+    # is still not nameable, which is the distinction this column carries.
+    "context_capabilities": ("CompactOnRequest", False)}
 
 #: Flags whose capability is berg's workspace toolset - not a spec capability
 #: at all, because its argument is a toolset object.

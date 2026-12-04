@@ -760,7 +760,12 @@ async def _durable_step(
         session_id=session_id, agent=agent, model_id=model_id
     )
     run.deps = await _turn_deps(sessions, session_id, model_id)
-    run.start(agent=agent_obj, prompt=text, model_id=model_id)
+    run.start(
+        agent=agent_obj,
+        prompt=text,
+        model_id=model_id,
+        agent_name=agent or DEFAULT_AGENT,
+    )
     return run, minted
 
 
@@ -1238,6 +1243,7 @@ async def _resume_parked_turn(
     run.resume(
         agent=agent_obj,
         model_id=model_id,
+        agent_name=agent or DEFAULT_AGENT,
         deferred=DeferredToolResults(
             approvals=_approval_results(calls),
             calls={
@@ -1314,25 +1320,39 @@ async def _build_turn_agent(
         "chat", root_dir=root_dir, session_id=session_id
     )
     plugin_tools = [*plugin_tools, *plan_tools(root_dir, session_id)]
-    from berg_agents.durable_management import step_store
 
-    recording = step_store.persistence_capability(agent or DEFAULT_AGENT)
     # ONE path to build an agent: the registry card, whatever the selection.
     # The default chat agent used to be built by calling its builder
     # directly, which was a second construction path the card's own
     # capabilities - coordination among them - never saw. The card adds the
     # Peers capability for whichever agent is built, so both halves of the
     # selection reach the same agents and the same foundation.
-    return (
-        _harness()
-        .get_agent(agent or DEFAULT_AGENT)
-        .build_agent(
-            model_id=model_id or None,
-            root_dir=root_dir,
-            plugin_tools=plugin_tools,
-            session_id=session_id,
-            capabilities=[recording],
+    def _build() -> Any:
+        return (
+            _harness()
+            .get_agent(agent or DEFAULT_AGENT)
+            .build_agent(
+                model_id=model_id or None,
+                root_dir=root_dir,
+                plugin_tools=plugin_tools,
+                session_id=session_id,
+                # No StepPersistence here: it is a per-RUN observer, and a
+                # cached agent would hand the second pass the first pass's
+                # observer, recording run 2's steps against run 1's
+                # frontier. `LiveRun` supplies it per pass instead.
+            )
         )
+
+    # Cached per (session, agent, root, plugin set). The model is NOT in
+    # the key: `SelectModel` answers it per request step from the run's
+    # deps, so a cached agent honours a model changed mid-conversation.
+    from berg_agents.ui.turn_agent_cache import get_or_build
+
+    return get_or_build(
+        session_id=session_id,
+        agent=agent or DEFAULT_AGENT,
+        root_dir=root_dir,
+        build=_build,
     )
 
 

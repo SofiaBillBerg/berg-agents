@@ -41,7 +41,7 @@ import logging
 from typing import Any
 
 from berg_agents.agents.guardian import GuardianDeps
-from berg_agents.core.harness import Harness
+from berg_agents.core.harness import Harness, shared_harness
 
 logger = logging.getLogger(__name__)
 
@@ -182,10 +182,13 @@ class BergAgentsApp:
         :param enable_inference: Whether the default harness may
             call the model synchronously.
         """
-        self.harness = harness or Harness(
-            enable_router_stats=enable_router_stats,
-            enable_inference=enable_inference,
-        )
+        # THE ONE registry, shared with the UI. Building a second one here put
+        # the app's agent list and the chat path's on different objects:
+        # ``register_spec_agents`` registered a user's agent into THIS
+        # one while ``_build_turn_agent`` read ``shared_harness()``, so an
+        # agent the UI offered raised ``KeyError: Unknown agent``. See
+        # ``core/harness/registry.py``.
+        self.harness = harness or shared_harness(enable_inference=True)
 
     @classmethod
     def create(cls, config: dict[str, Any] | None = None) -> BergAgentsApp:
@@ -211,9 +214,18 @@ class BergAgentsApp:
         # 2) Global .berg-agents (bergagents.jsonc via settings) if not set
         _apply_global_settings(opts, config)
 
-        harness = Harness(
-            enable_router_stats=opts.enable_router_stats,
+        # THE ONE registry, shared with the UI. This used to construct its own
+        # `Harness`, which was the second of THREE registries in one
+        # process (this one, `shared_harness()`, and `__init__`'s): the
+        # chat path reads `shared_harness()` while the routes and this
+        # factory read this one, so a user-installed agent registered by
+        # the server's lifespan was visible in the roster and absent to
+        # the builder — `KeyError: Unknown agent 'master-agent'` on a turn
+        # the UI was offering. `create_asgi_app` goes through here, so the
+        # ASGI path and the routes now agree.
+        harness = shared_harness(
             enable_inference=opts.enable_inference,
+            enable_router_stats=opts.enable_router_stats,
             hitl_gates=GuardianDeps(**_guardian_gate_kwargs(opts.hitl_rules)),
             model_cfg=(
                 {"model_routing": opts.model_routing}

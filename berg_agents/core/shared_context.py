@@ -47,8 +47,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import UTC, datetime
 import json
+import logging
+import os
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 #: Canonical human-authored sections, in render order. One plain file each
 #: so the user edits them independently; the names are the vocabulary.
@@ -63,6 +67,95 @@ SECTIONS: tuple[str, ...] = (
     "notes",  # freeform things worth remembering
     "learnings",  # what/why insights - never bare counters
 )
+
+#: The empty shape a missing section file is seeded with.
+#:
+#: Seeded EMPTY, never seeded full: a file that arrives carrying somebody
+#: else's rules reads as an imposition, and the worked example the shape
+#: came from (`preferences`) is living content that belongs in the
+#: project's own file, not in a template every new project inherits.
+#: The title names the section's JOB rather than its topic, and the one
+#: placeholder subsection says what belongs there so the first entry has
+#: a model to follow.
+#:
+#: Shape authority: `notes/shared-context-section-template.md`.
+SECTION_SEEDS: dict[str, str] = {
+    "preferences": """# Preferences — how Sofia likes work done
+
+(shared-owned; the agent reads this every turn)
+
+## Preference
+
+- <what you prefer, and why — a preference without its why is a rule the
+  agent cannot apply to a case it was not written for>
+""",
+    "knowledge": """# Knowledge — durable facts about the project and framework
+
+(shared-owned; the agent reads this every turn)
+
+## Fact
+
+- <a durable fact, with why it matters — record it so it is not
+  re-researched later>
+""",
+    "research": """# Research — findings worth keeping
+
+(shared-owned; the agent reads this every turn)
+
+## Finding
+
+- <a finding, and what it changes about how the work is done>
+""",
+    "work-notes": """# Work notes — ongoing work, status and open threads
+
+(shared-owned; the agent reads this every turn)
+
+## Note
+
+- <what is being worked on, and what it is waiting on>
+""",
+    "project": """# Project — what this project is and how it works well
+
+(shared-owned; the agent reads this every turn)
+
+## About
+
+- <what the project is, and how it works well — not a changelog>
+""",
+    "task-state": """# Task state — the current task and what is open
+
+(shared-owned; the agent reads this every turn)
+
+## Current
+
+- <the task in flight, its status, and the open threads it is waiting on>
+""",
+    "files": """# Files — relevant files and references
+
+(shared-owned; the agent reads this every turn)
+
+## Reference
+
+- <a file or path, and why it matters — not a listing>
+""",
+    "notes": """# Notes — freeform things worth remembering
+
+(shared-owned; the agent reads this every turn)
+
+## Note
+
+- <something worth remembering, and why>
+""",
+    "learnings": """# Learnings — what and why, never bare counters
+
+(shared-owned; the agent reads this every turn)
+
+## Learning
+
+- <what should be used more, and in what way — with the WHY. Approval,
+  rejection and error counts are the router's input, not this file; they
+  age into noise within a turn>
+"""}
 
 
 @dataclass
@@ -276,6 +369,70 @@ class SharedContext:
             if body:
                 chunks.append(f"## {section}\n{body}")
         return "\n\n".join(chunks)
+
+    def seed_missing(self) -> list[str]:
+        """Create the section files that do not exist yet, empty-shaped.
+
+                A section named in ``SECTIONS`` with no file behind it is a name,
+                not a place: the system prompt tells the agent to record learnings
+                "always saying why", and with no file that instruction has nowhere
+                to land — which is how `learnings` came to be a tuple entry and a
+                sentence in a prompt rather than something anyone could write to.
+
+                Two rules, both from `notes/shared-context-section-template.md`:
+
+                * **Empty, never full.** A seeded file that arrives carrying
+                  somebody else's rules reads as an imposition; the worked example
+                  is living content belonging in the project's own file.
+                * **Journalled, never silent.** The `preferences` section was once
+                  emptied outside the app's write path and left no journal entry,
+                  so the app could not tell that it had happened. Seeding goes
+                  through the same journaling ``write``, so a seed is visible.
+
+                Existing files are never touched. A project with its own
+                `preferences` (2149 bytes of real guidance) keeps it byte for
+                byte.
+
+                The PROJECT layer only: it shadows global per section, and the
+                template puts live content in `<project>/.berg-agents/context/`.
+                Seeding the global layer too would create nine files nobody
+                shadows, which is noise rather than guidance.
+
+                When the project layer IS the global one because there is no project —
+        a workspace with no ``.berg-agents`` of its own falls back there —
+        this seeds nothing and returns empty rather than filling the shared
+        store. A missing project directory must not write global context.
+
+                The two resolving to the same path is NOT the signal on its own:
+                an explicit ``BERG_AGENTS_CONFIG_DIR`` makes project and global
+                the same directory by design, and that designated directory is
+                exactly where a project's context belongs. What distinguishes a
+                fallback from an override is whether the override is set.
+
+                :return: The section names actually created, empty when every
+                    file already existed, or when there is no project layer to
+                    seed.
+        """
+        layer = self.project()
+        overridden = bool(os.environ.get("BERG_AGENTS_CONFIG_DIR", "").strip())
+        if layer.root == self.global_().root and not overridden:
+            logger.info(
+                "No project context layer (%s); seeding skipped rather "
+                "than writing the global store",
+                layer.root,
+            )
+            return []
+        seeded: list[str] = []
+        for section in SECTIONS:
+            if section not in SECTION_SEEDS:
+                continue
+            path = layer.path_for(section)
+            if path.is_file():
+                continue
+            body = SECTION_SEEDS[section]
+            if layer.write(section, body, why="seeded the empty section shape"):
+                seeded.append(section)
+        return seeded
 
     def history(self, section: str | None = None) -> list[dict[str, Any]]:
         """Journal entries across layers, newest first.

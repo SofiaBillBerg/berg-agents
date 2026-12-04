@@ -158,9 +158,16 @@ class SpecAgent:
         from berg_agents.agent_utilities.agent_card import DEFAULT_AGENT
         from berg_agents.agents.build import build_agent
 
+        # The caller's model wins over the spec's declared one. A spec
+        # names a default; a turn carries the session's actual pick (and a
+        # resume restores it), so passing both makes
+        # `build_agent() got multiple values for keyword argument 'model_id'`
+        # — which is what a spec agent hit the first time one was ever
+        # built through the turn path.
+        called_with = kwargs.pop("model_id", None)
         return build_agent(
             DEFAULT_AGENT,
-            model_id=self.model_id,
+            model_id=called_with or self.model_id,
             instructions=self.instructions,
             active_agent=self.name,
             active_agent_description=self.description,

@@ -180,6 +180,22 @@ export function useRunWatch(deps: UseRunWatchDeps): RunWatch {
   // Whether this client is currently subscribed to a run it did not start
   // (after a reload, a tab switch, or a second browser).
   const isFollowingRef = useRef(false);
+  // Whether THIS tab started a run that has not been accounted for yet.
+  // Set from the moment its send begins streaming, cleared once the watch
+  // has handled the run it produced.
+  //
+  // It exists because a turn can fail before the server ever reports the
+  // run live - the model request is what makes a run "live", and a
+  // capability error, an unsupported tool or a bad model raises before
+  // that. Such a run leaves no `live` observation behind, so
+  // `isFollowingRef` stays false, and the watch's "predates this tab's
+  // watch" branch then adopts a failure THIS TAB JUST CAUSED as history:
+  // silently, with no dialog and no reload. The send is the fact that
+  // distinguishes the two, and only this tab knows it.
+  const startedRunRef = useRef(false);
+  useEffect(() => {
+    if (isStreaming) startedRunRef.current = true;
+  }, [isStreaming]);
   // The last settled run this tab has accounted for (reloaded its
   // transcript, reported its failure once): a session key plus a
   // fingerprint of the settled status. ``null`` means the tab has not
@@ -217,6 +233,7 @@ export function useRunWatch(deps: UseRunWatchDeps): RunWatch {
     if (settledRunRef.current && settledRunRef.current.session !== sessionId) {
       settledRunRef.current = null;
       isFollowingRef.current = false;
+      startedRunRef.current = false;
     }
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -281,12 +298,18 @@ export function useRunWatch(deps: UseRunWatchDeps): RunWatch {
               // A run's settled fingerprint.
               const fingerprint = settled.fingerprint;
               const known = settledRunRef.current;
-              if (known === null && !isFollowingRef.current) {
+              if (
+                known === null &&
+                !isFollowingRef.current &&
+                !startedRunRef.current
+              ) {
                 // The settled run predates this tab's watch of
-                // the session — adopt it without acting.
+                // the session — adopt it without acting. The run this
+                // tab started has now been accounted for either way.
                 settledRunRef.current = {
                   session: sessionId,
                   fingerprint};
+                startedRunRef.current = false;
               } else if (
                 known === null ||
                 known.session !== sessionId ||
@@ -307,6 +330,7 @@ export function useRunWatch(deps: UseRunWatchDeps): RunWatch {
                   isFollowingRef.current = false;
                   setPendingSteering([]);
                 }
+                startedRunRef.current = false;
                 await reloadSession(sessionId);
                 if (!cancelled) {
                   settledRunRef.current = {

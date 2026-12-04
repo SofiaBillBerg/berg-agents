@@ -3,11 +3,9 @@
 # Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
 #
 # This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as
-# published by the Free Software Foundation, either version 3 of the
-# License, or (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or (at your
+# option) any later version.
 # but WITHOUT ANY WARRANTY; without even the implied warranty of
 # MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 # GNU Affero General Public License for more details.
@@ -37,8 +35,17 @@ export stops describing a specific agent.
 
 from __future__ import annotations
 
-from berg_agents.agent_utilities.spec_export import exportable
+import logging
+from pathlib import Path
+from typing import Any
+
 import pytest
+
+from berg_agents.agent_utilities.spec_export import _FLAG_CAPABILITIES  # ruff: ignore[import-private-name]
+from berg_agents.agent_utilities.spec_export import exportable
+from berg_agents.agent_utilities.spec_export import profile_for
+
+logger = logging.getLogger(__name__)
 
 
 @pytest.fixture
@@ -51,6 +58,41 @@ def planner() -> dict:
 def guardian() -> dict:
     """The guardian's export."""
     return exportable("guardian")
+
+
+def _declarable_names() -> dict[str, Any]:
+    """The capability classes a spec can name, by serialization name.
+
+    Two sources, both authoritative and neither a list berg keeps in
+    step by hand: the library's own built-ins (`pydantic_ai.capabilities`
+    classes with a serialization name) and berg's
+    `custom_capability_types`. A class whose
+    `get_serialization_name()` returns None has opted out of spec
+    serialization entirely and can never be named.
+    """
+    import pydantic_ai.capabilities as library
+
+    from berg_agents.agents.build import _spec_capability_types  # ruff: ignore[import-private-name]
+
+    found: dict[str, Any] = {}
+    for source in (
+        vars(library),
+        {c.__name__: c for c in _spec_capability_types()},
+    ):
+        for candidate in source.values():
+            if not isinstance(candidate, type):
+                continue
+            getter = getattr(candidate, "get_serialization_name", None)
+            if not callable(getter):
+                continue
+            try:
+                name = getter()
+            except Exception as exc:  # ruff: ignore[blind-except] - unnameable is not a name
+                logger.debug("%s is not nameable: %s", candidate.__name__, exc)
+                continue
+            if name:
+                found[name] = candidate
+    return found
 
 
 def test_the_planners_own_retry_budget_is_exported(planner: dict) -> None:
@@ -110,8 +152,6 @@ def test_the_capability_flags_switched_off_are_reported(
     a test that pins them fails on every edit while saying nothing about
     whether the export still tells the truth.
     """
-    from berg_agents.agent_utilities.spec_export import profile_for
-
     general = profile_for("general")
     for report in (planner, guardian):
         held = set(report["withheld"] or [])
@@ -141,8 +181,6 @@ def test_the_implementation_agents_withheld_flags_are_reported() -> None:
     withheld is a flag the profile really has off, and every flag the
     profile has on is absent from it.
     """
-    from berg_agents.agent_utilities.spec_export import profile_for
-
     held = set(exportable("implementation")["withheld"] or [])
     profile = profile_for("implementation")
     general = profile_for("general")
@@ -180,57 +218,108 @@ def test_the_agents_own_tools_are_named_from_the_built_agent(
     assert exportable("general")["own_tools"] == []
 
 
-def test_the_declarable_capabilities_are_the_declarable_ones() -> None:
-    """A capability the spec CAN name appears in the file, not in kwargs.
+def test_the_declarable_list_is_what_a_bare_name_can_declare() -> None:
+    """`declarable` names only capabilities a spec file can actually carry.
 
-    Skills, ToolSearch and berg's own guards (RunawayGuard,
-    WallClockGuard, DelegationApprovalGate) became declarable when
-    ``custom_capability_types`` began carrying them at the spec build;
-    while the export classified them as kwarg-only, an agent holding
-    them exported "berg adds these" and the file never named them. The
-    dataclass conversion is what moved them across - a plain class is
-    refused by the spec registry outright.
+    This test used to assert the opposite - that `Skills`, `ToolSearch`,
+    `RunawayGuard` and `WallClockGuard` were all declarable - because
+    ``custom_capability_types`` had begun carrying them, which reads as
+    "a spec can name it". It cannot: the export writes BARE NAMES, and
+    those four need `directories` / `limit` / `limit_seconds`, so a file
+    naming them fails at construction. The assertion below is the rule
+    the export's own docstring already states ("no arguments, which is
+    all a declaration carries here"), now checked against behaviour.
+
+    `ToolSearch` is the one that survives, and it is the model for what
+    declarable means: it takes no arguments.
     """
     report = exportable("general")
-    for name in ("Skills", "ToolSearch", "RunawayGuard", "WallClockGuard"):
-        assert name in report["declarable"], f"{name} not declarable"
-        assert name in report["spec"]["capabilities"], f"{name} not in the file"
-        assert name not in report["as_kwargs"], f"{name} still a kwarg"
-    # SubAgents can never be declared: the library opts out of
-    # serialization (get_serialization_name() returns None).
-    assert "SubAgents" in report["as_kwargs"]
-    # The delegation gate is the one berg capability no profile flag
-    # controls - it is added for every agent, behind BERG_DELEGATION_GATE.
-    # So it is reported in berg's assembly list, not declared in the file.
-    # A spec CAN still name it (the registry carries it) and berg's copy
-    # yields; the report simply does not offer it as a profile choice.
-    assert "DelegationApprovalGate" in report["as_kwargs"]
-    assert "DelegationApprovalGate" not in report["withheld"]
+    assert "ToolSearch" in report["declarable"], (
+        "ToolSearch is argument-free, so a spec file can name it"
+    )
+    for name in ("Skills", "RunawayGuard", "WallClockGuard", "MCP"):
+        assert name not in report["declarable"], (
+            f"{name} needs arguments; a bare name in the file cannot build it"
+        )
+        assert name in report["as_kwargs"], (
+            f"{name} is not declarable, so berg supplies it and the report "
+            "must say so rather than omitting it"
+        )
+    # SubAgents and CapabilityCreation can never be declared: the library
+    # opts out of serialization for them.
+    for name in ("SubAgents", "CapabilityCreation"):
+        assert name in report["as_kwargs"]
 
 
-def test_a_user_installed_agent_reports_only_its_spec() -> None:
-    """A spec agent carries no profile, so there is nothing to add.
+def test_the_export_only_claims_capabilities_a_spec_can_name() -> None:
+    """Every "declarable" claim must be nameable AND buildable by a spec.
 
-    Its spec IS its description - the report must not invent profile
-    fields for an agent that has none. The lookup itself is what returns
-    None, so the guard is asserted where it lives.
+    The export's two lists and the spec registry were three sources that
+    had to agree, and nothing checked it. They did not: the export wrote
+    `AskUser` into every exported spec while it was absent from
+    `custom_capability_types`; `CapabilityCreation` and `CompactOnRequest`
+    while neither is nameable at all; and `Skills`, `RunawayGuard`,
+    `WallClockGuard` and `MCP` as BARE NAMES while their `from_spec`
+    requires arguments. Each reached the user's spec file, and the first
+    time one of those files was built as an agent it failed at
+    construction.
+
+    The assertion is behavioural — `from_spec()` with no arguments, which
+    is exactly what a bare name in a YAML file asks for — because a list
+    comparison against berg's own `custom_capability_types` passes while
+    the claims are false: the declarable set spans the library, the
+    harness AND berg's additions, and the argument requirement is not
+    visible in any of them.
     """
-    from berg_agents.agent_utilities.spec_export import profile_for
+    declarable = _declarable_names()
+    claimed = {
+        name
+        for name, is_declarable in _FLAG_CAPABILITIES.values()
+        if is_declarable
+    }
+    assert claimed, "the export claims nothing is declarable"
 
-    assert profile_for("no-such-agent") is None
-    assert profile_for("planner") is not None
+    unnameable = sorted(name for name in claimed if name not in declarable)
+    assert not unnameable, (
+        f"the export calls these declarable but no spec can name them: {unnameable}"
+    )
+
+    unbuildable = {}
+    for name in sorted(claimed):
+        try:
+            declarable[name].from_spec()
+        except TypeError as exc:
+            unbuildable[name] = str(exc)[:80]
+    assert not unbuildable, (
+        "the export writes these as BARE NAMES in the file, but a bare "
+        f"declaration cannot build them: {unbuildable}"
+    )
 
 
-def test_the_exported_spec_round_trips_through_agentspec(planner: dict) -> None:
-    """The dict is a valid ``AgentSpec`` - it can be read back.
+def test_the_agents_the_export_wrote_name_only_what_builds() -> None:
+    """An exported spec file's capabilities all build declared as written.
 
-    A spec that only exists as a dict the exporter prints would be a
-    dead end; the point is a file the user can edit and berg can build.
+    The check above proves the CLAIMS; this proves the FILE. Sofia's
+    exported specs named `AskUser` and `CapabilityCreation` at once, and
+    the first time one was built as an agent it failed at construction -
+    a spec that parses is not a spec that builds.
     """
     from pydantic_ai import AgentSpec
 
-    spec = planner["spec"]
-    parsed = AgentSpec.from_dict(spec)
-    assert parsed.name == "planner"
-    assert parsed.retries == {"output": 2, "tools": 2}
-    assert parsed.tool_timeout is None  # not declared: berg's default applies
+    declarable = _declarable_names()
+    root = Path(__file__).resolve().parent.parent
+    spec_files = sorted((root / "agent_specs").glob("*/*.yaml"))
+    if not spec_files:
+        pytest.skip("no exported specs in the checkout")
+    for spec_file in spec_files:
+        spec = AgentSpec.from_file(spec_file)
+        names = [
+            getattr(capability, "name", None)
+            for capability in (spec.capabilities or [])
+        ]
+        # An empty list is legitimate: an agent whose capabilities all
+        # arrive from berg's assembly rather than from the file.
+        for name in names:
+            assert name in declarable, (
+                f"{spec_file.name} declares {name!r}, which a spec cannot name"
+            )

@@ -361,6 +361,9 @@ class LiveRun:
         #: Decisions the run is parked on: {tool_call_id: {...}}.
         self.pending: dict[str, dict[str, Any]] = {}
         self.resumed = asyncio.Event()
+        #: The logical agent name the recording capability is built for,
+        #: set when a pass starts. Empty until then.
+        self.agent_name = ""
         self.state = "idle"
         self.detail = ""
         self.outcome: dict[str, Any] | None = None
@@ -385,34 +388,50 @@ class LiveRun:
         prompt: str,
         model_id: str = "",
         history: Any = None,
+        agent_name: str = "",
     ) -> None:
         """Run one turn in the background.
 
-        :param agent: The built agent (StepPersistence rides it).
+        :param agent: The built agent. It carries no StepPersistence:
+            the observer is supplied per pass from `agent_name`, because
+            a cached agent must not hand the second pass the first
+            pass's observer.
         :param prompt: The user's message.
         :param model_id: Recorded with the outcome.
         :param history: Messages this turn continues from.
+        :param agent_name: The logical name recorded on the run's steps.
         """
         self.state = "running"
+        self.agent_name = agent_name
         self.task = asyncio.create_task(
             self._run(agent, prompt, model_id, history)
         )
 
-    def resume(self, *, agent: Any, model_id: str = "", deferred: Any) -> None:
+    def resume(
+        self,
+        *,
+        agent: Any,
+        model_id: str = "",
+        deferred: Any,
+        agent_name: str = "",
+    ) -> None:
         """Continue a parked turn from the decisions the user just made.
 
         For a run this process no longer holds: the conversation carries
         the calls it was parked on, and the answers resume it — the same
         pass a live run would have taken, started from the durable half.
 
-        :param agent: The built agent (StepPersistence rides it).
+        :param agent: The built agent. Carries no StepPersistence; the
+            observer is supplied per pass from `agent_name`.
         :param model_id: Recorded with the outcome.
         :param deferred: ``DeferredToolResults`` for the parked calls.
+        :param agent_name: The logical name recorded on the run's steps.
         """
         self.pending = {}
         self._answers = {}
         self.resumed.set()
         self.state = "running"
+        self.agent_name = agent_name
         self.task = asyncio.create_task(self._resume(agent, model_id, deferred))
 
     async def _resume(self, agent: Any, model_id: str, deferred: Any) -> None:
@@ -428,7 +447,9 @@ class LiveRun:
             "output_type": [str, DeferredToolRequests],
             # A resumed pass is the same conversation with the same
             # cumulative usage, so it needs the same unbounded budget.
-            "usage_limits": _unbounded_usage()}
+            "usage_limits": _unbounded_usage(),
+            # The per-pass observer, not the cached agent's.
+            "capabilities": self._run_capabilities()}
         if self.conversation is not None:
             # A conversation carries its own id; naming one as well is
             # ambiguous.
@@ -460,6 +481,36 @@ class LiveRun:
         self.outcome = None
         self._done.set()
 
+    def _run_capabilities(self) -> list[Any]:
+        """The capabilities ONE pass runs with.
+
+        StepPersistence is a per-run observer: it holds the run's frontier
+        and snapshots each settled step. The agent is now built once per
+        session and cached, so carrying the observer on it would hand the
+        second pass the first pass's observer — run 2's steps recorded
+        against run 1's frontier. Building one here makes its lifetime
+        the pass.
+
+        The store is shared process-wide (`step_store()` caches it), so
+        this is one small object per pass, not one database handle.
+
+        An unavailable observer returns empty rather than raising: the
+        pool is started by the server's lifespan and absent in a bare
+        process, and a turn must not be lost to its own recorder.
+
+        :return: The recording capability, or empty when it cannot build.
+        """
+        try:
+            from berg_agents.durable_management import step_store
+
+            recording = step_store.persistence_capability(
+                self.agent_name or "general"
+            )
+        except Exception as exc:  # ruff: ignore[blind-except] - a turn outlives its recorder
+            logger.warning("step recording unavailable this pass: %s", exc)
+            return []
+        return [recording] if recording is not None else []
+
     async def _run(
         self, agent: Any, prompt: str, model_id: str, history: Any
     ) -> None:
@@ -479,7 +530,9 @@ class LiveRun:
             "output_type": [str, DeferredToolRequests],
             # The session's usage is cumulative, so the library default
             # would become a per-session death (see _unbounded_usage).
-            "usage_limits": _unbounded_usage()}
+            "usage_limits": _unbounded_usage(),
+            # The per-pass observer, not the cached agent's.
+            "capabilities": self._run_capabilities()}
         if self.conversation is not None:
             # Continue the session's own conversation - its usage and any
             # calls it is parked on travel with it, which a rebuilt

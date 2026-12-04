@@ -108,12 +108,18 @@ def _record_outcome(task_id: str, *, model_id: str, success: bool) -> None:
     :param success: Whether the turn completed.
     """
     try:
-        from berg_agents.core.harness import Harness
+        from berg_agents.core.harness import shared_harness
         from berg_agents.core.turn import record_turn_outcome
 
-        harness = Harness(enable_inference=False)
+        # THE ONE registry. This used to build a throwaway
+        # ``Harness(enable_inference=False)`` to call ``record_turn_outcome``,
+        # which recorded into a router-stats object nobody ever read:
+        # the UI reads ``shared_harness().get_router_stats()``. So every
+        # chat turn recorded a successful outcome into an instance that
+        # was garbage-collected at the end of this function — which is
+        # why the stats surface looked like it never worked.
         record_turn_outcome(
-            harness,
+            shared_harness(),
             task_type="chat",
             complexity="standard",
             description="chat turn",

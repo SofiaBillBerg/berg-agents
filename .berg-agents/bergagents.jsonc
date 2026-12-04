@@ -150,26 +150,61 @@
         "apiKey": "${env:BERG_AGENT_OLLAMA_API_KEY}"
       },
       "models": {
+        "lfm2.5:8b": {
+          "name": "lfm2.5:8b",
+          "limit": {
+            "context": 128000,
+            "output": 120000
+          }
+        },
         "bonsai-2:9b": {
-          "name": "bonsai-2:9b"
+          "name": "bonsai-2:9b",
+          "limit": {
+            "context": 262144,
+            "output": 235929
+          }
         },
         "byczech/qwen3.6-16G-UD-IQ3_S:35b": {
-          "name": "byczech/qwen3.6-16G-UD-IQ3_S:35b"
+          "name": "byczech/qwen3.6-16G-UD-IQ3_S:35b",
+          "limit": {
+            "context": 262144,
+            "output": 235929
+          }
         },
         "gemma4:12b": {
-          "name": "gemma4:12b"
+          "name": "gemma4:12b",
+          "limit": {
+            "context": 262144,
+            "output": 235929
+          }
         },
         "hf.co/IsValorum/Qwen3.8-27B-VAL-APEX-I-MiniPlus-V3-GGUF": {
-          "name": "hf.co/IsValorum/Qwen3.8-27B-VAL-APEX-I-MiniPlus-V3-GGUF"
+          "name": "hf.co/IsValorum/Qwen3.8-27B-VAL-APEX-I-MiniPlus-V3-GGUF",
+          "limit": {
+            "context": 262144,
+            "output": 235929
+          }
         },
         "hf.co/JackAgentLead/Jack-3.8-27B-Coder-16GB-VRAM:latest": {
-          "name": "Jack-3.8-27B-Coder"
+          "name": "Jack-3.8-27B-Coder",
+          "limit": {
+            "context": 262144,
+            "output": 235929
+          }
         },
-        "ornith:9b-q4_K_M": {
-          "name": "ornith:9b-q4_K_M"
+        "ornith-1.5:9b": {
+          "name": "ornith-1.5:9b",
+          "limit": {
+            "context": 262144,
+            "output": 235929
+          }
         },
         "ssfdre38/gemma4-turbo:latest": {
-          "name": "ssfdre38/gemma4-turbo:latest"
+          "name": "ssfdre38/gemma4-turbo:latest",
+          "limit": {
+            "context": 131072,
+            "output": 125000
+          }
         }
       }
     },
@@ -359,6 +394,7 @@
           "kimi-k2.6",
           "kimi-k2.7-code",
           "logfare/auto",
+          "lfm2.5:8b",
           "auto/best-free",
           "auto/free-combo",
           "bonsai-2:9b",
@@ -411,6 +447,8 @@
       "standard": {
         "max_tokens": 1000000,
         "models": [
+          "ornith-1.5:9b",
+          "lfm2.5:8b",
           "ssfdre38/gemma4-turbo:latest",
           "bonsai-2:9b",
           "logfare/auto",
@@ -444,7 +482,8 @@
         "max_tokens": 200000,
         "models": [
           "bonsai-2:9b",
-          "ornith:9b-q4_K_M",
+          "ornith-1.5:9b",
+          "lfm2.5:8b",
           "ssfdre38/gemma4-turbo:latest",
           "gemma4:12b",
           "mradermacher/qwen3-14b-code-reasoning-conversational-GGUF:Q6_K",

@@ -106,6 +106,19 @@ def _select_conversation_model(context: Any) -> Any:
     picked = str(getattr(context.deps, "chat_model", "") or "")
     return resolve_model_instance(picked)
 
+    # NOTE: reason-based routing is OFF. It was wired here briefly and
+    # reverted the same day: it graded a turn from `task_type`, which the
+    # chat path never sets beyond "generic", so an unpicked turn was moved
+    # off its configured default onto a larger tier on the strength of no
+    # evidence at all — the opposite of the resource-efficiency it exists
+    # for. The mechanism for it is still an OPEN choice (`notes/tooling-
+    # and-router.md` §3.1 lists a small classifier such as LLMRouter U-Lab
+    # or liteLLM as *an optional* option, with RL + history + config for
+    # users without the compute) — nothing here presumes which one, and
+    # nothing routes until Sofia has decided. The experiment that
+    # established what a grade needs is `providers/routing.py`, kept
+    # un-wired for exactly that reason.
+
 
 def _delegation_gate_enabled() -> bool:
     """Whether a delegated task asks the user before it starts.
@@ -1095,6 +1108,11 @@ def _spec_capability_types() -> list[type]:
     for import_path, name in (
         ("pydantic_ai.capabilities", "ToolSearch"),
         ("pydantic_ai_harness", "Skills"),
+        # AskUser: the harness's own `from_spec` requires an `answerer`
+        # keyword a YAML file cannot supply, so berg registers this
+        # subclass, which supplies the only value the library allows
+        # from a spec. See `capabilities/ask_user.py`.
+        ("berg_agents.capabilities.ask_user", "AskUser"),
         # berg's own guards are dataclasses now - see their from_spec
         # classmethods for the run-scoped state a spec cannot set and
         # berg still supplies.

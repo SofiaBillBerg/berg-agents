@@ -36,7 +36,7 @@ from typing import Any
 from berg_agents.agent_utilities.agent_card import DEFAULT_AGENT
 from berg_agents.config.paths import web_dist
 from berg_agents.config.settings import get_settings
-from berg_agents.core.harness import Harness
+from berg_agents.core.harness import Harness, shared_harness
 from berg_agents.ui.routes import create_router
 from berg_agents.ui.sessions import SessionManager
 from fastapi import FastAPI, HTTPException
@@ -128,6 +128,15 @@ async def _lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Warm the plugin tool cache, then start the durable turn host.
 
     Failure-isolated: plugin errors only log, the server always starts.
+
+    Three INDEPENDENT try blocks, not one. Spec-agent registration used
+    to sit inside the plugin block's ``try``, so a plugin failure —
+    which is what happened while every plugin failed to load — skipped
+    it, and no user-installed agent was registered at all. The chat
+    endpoint then answered ``KeyError: Unknown agent 'master-agent'``
+    for an agent the UI was offering, and the only hint was a
+    ``Plugin warmup skipped`` warning that named a different problem.
+    A user's own agent must not share a fate with the plugin system.
     """
     try:
         from plugin_system import (
@@ -140,16 +149,24 @@ async def _lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         # up with plugins loaded. Never raise — the server must start.
         tools = await get_plugin_tools_for("chat")
         logger.info("Plugin tools warmed: %d tools", len(tools))
-        # Declarative agents (.berg-agents/agents/*.yaml) join the harness
-        # registry so /api/agents lists them and /api/agents/active selects
-        # them. Failure-isolated by design: a malformed spec is logged and
-        # skipped, never allowed to stop the server.
+    except Exception as exc:
+        logger.warning("Plugin warmup skipped: %s", exc)
+
+    # Declarative agents (.berg-agents/agents/*.yaml) join the harness
+    # registry so /api/agents lists them and /api/agents/active selects
+    # them. Failure-isolated by design: a malformed spec is logged and
+    # skipped, never allowed to stop the server.
+    try:
         from berg_agents.agent_utilities.specs import register_spec_agents
 
         register_spec_agents(app.state.harness)
-        # Runtime capability authoring: the chat endpoint needs the live
-        # instance to inject store.load_active() into every run, so it is
-        # held on app state rather than rebuilt per request.
+    except Exception as exc:
+        logger.warning("Spec agent registration skipped: %s", exc)
+
+    # Runtime capability authoring: the chat endpoint needs the live
+    # instance to inject store.load_active() into every run, so it is
+    # held on app state rather than rebuilt per request.
+    try:
         from berg_agents.agents.build import authored_capabilities_dir
         from pydantic_ai_harness.capability_creation import CapabilityCreation
 
@@ -157,7 +174,22 @@ async def _lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             directory=authored_capabilities_dir()
         )
     except Exception as exc:
-        logger.warning("Plugin warmup skipped: %s", exc)
+        logger.warning("Capability authoring skipped: %s", exc)
+
+    # Shared Context seeding: a section named in SECTIONS with no file
+    # behind it is a name, not a place — the prompt tells the agent to
+    # record learnings and there is nowhere for one to land. Seeds the
+    # EMPTY shape into the project layer only (the guard in seed_missing
+    # refuses the global fallback). Idempotent, and never touches a file
+    # that already exists.
+    try:
+        from berg_agents.core.shared_context import SharedContext
+
+        seeded = SharedContext.resolve(None).seed_missing()
+        if seeded:
+            logger.info("Shared Context seeded: %s", ", ".join(seeded))
+    except Exception as exc:
+        logger.warning("Shared Context seeding skipped: %s", exc)
     # The Postgres connection the stores share: the conversation store,
     # the step store, the outcomes and guard-progress tables. The durable
     # execution engine is not started here — a turn runs in this process,
@@ -247,7 +279,15 @@ def create_app(
     :return: Configured FastAPI application.
     """
     settings = get_settings()
-    resolved_harness = harness or Harness(enable_inference=True)
+    # THE ONE registry. This used to build its own ``Harness`` when none was
+    # passed, so the app held one agent list while the chat path read
+    # another: ``register_spec_agents`` landed a user's agent in THIS
+    # object while ``_build_turn_agent`` read ``shared_harness()``, and
+    # the chat endpoint answered ``KeyError: Unknown agent`` for an agent
+    # the UI was offering. ``registry.py``'s docstring already names this
+    # exact failure ("one app held two agent lists"); this call site
+    # reintroduced it.
+    resolved_harness = harness or shared_harness(enable_inference=True)
     resolved_provider = active_provider or settings.provider or "ollama"
     # Default model: the configured default wins when it names a
     # declared model (it may live under a different provider block,
