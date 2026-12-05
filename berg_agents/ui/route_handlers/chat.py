@@ -39,7 +39,7 @@ from berg_agents.durable_management.projects import resolve_project
 from berg_agents.durable_management.transcripts import ensure_transcript
 from berg_agents.plans import plan_tools
 from berg_agents.ui.delegation_stream import build_delegation_event_stream
-from berg_agents.ui.live_run import LiveRun
+from berg_agents.ui.live_run import LiveRun, last_status
 from berg_agents.ui.live_run import get as live_run_for
 from berg_agents.ui.live_run import register as register_live_run
 from berg_agents.ui.sessions import SessionManager
@@ -1943,6 +1943,15 @@ def register_chat_routes(
                 "outcome": None}
         run = live_run_for(session_id)
         if run is None:
+            # No live run: either none settled in this process, or one
+            # did and was released when it ended. A released run leaves
+            # its outcome behind, and that is what this answers with,
+            # so the client's poll after the stream closed still learns
+            # the turn failed - the notice that reads a vanished turn
+            # depends on it.
+            settled = last_status(session_id)
+            if settled is not None:
+                return settled
             return {
                 "live": False,
                 "generation": 0,

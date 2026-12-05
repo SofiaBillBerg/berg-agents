@@ -11,13 +11,33 @@ transcript and a crash mid-turn leaves a resumable snapshot.
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 import logging
 from typing import Any
 
 logger = logging.getLogger(__name__)
 
-#: One entry per session with a run this process owns.
+#: One entry per session with a run this process owns. A run lives here
+#: only while it can be pushed, steered, approved or resumed - that is,
+#: while it is running or parked on a gate. Terminal runs are released
+#: (see ``LiveRun._settle``), because a finished turn needs nothing here
+#: that its conversation record does not already hold.
 _runs: dict[str, LiveRun] = {}
+
+#: The last outcome of one session's run, kept after the run itself is
+#: released. ``/api/chat/status`` reads this, so a client that polls
+#: after the turn ended still learns whether it failed and why - which
+#: is what raises the failure notice. Bounded, oldest first: a failed
+#: turn is also written to the conversation record, so a dropped
+#: outcome costs the notice, never the turn.
+_outcomes: OrderedDict[str, dict[str, Any]] = OrderedDict()
+
+#: How many terminal outcomes to keep. Sized for the sessions a person
+#: has open, not for every session ever.
+_OUTCOME_HISTORY = 128
+
+#: The states a run cannot leave: it is over, and nothing is coming.
+_TERMINAL_STATES = frozenset({"done", "failed"})
 
 
 def _strip_tool_result_text(messages: list[Any]) -> list[Any]:
@@ -472,6 +492,7 @@ class LiveRun:
             await self._persist_failure(
                 _failure_detail(exc, model_id, self.session_id),
                 list(self.history or []),
+                exc,
             )
             self.detail = _failure_detail(exc, model_id, self.session_id)
             # Logged for the same reason the live path logs it: a resumed
@@ -482,11 +503,13 @@ class LiveRun:
                 "kind": "run",
                 "detail": self.detail,
                 "success": False}
+            await self._settle()
             self._done.set()
             return
         await self._finish_pass(result)
         self.state = "done"
         self.outcome = None
+        await self._settle()
         self._done.set()
 
     def _run_capabilities(self) -> list[Any]:
@@ -581,6 +604,7 @@ class LiveRun:
                 await self._persist_failure(
                     _failure_detail(exc, model_id, self.session_id),
                     list(history or []),
+                    exc,
                     prompt,
                 )
                 # Named, not bare: see _failure_detail. The exception's
@@ -631,6 +655,7 @@ class LiveRun:
             self.state = "done"
             self.outcome = None
             break
+        await self._settle()
         self._done.set()
 
     async def _finish_pass(self, result: Any) -> None:
@@ -692,7 +717,11 @@ class LiveRun:
             logger.warning("session persist skipped: %s", exc)
 
     async def _persist_failure(
-        self, detail: str, prior: list[Any], prompt: str = ""
+        self,
+        detail: str,
+        prior: list[Any],
+        exc: BaseException | None = None,
+        prompt: str = "",
     ) -> None:
         """Write the turn that failed, so a reload still shows it.
 
@@ -702,35 +731,39 @@ class LiveRun:
         browser. Reloading then shows a conversation that skips the turn
         - the disappearance this fixes.
 
-        The user's own message is rebuilt from the prompt, because a
-        prompt arrives as a string and not as a message, and the failure
-        is written as a closing note: the transcript reads why the turn
-        has no answer instead of never having happened.
+        The library's own record of the run comes first: an
+        ``AgentRunError`` - a model API error, a usage limit - carries the
+        run's ``conversation``, including the response it was cut off in
+        the middle of with ``state='interrupted'``. That is the turn as it
+        actually happened, so it is what gets stored, and the failure note
+        is appended to it rather than replacing it. Only an exception that
+        carries no conversation falls back to rebuilding the user's
+        message from the prompt and closing with the note.
 
         Failure-isolated. A store hiccup here must not mask the
         exception that is already being reported.
 
         :param detail: Why the turn failed, named by ``_failure_detail``.
         :param prior: The messages this turn continued from.
-        :param prompt: The user's message, when the turn has one.
+        :param exc: The exception that ended the turn, when it may carry
+            the run's conversation.
+        :param prompt: The user's message, for the fallback.
         """
-        from pydantic_ai.messages import (
-            ModelRequest,
-            ModelResponse,
-            TextPart,
-            UserPromptPart,
-        )
+        from pydantic_ai.messages import ModelRequest, UserPromptPart
 
-        messages = list(prior)
-        if prompt:
-            messages.append(
-                ModelRequest(parts=[UserPromptPart(content=prompt)])
-            )
-        messages.append(
-            ModelResponse(
-                parts=[TextPart(content=f"\u274c This turn failed: {detail}")]
-            )
-        )
+        # The run's own conversation: everything it did before the
+        # failure, partial response included.
+        conversation = getattr(exc, "conversation", None) if exc else None
+        partial = list(getattr(conversation, "messages", None) or [])
+        if partial:
+            messages = [*partial, _failed_turn_note(detail)]
+        else:
+            messages = list(prior)
+            if prompt:
+                messages.append(
+                    ModelRequest(parts=[UserPromptPart(content=prompt)])
+                )
+            messages.append(_failed_turn_note(detail))
         try:
             from berg_agents.durable_management import (
                 conversation_store,
@@ -749,14 +782,14 @@ class LiveRun:
             logger.error(
                 "failed turn persisted for the record: %s", self.session_id
             )
-        except Exception as exc:  # ruff: ignore[blind-except] - logged
+        except Exception as store_exc:  # ruff: ignore[blind-except] - logged
             # The original failure is the news; this one is secondary,
             # but it is still logged, because a turn that cannot be
             # written at all is a second loss.
             logger.exception(
                 "failed turn could NOT be persisted: %s (%s)",
                 self.session_id,
-                exc,
+                store_exc,
             )
 
     def _resume_payload(self) -> dict[str, Any]:
@@ -939,6 +972,52 @@ class LiveRun:
                 for call_id, decision in self.pending.items()
             ]}
 
+    async def _settle(self) -> None:
+        """Release a finished run from the registry, keeping its outcome.
+
+        A run is registered while something can still be sent to it: a
+        push, a steer, an approval, a resume. Once it is over there is
+        none of that left, and what it holds - the whole event journal of
+        every pass - is memory nothing reads again: a reload rebuilds the
+        turn from the conversation record, and the step store keeps the
+        durable copy of the run.
+
+        What must survive the release is the OUTCOME, because it is what
+        the client's poll after the stream closed reads: whether the turn
+        failed, and why. So the status is stored, bounded, oldest first.
+
+        A parked run is not terminal and is left alone: it is waiting for
+        a decision, not finished.
+        """
+        if self.state not in _TERMINAL_STATES:
+            return
+        payload = await self.status()
+        payload.setdefault("generation", 0)
+        payload.setdefault("steering", [])
+        _runs.pop(self.session_id, None)
+        _outcomes.pop(self.session_id, None)
+        _outcomes[self.session_id] = payload
+        while len(_outcomes) > _OUTCOME_HISTORY:
+            _outcomes.popitem(last=False)
+
+
+def _failed_turn_note(detail: str) -> Any:
+    """The message that closes a turn which failed: why it has no answer.
+
+    One implementation, because a failed turn is stored from more than
+    one place and two copies of this text would drift apart - the note
+    is what the user reads, and what a later reader of the transcript
+    reasons from.
+
+    :param detail: Why the turn failed, named by ``_failure_detail``.
+    :return: The closing response message.
+    """
+    from pydantic_ai.messages import ModelResponse, TextPart
+
+    return ModelResponse(
+        parts=[TextPart(content=f"\u274c This turn failed: {detail}")]
+    )
+
 
 def _pending_calls(deferred: Any) -> dict[str, dict[str, Any]]:
     """The calls a parked pass holds, as plain dicts.
@@ -999,3 +1078,15 @@ def register(run: LiveRun) -> LiveRun:
     """Remember a session's run so later requests reach it."""
     _runs[run.session_id] = run
     return run
+
+
+def last_status(session_id: str | None) -> dict[str, Any] | None:
+    """The outcome a finished run left behind, if this process kept it.
+
+    :param session_id: The conversation's id.
+    :return: The status the run ended with, or ``None`` when this
+        process never owned a run for it, or has since evicted it.
+    """
+    if not session_id:
+        return None
+    return _outcomes.get(session_id)
