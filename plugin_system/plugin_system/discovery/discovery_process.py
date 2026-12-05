@@ -21,17 +21,19 @@
 # Discovery Algorithm
 
 import asyncio
-from importlib.metadata import entry_points
 import logging
-from pathlib import Path
 import sys
+
+from importlib.metadata import entry_points
+from pathlib import Path
 from typing import Any
 
+import yaml
+
+from berg_agents.config.paths import plugins_dirs
 from plugin_system.discovery.plugin_metadata import PluginMetadata
 from plugin_system.discovery.plugin_sources import PluginSource
 
-from berg_agents.config.paths import plugins_dirs
-import yaml
 
 logger = logging.getLogger(__name__)
 

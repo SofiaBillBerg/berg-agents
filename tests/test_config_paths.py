@@ -34,8 +34,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from berg_agents.config.paths import global_config_dir, projects_dir
 import pytest
+
+from berg_agents.config.paths import (
+    global_config_dir,
+    installed_root,
+    project_root,
+    projects_dir,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -94,3 +100,28 @@ def test_the_override_still_wins_when_it_is_set(
     """
     monkeypatch.setenv("BERG_AGENTS_CONFIG_DIR", "~/somewhere-else")
     assert global_config_dir() == Path.home() / "somewhere-else"
+
+
+def test_a_dot_root_dir_is_the_project_not_the_launch_directory(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """``BERG_AGENT_ROOT_DIR=.`` names this project, not the CWD.
+
+    The server's file tools act on the workspace root, so a root that
+    follows the launch directory means ``make``, an IDE, a worktree and
+    a subdirectory each hand the agent a different tree to read and
+    write - silently, because nothing about the turn would say the
+    tools were pointed elsewhere. ``.`` therefore resolves to berg's
+    own root, anchored to where the package is installed.
+
+    The directory the process runs from is asserted to be somewhere
+    else, so the test fails if the value ever comes from the CWD again.
+    """
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("BERG_AGENT_ROOT_DIR", ".")
+    assert project_root() == installed_root()
+
+    # And an explicit path still wins, as it must for a deployment that
+    # keeps its workspace elsewhere.
+    monkeypatch.setenv("BERG_AGENT_ROOT_DIR", str(tmp_path / "explicit"))
+    assert project_root() == tmp_path / "explicit"

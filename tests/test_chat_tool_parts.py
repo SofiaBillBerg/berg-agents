@@ -30,13 +30,15 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
+from pydantic_core import ValidationError
+
 # ruff: ignore[import-private-name] - the body normaliser is the unit under test
 from berg_agents.ui.route_handlers.chat import (
     BergVercelAIAdapter,
     _normalise_tool_parts,
 )
-from pydantic_core import ValidationError
-import pytest
 
 
 def _body(
@@ -115,7 +117,9 @@ def test_the_dynamic_spelling_parses_too() -> None:
 
 def test_raw_input_is_what_had_to_go() -> None:
     """Without the strip the very same body fails validation."""
-    from pydantic_ai.ui.vercel_ai._adapter import VercelAIAdapter  # ruff: ignore[import-private-name]
+    from pydantic_ai.ui.vercel_ai._adapter import (
+        VercelAIAdapter,  # ruff: ignore[import-private-name]
+    )
 
     body = _body("tool-write_file", "approval-responded")
     with pytest.raises(ValidationError):

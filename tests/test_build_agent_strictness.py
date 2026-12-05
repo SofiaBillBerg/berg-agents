@@ -32,8 +32,9 @@ to ``build_agent`` fails here, at the call, rather than silently years later.
 
 from __future__ import annotations
 
-from berg_agents.agents.build import DEFAULT_AGENT, build_agent
 import pytest
+
+from berg_agents.agents.build import DEFAULT_AGENT, build_agent
 
 
 def test_build_agent_rejects_an_unnamed_keyword() -> None:

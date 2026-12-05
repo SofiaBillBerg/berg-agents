@@ -31,12 +31,15 @@ whole roster down with it.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 import sys
+
+from collections.abc import Iterator
+
+import pytest
 
 from berg_agents.agents import build as build_module
 from berg_agents.agents.build import build_agent
-import pytest
+
 
 # The guard's own names, reached through the module rather than imported:
 # they are private because they are berg's internals, and a test that

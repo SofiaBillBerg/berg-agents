@@ -35,11 +35,13 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 
+from pathlib import Path
+
 import pytest
+
 
 #: A throwaway config with one provider, so project resolution has a home.
 _CONFIG = """

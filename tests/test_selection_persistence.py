@@ -33,10 +33,12 @@ anywhere.
 from __future__ import annotations
 
 import json
+
 from pathlib import Path
 
-from berg_agents.ui import selection
 import pytest
+
+from berg_agents.ui import selection
 
 
 def _write_path(root: Path) -> Path:

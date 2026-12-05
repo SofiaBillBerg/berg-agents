@@ -16,7 +16,9 @@ here, at import - before any test module is imported, so the first
 from __future__ import annotations
 
 import os
+
 from pathlib import Path
+
 
 #: The repository root, from this file's own location.
 REPO_ROOT = Path(__file__).resolve().parent.parent

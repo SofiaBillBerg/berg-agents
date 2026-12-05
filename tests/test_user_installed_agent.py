@@ -43,11 +43,13 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 
+from pathlib import Path
+
 import pytest
+
 
 #: A config whose provider declares one model, so the spec can name it.
 _CONFIG = """

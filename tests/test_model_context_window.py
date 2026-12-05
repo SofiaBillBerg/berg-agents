@@ -44,11 +44,13 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 
+from pathlib import Path
+
 import pytest
+
 
 #: A minimal config declaring two models with different windows. Both the
 #: BARE and the provider-prefixed spelling are checked, because the id the

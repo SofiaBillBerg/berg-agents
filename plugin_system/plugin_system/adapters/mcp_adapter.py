@@ -30,15 +30,16 @@ chat agent keeps attaching their toolsets through the existing
 from __future__ import annotations
 
 import logging
+
 from typing import Any
 
+from berg_agents.config.paths import resolve_config_dir
 from plugin_system.discovery.plugin_metadata import PluginMetadata
 from plugin_system.discovery.plugin_sources import PluginSource
 from plugin_system.lifecycle.bergplugin import BergPlugin
 from plugin_system.plugin_context import PluginContext
 from plugin_system.plugin_contract import MCPCapability, PluginCapability
 
-from berg_agents.config.paths import resolve_config_dir
 
 logger = logging.getLogger(__name__)
 
@@ -89,7 +90,9 @@ class MCPPluginAdapter(BergPlugin):
         # NOTE: Reuses the chat MCP config reader so transport rules
         # stay identical between the adapter and the chat agent.
         from berg_agents.tools.mcp import is_sensitive_server
-        from berg_agents.tools.mcp_toolsets import _load_config  # ruff: ignore[import-private-name]
+        from berg_agents.tools.mcp_toolsets import (
+            _load_config,  # ruff: ignore[import-private-name]
+        )
 
         entry = _load_config().get(server_name)
         if not isinstance(entry, dict):
@@ -174,7 +177,9 @@ class MCPPluginAdapter(BergPlugin):
             )
             return
         from berg_agents.tools.mcp import is_sensitive_server
-        from berg_agents.tools.mcp_toolsets import _load_config  # ruff: ignore[import-private-name]
+        from berg_agents.tools.mcp_toolsets import (
+            _load_config,  # ruff: ignore[import-private-name]
+        )
 
         entry = _load_config().get(server_name)
         if not isinstance(entry, dict):
@@ -254,7 +259,9 @@ def describe_mcp_server(server_name: str) -> dict[str, Any] | None:
     :return: Capability-style descriptor, or None when unconfigured.
     """
     from berg_agents.tools.mcp import is_sensitive_server
-    from berg_agents.tools.mcp_toolsets import _load_config  # ruff: ignore[import-private-name]
+    from berg_agents.tools.mcp_toolsets import (
+        _load_config,  # ruff: ignore[import-private-name]
+    )
 
     entry = _load_config().get(server_name)
     if not isinstance(entry, dict):
@@ -280,9 +287,10 @@ async def register_mcp_plugins(manager: Any) -> list[str]:
     """
     # NOTE: Same config reader as the chat toolsets — adapter and chat
     # can never disagree about which servers exist.
+    from berg_agents.tools.mcp_toolsets import (
+        _load_config,  # ruff: ignore[import-private-name]
+    )
     from plugin_system.exceptions import PluginError
-
-    from berg_agents.tools.mcp_toolsets import _load_config  # ruff: ignore[import-private-name]
 
     registered: list[str] = []
     for server_name, entry in _load_config().items():
@@ -320,7 +328,9 @@ async def sync_mcp_config_states(manager: Any) -> None:
 
     :param manager: Initialized ``PluginManager`` with MCP plugins.
     """
-    from berg_agents.tools.mcp_toolsets import _load_config  # ruff: ignore[import-private-name]
+    from berg_agents.tools.mcp_toolsets import (
+        _load_config,  # ruff: ignore[import-private-name]
+    )
 
     config = _load_config()
     for mcp_entry in manager.registry.list_plugins():

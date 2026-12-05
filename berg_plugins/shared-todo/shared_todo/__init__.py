@@ -8,4 +8,5 @@ package is the panel the user reads and edits that list through.
 # both from a checkout (plugin dir on sys.path) and installed dist.
 from shared_todo.shared_todo import SharedToDoPlugin
 
+
 __all__ = ["SharedToDoPlugin"]

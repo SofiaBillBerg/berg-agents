@@ -36,14 +36,17 @@ export stops describing a specific agent.
 from __future__ import annotations
 
 import logging
+
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from berg_agents.agent_utilities.spec_export import _FLAG_CAPABILITIES  # ruff: ignore[import-private-name]
-from berg_agents.agent_utilities.spec_export import exportable
-from berg_agents.agent_utilities.spec_export import profile_for
+from berg_agents.agent_utilities.spec_export import (
+    _FLAG_CAPABILITIES,  # ruff: ignore[import-private-name]
+)
+from berg_agents.agent_utilities.spec_export import exportable, profile_for
+
 
 logger = logging.getLogger(__name__)
 
@@ -72,7 +75,9 @@ def _declarable_names() -> dict[str, Any]:
     """
     import pydantic_ai.capabilities as library
 
-    from berg_agents.agents.build import _spec_capability_types  # ruff: ignore[import-private-name]
+    from berg_agents.agents.build import (
+        _spec_capability_types,  # ruff: ignore[import-private-name]
+    )
 
     found: dict[str, Any] = {}
     for source in (

@@ -37,7 +37,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from berg_agents.ui.live_run import close_unprocessed_tool_calls
+import pytest
+
 from pydantic_ai import Conversation
 from pydantic_ai.messages import (
     ModelRequest,
@@ -47,7 +48,8 @@ from pydantic_ai.messages import (
     ToolReturnPart,
     UserPromptPart,
 )
-import pytest
+
+from berg_agents.ui.live_run import close_unprocessed_tool_calls
 
 
 def _conversation_with_unprocessed_calls() -> Conversation:
