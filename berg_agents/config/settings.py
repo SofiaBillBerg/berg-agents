@@ -426,8 +426,8 @@ class Settings(BaseSettings):
         # Config dir resolved by the shared rule (env var →
         # project .berg-agents/ → ~/.berg-agents/), so the app,
         # plugins, and session store all agree on one location.
-        json_file=resolve_config_dir() / "bergagents.jsonc",
-        yaml_file=resolve_config_dir() / "bergagents.yaml",
+        json_file=resolve_config_dir(project_root()) / "bergagents.jsonc",
+        yaml_file=resolve_config_dir(project_root()) / "bergagents.yaml",
         json_file_encoding="utf-8",
         yaml_file_encoding="utf-8",
         case_sensitive=False,

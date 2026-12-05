@@ -181,9 +181,9 @@ def spec_dir() -> Path:
 
     :return: ``<resolved config dir>/agents`` (not created here).
     """
-    from berg_agents.config.paths import resolve_config_dir
+    from berg_agents.config.paths import project_root, resolve_config_dir
 
-    return resolve_config_dir() / SPEC_DIR_NAME
+    return resolve_config_dir(project_root()) / SPEC_DIR_NAME
 
 
 def _spec_from_file(path: Path) -> Any | None:

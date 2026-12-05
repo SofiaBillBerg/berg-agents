@@ -74,9 +74,9 @@ def _config_path() -> Path | None:
     ``.berg-agents/`` → ``~/.berg-agents/``), so MCP config follows the
     same rule as everything else instead of re-deriving the repo root.
     """
-    from berg_agents.config.paths import resolve_config_dir
+    from berg_agents.config.paths import project_root, resolve_config_dir
 
-    candidate = resolve_config_dir() / "mcp.json"
+    candidate = resolve_config_dir(project_root()) / "mcp.json"
     return candidate if candidate.is_file() else None
 
 

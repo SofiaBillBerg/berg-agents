@@ -81,6 +81,20 @@ def plugins_dir() -> Path:
     return plugins_dirs()[0].resolve()
 
 
+def installed_root() -> Path:
+    """The root of the project berg itself is installed from.
+
+    Anchored to this file, never to the CWD: ``paths.py`` sits at
+    ``<root>/berg_agents/config/``, so the project root is three levels
+    up. That holds for a source checkout and for an installed package,
+    and it is what makes "this project" mean the same thing no matter
+    which directory the backend was launched from.
+
+    :return: The absolute path of berg's own project root.
+    """
+    return Path(__file__).resolve().parents[2]
+
+
 def project_root() -> Path:
     """The project root: ``BERG_AGENT_ROOT_DIR``, else this process's CWD.
 
@@ -91,7 +105,7 @@ def project_root() -> Path:
     **Example**:
     >>> # No override, no config: defaults to CWD:
     >>> project_root()
-    PosixPath('/home/sofiabillberg/code-projects/berg-agents/berg_agents/config')
+    PosixPath('/home/sofiabillberg/code-projects/berg-agents')
     >>> # Explicit override in .env file:
     >>> import os
     >>> os.environ["BERG_AGENT_ROOT_DIR"] = "/home/user/projects/berg-config"
@@ -100,6 +114,14 @@ def project_root() -> Path:
     """
     override = (os.environ.get(ROOT_DIR_ENV) or "").strip()
     if override:
+        # "." is not "wherever this process happened to be started": it
+        # means this project, and it resolves to berg's own root, which
+        # comes from where the package is installed rather than from the
+        # launch directory. `make`, an IDE, a worktree and a subdirectory
+        # all start the backend from somewhere else, and each of them
+        # would silently point the agent's file tools at a different tree.
+        if override in {".", "./"}:
+            return installed_root()
         return resolve_against_cwd(Path(override).expanduser())
     configured = _configured_root_dir()
     if configured:
@@ -186,7 +208,17 @@ def resolve_config_dir(root: str | Path | None = None) -> Path:
     if override:
         return resolve_against_cwd(Path(override).expanduser())
 
-    base = project_root() if root is None else Path(root).expanduser().resolve()
+    # No root named: the GLOBAL directory, not whichever project this
+    # process happens to sit in. This is what the callers that keep
+    # per-user state mean, and it is why a project's own ``.berg-agents/``
+    # must not win by merely existing — settling that silently is what
+    # copied sessions, plans and specs inside each repo and hid them from
+    # every other project. A caller that wants the project's config names
+    # its root, which makes the choice visible at the call site.
+    if root is None:
+        return global_config_dir()
+
+    base = Path(root).expanduser().resolve()
 
     # 2-3. Existing project layout, in precedence order.
     for name in _PROJECT_DIR_NAMES:
@@ -195,7 +227,7 @@ def resolve_config_dir(root: str | Path | None = None) -> Path:
             return candidate
 
     # 4. Global fallback.
-    return Path.home() / _GLOBAL_DIR_NAME
+    return global_config_dir()
 
 
 def config_file(filename: str, root: Path | None = None) -> Path:
@@ -261,7 +293,7 @@ def projects_dir() -> Path:
     **Example**:
     >>> global_projects_dir = projects_dir()
     >>> print(global_projects_dir)
-    /home/user/.berg-agents/projects
+    /home/sofiabillberg/.berg-agents/projects
     """
     return global_config_dir() / "projects"
 
