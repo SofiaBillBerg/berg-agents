@@ -19,13 +19,13 @@ description: |
 # === Metadata (Optional) ===
 author:
   name: "Sofia Billger Bergström"
-  email: "you@example.com"
-  url: "https://example.com"
+  email: "sofia.billger.bergstrom@gmail.com"
+#  url: "https://example.com"
 
 license: "AGPL-3.0-only"
 
-homepage: "https://github.com/org/berg-plugin-shared-todo"
-repository: "https://github.com/org/berg-plugin-shared-todo"
+#homepage: "https://github.com/org/berg-plugin-shared-todo"
+#repository: "https://github.com/org/berg-plugin-shared-todo"
 
 tags:
   - "todo"
@@ -87,6 +87,6 @@ ui:
 
 # === Lifecycle (Optional) ===
 lifecycle:
-  auto_enable: false
-  deferred: true
+  auto_enable: true
+  deferred: false
   priority: 100

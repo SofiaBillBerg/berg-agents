@@ -54,7 +54,7 @@ type TodoFilter = "all" | "open" | "done";
 async function callTool(
   tool: string,
   args: Record<string, unknown> = {},
-): Promise<string> {
+): Promise<unknown> {
   const sid = sessionId();
   const body = sid ? { ...args, sessionId: sid } : args;
   // Berg's own plan store endpoint. The tools used to live in this
@@ -71,10 +71,23 @@ async function callTool(
       typeof data?.detail === "string" ? data.detail : `HTTP ${resp.status}`,
     );
   }
-  return String(data.result ?? "");
+  // The tool's own return value, NOT a string of it. Berg's plan
+  // endpoints answer {"result": ...} where the result is structured -
+  // a list of todo objects for list_todo_items. Stringifying an array
+  // gives "[object Object],..." and the panel could never read it back,
+  // which is why the panel rendered an empty list against a store that
+  // had the todos in it.
+  return data.result;
 }
 
-function parseTodoItems(listResult: string): TodoItem[] {
+function parseTodoItems(listResult: unknown): TodoItem[] {
+  // The endpoint's result is already the structured list, so the parse
+  // the old code did - find the first "[" and JSON.parse from there -
+  // only ever ran against a stringification that had already destroyed
+  // the objects. Take the list directly, and still accept a JSON string
+  // for a tool that answers in text.
+  if (Array.isArray(listResult)) return listResult as TodoItem[];
+  if (typeof listResult !== "string") return [];
   const start = listResult.indexOf("[");
   if (start < 0) return [];
   try {

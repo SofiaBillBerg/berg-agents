@@ -128,6 +128,7 @@ uv-format: ## Use uv to format the Berg-Agents package code
 uv-install: ## Install uv dependencies for the Berg-Agents package
 	@echo "Installing Berg-Agents package and uv dependencies"
 	@.venv/bin/uv pip install -e .
+    
 
 
 uv-lock: uv-install ## Use uv to lock the dependencies and generate a requirements.txt file for the Berg-Agents package
@@ -156,6 +157,7 @@ run-all-build: ## Run all bun and uv build commands for the Berg-Agents package 
 	@make build-ui
 	@make run-build-plugin-system
 	@make run-make-shared-todo-plugin
+	@.venv/bin/uv pip install ./berg_plugins/shared-todo
 	@make uv-build
 
 
