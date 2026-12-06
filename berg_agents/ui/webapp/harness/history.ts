@@ -33,6 +33,24 @@
 import { ASK_USER_TOOL_NAME, isQuestionAnswerPayload } from "./askUser";
 import { partToolName } from "./messageParts";
 
+/**
+ * How berg marks a system message it wrote ABOUT a turn: the closing note
+ * a failed turn leaves in the transcript, so a reload shows the turn
+ * instead of skipping it. The marker is shared with the backend
+ * (`LiveRun._failed_turn_note`), and it is what tells a record from the
+ * agent's own prompt.
+ */
+const TURN_RECORD_MARKER = "This turn failed:";
+
+/** Whether a part is one of berg's turn records rather than the prompt. */
+function _is_turn_record_part(part: unknown): boolean {
+  const text =
+    typeof part === "object" && part !== null
+      ? (part as { text?: unknown }).text
+      : undefined;
+  return typeof text === "string" && text.includes(TURN_RECORD_MARKER);
+}
+
 export const SUBAGENT_MARKER_TYPE = "data-subagent";
 
 /**
@@ -85,10 +103,20 @@ export function sanitizeHistory(
           if (typeof part.type !== "string") return [];
           const isTool =
             part.type === "dynamic-tool" || part.type.startsWith("tool-");
-          // Non-restore: the client never owns the system prompt
-          // (the backend builds it), so replayed system parts from a
-          // restored session are what triggers its strip warning.
-          if (!preserveLatest && (m as { role?: unknown }).role === "system") {
+          // A system message the MODEL does not own - a failure note
+          // berg wrote about the turn - is record, not prompt, and the
+          // user must read it. Stripping every system part here was
+          // written to avoid replaying the agent's own prompt (which the
+          // backend rebuilds anyway), but it emptied these too: the label
+          // rendered with nothing under it, which is how a whole
+          // category of turn failures became invisible on a restore.
+          // Only the prompt itself is dropped, and it is recognised by
+          // what it is rather than by its role.
+          if (
+            !preserveLatest &&
+            (m as { role?: unknown }).role === "system" &&
+            !_is_turn_record_part(part)
+          ) {
             return [];
           }
           if (

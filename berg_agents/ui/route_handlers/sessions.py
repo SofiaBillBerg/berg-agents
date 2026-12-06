@@ -199,6 +199,45 @@ def _read_transcript_messages(
     return []
 
 
+def _carries_turn_note(message: Any) -> bool:
+    """Whether a dumped system message is one of berg's turn records.
+
+    The agent's own system prompt also dumps as a ``system`` message, so
+    the role alone cannot tell a record from a prompt. A note is known by
+    its text, the same discriminant the client's ``sanitizeHistory`` uses.
+
+    :param message: A dumped ``UIMessage``.
+    :return: True when the message carries a failure note.
+    """
+    for part in getattr(message, "parts", None) or []:
+        text = getattr(part, "text", None)
+        if isinstance(text, str) and "This turn failed:" in text:
+            return True
+    return False
+
+
+def _carries_content(message: Any) -> bool:
+    """Whether a dumped UI message has anything to render.
+
+    A message whose parts are all empty text - no words, no tool call, no
+    reasoning - is a bubble with nothing in it.
+
+    :param message: A dumped ``UIMessage``.
+    :return: True when at least one part carries content.
+    """
+    for part in getattr(message, "parts", None) or []:
+        kind = str(getattr(part, "type", "") or "")
+        if kind.startswith("tool-"):
+            return True
+        text = getattr(part, "text", None)
+        if isinstance(text, str) and text.strip():
+            return True
+        reasoning = getattr(part, "reasoning", None)
+        if isinstance(reasoning, str) and reasoning.strip():
+            return True
+    return False
+
+
 async def _recover_transcript(
     sessions: SessionManager, store: Any, session_id: str, saved: Any
 ) -> list[Any]:
@@ -217,9 +256,17 @@ async def _recover_transcript(
     :return: The messages to restore with.
     """
     root = sessions._harness_root_dir()
-    # The transcript is the append-only copy, so whenever it holds more
-    # than the record it is the fuller truth and restores the turn the
-    # record lost parts of - a parked run's tool calls among them.
+    # The transcript is the fuller truth when it holds more than the
+    # record, and the record is the fallback - measured, not assumed in
+    # either direction. It was tried the other way round (record always
+    # wins) on the theory that the transcript loses the pairing between a
+    # tool call and the request that returns it. It does not: the
+    # transcript dumps with MORE paired outputs than the record
+    # (352/366 against 229/237), because it holds turns the record never
+    # took - the ones whose store write never landed. Preferring the
+    # record silently dropped those, which is how a conversation of hours
+    # came back with its first twenty messages missing. So: whichever
+    # holds more, exactly as the length comparison says.
     transcript = _read_transcript_messages(sessions, session_id, root)
     if len(transcript) > len(saved.messages):
         return transcript
@@ -428,7 +475,10 @@ def register_session_routes(
                 status_code=404, detail=f"Unknown session '{session_id}'."
             ) from None
         messages = await _recover_transcript(sessions, store, session_id, saved)
-        from berg_agents.ui.live_run import _strip_tool_result_text
+        from berg_agents.ui.live_run import (
+            _strip_tool_result_text,
+            _voice_turn_notes,
+        )
 
         # A pass recorded before the toolset's results stopped being
         # folded into the model's prose still holds them: the same 93 KB
@@ -436,10 +486,34 @@ def register_session_routes(
         # what rendered as the raw-JSON wall. Strip on read as well as on
         # write, so a session recorded before the fix also restores clean.
         ui_messages = VercelAIAdapter.dump_messages(
-            _strip_tool_result_text(list(messages)),
+            _voice_turn_notes(_strip_tool_result_text(list(messages))),
             sdk_version=6,
             generate_message_id=_unique_ui_message_id,
         )
+        # A message with no content in it is a badge with nothing under
+        # it, and it renders as exactly that. Two shapes do it:
+        #
+        # * a request holding only tool returns whose calls are not in
+        #   this transcript - the return went with the turn that never
+        #   persisted, so nothing is left to show;
+        # * the agent's own system prompt, which is not the user's to
+        #   read and which the backend rebuilds on the next request.
+        #
+        # Both are dropped here, on the one path a restore takes: the
+        # information is either already lost or not the user's, and an
+        # empty badge only claims something was said that wasn't.
+        ui_messages = [m for m in ui_messages if _carries_content(m)]
+        # A system message that is not one of berg's turn records is the
+        # agent's own prompt: the backend rebuilds it on every request, it
+        # is not the user's to read, and the client already empties its
+        # parts on restore - which left a System badge with nothing under
+        # it. It is dropped here instead, where the discriminant is the
+        # same one the client uses, so the badge never renders empty.
+        ui_messages = [
+            m
+            for m in ui_messages
+            if m.role != "system" or _carries_turn_note(m)
+        ]
         return {
             "session": conversation_store.summary_to_dict(saved.summary),
             # The live SSE stream serializes these same models with

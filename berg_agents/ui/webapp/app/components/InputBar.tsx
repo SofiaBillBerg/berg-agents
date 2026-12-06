@@ -63,6 +63,10 @@ export interface InputBarProps {
   onKeyDown: (event: React.KeyboardEvent<HTMLTextAreaElement>) => void;
   /** Placeholder shown when the input is empty. */
   placeholder?: string;
+  /** The input's own textarea element, for a surface that positions itself
+   *  against the caret - the slash palette. App owns it; InputBar attaches
+   *  it, so neither has to reach into the other's DOM. */
+  inputRef?: React.RefObject<HTMLTextAreaElement | null>;
 }
 
 /**
@@ -81,8 +85,20 @@ function InputBar({
   streaming,
   onStop,
   onKeyDown,
-  placeholder = "Type a message..."}: InputBarProps) {
+  placeholder = "Type a message...",
+  inputRef}: InputBarProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  // The caller's ref when it has one, so a caller-anchored surface and
+  // this component's own auto-resize share one element handle. The hook
+  // is UNCONDITIONAL: choosing between the two refs at the call site
+  // changes the hook order between renders, which React rejects.
+  const attachTextarea = React.useCallback(
+    (el: HTMLTextAreaElement | null) => {
+      textareaRef.current = el;
+      if (inputRef) inputRef.current = el;
+    },
+    [inputRef],
+  );
 
   // Auto-resize textarea based on content.
   useEffect(() => {
@@ -102,7 +118,7 @@ function InputBar({
   return (
     <div className="input-bar">
       <Textarea
-        ref={textareaRef}
+        ref={attachTextarea}
         aria-label="Message input"
         className="w-full flex-1 resize-none overflow-hidden"
         id="message-input"

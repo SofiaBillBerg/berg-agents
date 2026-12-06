@@ -40,6 +40,81 @@ _OUTCOME_HISTORY = 128
 _TERMINAL_STATES = frozenset({"done", "failed"})
 
 
+#: What the fabrication gate decided: the corrected prompt to retry with,
+#: this sentinel when the turn must fail, or None when there is nothing to
+#: correct.
+class _GateFailed:
+    """A turn that must fail, distinguished from a corrected prompt."""
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return "<gate: failed>"
+
+
+_GATE_FAILED = _GateFailed()
+
+
+#: How many times one turn is corrected for narrating tool results it
+#: never called for, before the turn fails. Two corrections is a model
+#: that heard the instruction and ignored it twice; more is a loop.
+_FABRICATION_RETRIES = 2
+
+#: How much of the invented tool-result text is quoted back to the
+#: model. Enough to recognise its own words, not so much that the
+#: correction is another wall of JSON.
+_FABRICATION_QUOTE_CHARS = 400
+
+
+def _voice_turn_notes(messages: list[Any]) -> list[Any]:
+    """Move berg's failure notes from the model's voice into berg's.
+
+    A note before today was written as a ``ModelResponse`` with a
+    ``TextPart``, which is the MODEL's voice: the transcript read as the
+    agent explaining its own failure. It is a statement berg makes ABOUT
+    the turn, and it belongs in the application's voice as a system prompt
+    part - which is also what makes the UI render it as a System bubble
+    rather than an answer.
+
+    Read-side rather than write-side, because the notes already stored are
+    in the wrong voice and rewriting the record to fix a display would be
+    a data change for a cosmetic one. Applied beside the tool-result strip,
+    on the same one path a restore takes.
+
+    :param messages: The pass's messages.
+    :return: The same messages with every note re-voiced.
+    """
+    from pydantic_ai.messages import ModelRequest, SystemPromptPart
+
+    voiced: list[Any] = []
+    for message in messages:
+        if getattr(message, "kind", None) != "response":
+            voiced.append(message)
+            continue
+        parts = list(getattr(message, "parts", None) or [])
+        if not parts or not all(_is_turn_note_part(part) for part in parts):
+            voiced.append(message)
+            continue
+        voiced.append(
+            ModelRequest(
+                parts=[
+                    SystemPromptPart(content=str(getattr(part, "content", "")))
+                    for part in parts
+                ]
+            )
+        )
+    return voiced
+
+
+def _is_turn_note_part(part: Any) -> bool:
+    """Whether a part is one of berg's failure notes.
+
+    :param part: One message part.
+    :return: True when it is a note, by the text only notes carry.
+    """
+    return type(part).__name__ == "TextPart" and "This turn failed:" in str(
+        getattr(part, "content", "") or ""
+    )
+
+
 def _strip_tool_result_text(messages: list[Any]) -> list[Any]:
     """Drop prose parts that are really tool output, before recording.
 
@@ -577,6 +652,10 @@ class LiveRun:
         if self.deps is not None:
             kwargs["deps"] = self.deps
         current = prompt
+        # How many times this turn has been caught narrating tool results
+        # it never called for. Bounded, so a model that will not stop is
+        # failed with a named reason rather than looping.
+        fabrications = 0
         while not self.cancelled:
             # Read the choice again before each pass: the user may have
             # picked another model while this run was parked or working.
@@ -651,12 +730,132 @@ class LiveRun:
                 self.state = "running"
                 current = _steer_text(self)
                 continue
+            # A pass that reports tool results for calls it never made is
+            # not a turn berg accepts. It is caught here rather than
+            # trusted, because the cost of trusting it is a conversation
+            # about files that do not exist and a write the user is told
+            # happened. The model is told what it did and asked to use
+            # its tools; if it will not, the turn fails rather than
+            # fabricating again.
+            # A pass that reports tool results for calls it never made is
+            # not a turn berg accepts, so it is checked here rather than
+            # trusted: see _guard_against_fabrication.
+            gate = await self._guard_against_fabrication(
+                result,
+                attempt=fabrications,
+                kwargs=kwargs,
+                model_id=model_id,
+                history=history,
+                prompt=prompt,
+            )
+            if gate is _GATE_FAILED:
+                fabrications += 1
+                break
+            if gate is not None:
+                fabrications += 1
+                current = gate
+                continue
+            # A message sent while this pass ran is steering, and it is
+            # not an interruption: it waits for the boundary and the work
+            # continues. It used to be drained only at a park, so a
+            # message sent mid-pass was dropped outright when the turn
+            # ended normally - the user's words simply not happening,
+            # which reads as the run having ignored them.
+            steered = _steer_text(self)
+            if steered:
+                self._carry_into_next_pass(kwargs)
+                current = steered
+                continue
             await self._finish_pass(result)
             self.state = "done"
             self.outcome = None
             break
         await self._settle()
         self._done.set()
+
+    async def _guard_against_fabrication(
+        self,
+        result: Any,
+        *,
+        attempt: int,
+        kwargs: dict[str, Any],
+        model_id: str,
+        history: Any,
+        prompt: str,
+    ) -> Any:
+        """Reject a pass that narrates tool results it never called for.
+
+        The cost of accepting one is a conversation about files that do
+        not exist and a write the user is told happened - the failure mode
+        the observed turn showed. So the pass is logged, the model is told
+        what it did and asked to use its tools, and if it will not, the
+        turn fails rather than fabricating again.
+
+        The fabricated pass is kept in the conversation so the model sees
+        its own words; the correction is the prompt for the next pass.
+
+        :param result: The pass that just ran.
+        :param attempt: How many times this turn has already been caught.
+        :param kwargs: The run's keyword arguments, re-pointed in place.
+        :param model_id: Recorded with the failure.
+        :param history: The turn's prior messages, for the failure write.
+        :param prompt: The turn's user message, for the failure write.
+        :return: The corrected prompt to retry with, ``_GATE_FAILED`` when
+            the turn must fail, or ``None`` when there is nothing to
+            correct.
+        """
+        invented = _fabricated_tool_results(result)
+        if not invented:
+            return None
+        caught = attempt + 1
+        logger.error(
+            "turn %s narrated %d tool result(s) it never called for "
+            "(attempt %d)",
+            self.session_id,
+            len(invented),
+            caught,
+        )
+        if caught <= _FABRICATION_RETRIES:
+            conversation = getattr(result, "conversation", None)
+            if conversation is not None:
+                self.conversation = conversation
+                kwargs["conversation"] = conversation
+            else:
+                self.history = list(result.all_messages())
+                kwargs["message_history"] = list(self.history)
+            self.state = "running"
+            return _fabrication_feedback(invented)
+        detail = (
+            "the model described tool results for tool calls it never "
+            f"made, {caught} times, after being told to use its tools "
+            f"[model {model_id or 'unknown'}; session {self.session_id}]"
+        )
+        self.state = "failed"
+        await self._persist_failure(detail, list(history or []), None, prompt)
+        self.detail = detail
+        logger.error("turn FAILED: %s", detail)
+        self.outcome = {"kind": "run", "detail": detail, "success": False}
+        return _GATE_FAILED
+
+    def _carry_into_next_pass(self, kwargs: dict[str, Any]) -> None:
+        """Close the finished pass and carry it into the next one.
+
+        A message sent while a pass ran is steering, and it is not an
+        interruption: it waits for the boundary and the work continues.
+        It used to be drained only at a park, so a message sent mid-pass
+        was dropped outright when the turn ended normally - the user's
+        words simply not happening, which reads as the run having ignored
+        them. The pass is finished (so its messages and conversation are
+        current) and the run kwargs are re-pointed at what it produced,
+        exactly as the resume path does.
+
+        :param kwargs: The run's keyword arguments, updated in place.
+        """
+        if self.conversation is not None:
+            kwargs["conversation"] = self.conversation
+        else:
+            kwargs["message_history"] = list(self.history)
+        self.state = "running"
 
     async def _finish_pass(self, result: Any) -> None:
         """Take the pass's conversation, persist it, and keep the run resumable.
@@ -1001,6 +1200,73 @@ class LiveRun:
             _outcomes.popitem(last=False)
 
 
+def _fabricated_tool_results(result: Any) -> list[str]:
+    """The tool-result text a pass wrote for calls it never made.
+
+    A real tool result always travels with the call that produced it: the
+    response carries the ``ToolCallPart``, and the request after it carries
+    the return. A response carrying result text with NO call of its own is
+    not a turn that used its tools - it is a model narrating work it did
+    not do, and everything it "got back" is invented. That is what the
+    observed turn did: it described reading a directory that does not
+    exist, after the tool had answered ``Not a directory``, and quoted a
+    sha256 for a write that never happened.
+
+    Only the NEW messages of the pass are examined: history the client
+    resent holds the returns of turns that really ran.
+
+    :param result: The pass's result.
+    :return: The invented result text, quoted back so the model is told
+        what it did.
+    """
+    marker = "<function_results>"
+    messages: list[Any] = []
+    for attribute in ("new_messages", "all_messages"):
+        getter = getattr(result, attribute, None)
+        if callable(getter):
+            try:
+                messages = list(getter())
+            except Exception:  # ruff: ignore[blind-except] - guarded
+                messages = []
+            break
+    invented: list[str] = []
+    for message in messages:
+        parts = list(getattr(message, "parts", None) or [])
+        if any(type(part).__name__ == "ToolCallPart" for part in parts):
+            continue
+        for part in parts:
+            if _is_tool_result_text(part, marker):
+                invented.append(str(getattr(part, "content", "") or ""))
+    return invented
+
+
+def _fabrication_feedback(invented: list[str]) -> str:
+    """What the model is told when it narrates tool results it never got.
+
+    The correction names the failure, quotes a slice of the invented text
+    so the model can see its own words, and states the rule: a result may
+    only be described once the tool that produced it has been called.
+
+    :param invented: The tool-result text the pass wrote with no calls.
+    :return: The prompt to send back as the next pass.
+    """
+    sample = (invented[0] if invented else "").strip()
+    if len(sample) > _FABRICATION_QUOTE_CHARS:
+        sample = f"{sample[:_FABRICATION_QUOTE_CHARS]}..."
+    return (
+        "Your answer is not acceptable and was not used. It reports tool "
+        "results for tool calls you never made:\n\n"
+        f"{sample or '(tool-result text with no corresponding tool call)'}\n\n"
+        "You did not call any tool. Those results are invented, and any "
+        "file, directory or hash you named may not exist. Do not describe "
+        "what a tool returned unless you actually called it in this turn. "
+        "Call the tools you need - read_file, list_directory, grep, "
+        "write_file - and answer only from what they really return. If a "
+        "tool reports that a path is not a directory or does not exist, "
+        "that is the answer: say so, do not fill the gap."
+    )
+
+
 def _failed_turn_note(detail: str) -> Any:
     """The message that closes a turn which failed: why it has no answer.
 
@@ -1009,13 +1275,21 @@ def _failed_turn_note(detail: str) -> Any:
     is what the user reads, and what a later reader of the transcript
     reasons from.
 
-    :param detail: Why the turn failed, named by ``_failure_detail``.
-    :return: The closing response message.
-    """
-    from pydantic_ai.messages import ModelResponse, TextPart
+    It is berg's statement ABOUT the turn, written in the application's
+    voice as a system prompt part, not an answer the model gave: a
+    ``ModelResponse`` reads on the transcript as the agent having
+    explained its own failure, which is both false and harder to tell
+    apart from what the model actually said. A system part is what the
+    UI already renders as a System bubble, so it reads as what it is
+    and both the user and a later model request see it.
 
-    return ModelResponse(
-        parts=[TextPart(content=f"\u274c This turn failed: {detail}")]
+    :param detail: Why the turn failed, named by ``_failure_detail``.
+    :return: The closing message, in the application's voice.
+    """
+    from pydantic_ai.messages import ModelRequest, SystemPromptPart
+
+    return ModelRequest(
+        parts=[SystemPromptPart(content=f"\u274c This turn failed: {detail}")]
     )
 
 

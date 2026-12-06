@@ -99,10 +99,28 @@ function CommandDialog({
   );
 }
 
-function CommandInput({ className, ...props }: InputProps) {
+function CommandInput({
+  className,
+  readOnly,
+  hidden,
+  ...props
+}: InputProps & { readOnly?: boolean; hidden?: boolean }) {
+  // The Autocomplete contract needs an input element, and the visible one
+  // belongs to whoever is typing. When a palette is driven by a caret in
+  // another field - a slash palette in the chat box - this is the input
+  // that satisfies the contract, and it is not rendered as a box of its
+  // own: `hidden` takes it out of the flow and the tab order, so nothing
+  // appears at the top of the chat and the caret never leaves the field
+  // the user is typing in. The chat field hands its value in as the
+  // Autocomplete's controlled inputValue, and the filter runs from there.
+  if (hidden === true) {
+    return <input hidden readOnly aria-hidden="true" tabIndex={-1} />;
+  }
   return (
     <SearchField
-      autoFocus
+      // No autoFocus: the chat input is where the user types, and the
+      // palette filters what is already there. Focusing here moved the
+      // caret into a box that cannot be typed in.
       aria-label={props.placeholder || "Search"}
       className="p-1 pb-0"
       data-slot="command-input-wrapper"
@@ -112,9 +130,11 @@ function CommandInput({ className, ...props }: InputProps) {
           {...props}
           className={cn(
             "w-full text-sm outline-hidden disabled:cursor-not-allowed disabled:opacity-50 [&::-webkit-search-cancel-button]:hidden",
+            readOnly && "cursor-default",
             className,
           )}
           data-slot="command-input"
+          readOnly={readOnly}
         />
         <InputGroupAddon>
           <RiSearchLine className="size-4 shrink-0 opacity-50" />
@@ -138,6 +158,10 @@ function CommandList<T extends object>({ className, ...props }: MenuProps<T>) {
 }
 
 function CommandEmpty({ className, ...props }: React.ComponentProps<"div">) {
+  // The CONTENT of the collection's empty state, handed to it through
+  // renderEmptyState - never a child of the collection itself. As a child
+  // it was one more entry the Menu tried to collect, which is what left
+  // the palette empty.
   return (
     <div
       className={cn("py-6 text-center text-sm", className)}

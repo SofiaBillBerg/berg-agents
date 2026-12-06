@@ -60,9 +60,18 @@ declare global {
   }
 }
 
+//: The session id the App published, remembered even before a surface
+//: exists to receive it. Without this the publish was one-way and racy:
+//: the App sets the id, the plugin bundle installs the runtime when it
+//: mounts, and a publish that arrived first was dropped - the panel then
+//: read `""`, asked the plan store for no session, and showed an empty
+//: list forever with no error anywhere.
+let _published_session_id = "";
+
 export function setRuntimeSessionId(sessionId: string): void {
+  _published_session_id = String(sessionId ?? "");
   if (typeof window === "undefined" || !window.BergRuntime) return;
-  window.BergRuntime.sessionId = String(sessionId ?? "");
+  window.BergRuntime.sessionId = _published_session_id;
 }
 
 export function installBergRuntime(): void {
@@ -70,7 +79,9 @@ export function installBergRuntime(): void {
   window.BergRuntime = {
     React,
     apiBase: API_BASE,
-    sessionId: "",
+    // The id already published, not a blank: a surface that mounts after
+    // the App published reads the session it is in from the start.
+    sessionId: _published_session_id,
     require: (specifier: string) => {
       const mod = RUNTIME_MODULES[specifier];
       if (mod === undefined) {

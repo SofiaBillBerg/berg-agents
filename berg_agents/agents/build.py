@@ -68,6 +68,23 @@ _RETRY_ATTEMPTS = 3
 _RETRY_MAX_DELAY = 30.0
 
 
+def _defer_to_user(ctx: Any, requests: Any) -> Any:
+    """Resolve no deferred call: every one waits for the user.
+
+    The handler a run needs so a parked approval ends as
+    ``DeferredTokenRequests`` rather than as an error about output types.
+    It deliberately resolves nothing - approving a write is the user's
+    decision, taken through the HITL card, and a handler that answered
+    on her behalf would do the one thing the approval exists to stop.
+
+    :param ctx: The run context.
+    :param requests: The calls the model deferred (approvals, external
+        calls, ask-user questions).
+    :return: An empty result set, leaving every call pending.
+    """
+    return requests.build_results()
+
+
 def _retry_attempts() -> int:
     """How many times one model request is attempted.
 
@@ -485,6 +502,7 @@ def _assemble(
     )
     from pydantic_ai import Agent
     from pydantic_ai.capabilities import (
+        HandleDeferredToolCalls,
         LocalWorkspace,
         RetryOnModelErrors,
         SelectModel,
@@ -925,6 +943,22 @@ def _assemble(
                 max_attempts=_retry_attempts(), max_delay=_retry_max_delay()
             )
         )
+    # The deferred-call handler. A run that parks on an approval ends with
+    # DeferredToolRequests only if the schema it runs under admits them,
+    # and a run whose deps carry an output_type that does not ends instead
+    # with "A deferred tool call was present, but DeferredToolRequests is
+    # not among output types" - a turn that cannot park, so the approval
+    # it was waiting for is never answered and the transcript dies there.
+    # The capability is the library's own answer to that, and the handler
+    # resolves NOTHING on purpose: berg's approvals are the user's to
+    # give, through the HITL card, and a handler that answered them would
+    # approve writes without her. The calls stay pending and bubble up as
+    # the DeferredToolRequests the run loop already parks on.
+    agent_kwargs["capabilities"].append(
+        HandleDeferredToolCalls(
+            handler=_defer_to_user, id="chat-handle_deferred_tool_calls"
+        )
+    )
     # A delegated implementer's writes are ungated, so the gate is on the
     # delegation itself - the one the staged implement_task carried.
     agent_kwargs["capabilities"].append(

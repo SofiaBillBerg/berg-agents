@@ -84,16 +84,29 @@ export function SlashCommandPalette({
       }}
     >
       <Command
+        // The chat input IS the search: it is handed to the palette as the
+        // Autocomplete's controlled input value, so one caret, one source.
+        // disableAutoFocusFirst keeps the caret in the chat box instead of
+        // jumping into the list after every keystroke.
+        disableAutoFocusFirst
         filter={(textValue, inputValue) => contains(textValue, inputValue)}
         inputValue={search}
-        onInputChange={() => {
-          // Search is driven directly from the chat InputBar
-        }}
       >
-        <CommandInput placeholder="Filter slash commands…" />
-        <CommandList className="max-h-56">
-          <CommandEmpty>No matching commands.</CommandEmpty>
-
+        {/* The chat input is the search: this palette owns no box of its own.
+              The input the Autocomplete needs is satisfied invisibly, and
+              the palette shows only the commands. */}
+        <CommandInput hidden />
+        <CommandList
+          className="max-h-56"
+          // The empty state belongs to the collection's own slot, which
+          // is where React Aria renders it when the filter matched
+          // nothing. It used to be a child of the list, where the Menu
+          // collected it as an entry - and the whole palette came up
+          // empty.
+          renderEmptyState={() => (
+            <CommandEmpty>No matching commands.</CommandEmpty>
+          )}
+        >
           {systemCommands.length > 0 && (
             <CommandGroup heading="System">
               {systemCommands.map((cmd) => (

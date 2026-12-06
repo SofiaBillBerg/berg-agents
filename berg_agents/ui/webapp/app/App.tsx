@@ -27,6 +27,8 @@
  * @ai-sdk/react to consume it.
  */
 
+import type { ChatMessage } from "@/harness";
+
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   RiAddLine,
@@ -35,6 +37,7 @@ import {
   RiFlashlightLine,
   RiHistoryLine} from "@remixicon/react";
 import { useRouter } from "next/navigation";
+import { Popover } from "react-aria-components";
 
 import {
   type SlashCommandItem,
@@ -176,23 +179,29 @@ function ChatContent() {
   }, [aiChat.sessionId]);
 
   // Commands for the slash-autocomplete palette
-  const localCommands: SlashCommandItem[] = [
-    ...backendTools.map((t) => ({
-      name: `/${t.name}`,
-      description: t.description})),
-    { name: "/help", description: "Show help info" },
-    { name: "/agents", description: "List available agents" },
-    { name: "/stats", description: "Show stats" },
-    { name: "/clear", description: "Clear chat history" },
-    { name: "/memory", description: "Show shared memory files" },
-    { name: "/skills", description: "List agent skills" },
-    { name: "/mcps", description: "Show MCP server status" },
-    { name: "/exit", description: "Exit chat" },
-    // Workspace tools are NOT hand-listed here: the spread above derives
-    // one command per tool from the backend catalog, with the tool's own
-    // description. A hardcoded entry for a tool that the backend also
-    // serves duplicates it in the palette (same React key, two entries).
-  ];
+  // Memoised on the catalog, because the palette's key handler reads it
+  // on every keystroke and a fresh array each render would rebuild that
+  // handler every time.
+  const localCommands: SlashCommandItem[] = React.useMemo(
+    () => [
+      ...backendTools.map((t) => ({
+        name: `/${t.name}`,
+        description: t.description})),
+      { name: "/help", description: "Show help info" },
+      { name: "/agents", description: "List available agents" },
+      { name: "/stats", description: "Show stats" },
+      { name: "/clear", description: "Clear chat history" },
+      { name: "/memory", description: "Show shared memory files" },
+      { name: "/skills", description: "List agent skills" },
+      { name: "/mcps", description: "Show MCP server status" },
+      { name: "/exit", description: "Exit chat" },
+      // Workspace tools are NOT hand-listed here: the spread above derives
+      // one command per tool from the backend catalog, with the tool's own
+      // description. A hardcoded entry for a tool that the backend also
+      // serves duplicates it in the palette (same React key, two entries).
+    ],
+    [backendTools],
+  );
 
   // Total questions across the active question batch (one call can carry
   // several), for the question card's header copy.
@@ -228,6 +237,10 @@ function ChatContent() {
   // -------------------------------------------------------------------------
   /** Show/hide the inline Details & Activity panel. */
   const [showDetails, setShowDetails] = useState(false);
+  // The chat input's textarea, so a surface that positions itself
+  // against the caret - the slash palette - anchors to the field the
+  // user is typing in rather than to the top of the page.
+  const chatInputRef = useRef<HTMLTextAreaElement>(null);
 
   // Plugin surfaces: the whole machine - which surface is open, how it
   // is presented, how wide, when it re-fetches - lives in
@@ -333,15 +346,52 @@ function ChatContent() {
   // -------------------------------------------------------------------------
   // Keyboard handling (Enter → send, Shift+Enter → new line)
   // -------------------------------------------------------------------------
+  // The palette is open while the input is a bare slash command.
+  const slashOpen = input.startsWith("/") && !input.includes(" ");
+
   const onKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+      // While the palette is open, Enter completes the command rather than
+      // submitting it: typing "/mcp" and pressing Enter used to send an
+      // unknown command, when the palette was already showing /mcps.
+      if (slashOpen) {
+        if (e.key === "Enter" && !e.shiftKey) {
+          e.preventDefault();
+          const wanted = localCommands.find((c) => c.name.startsWith(input));
+          if (wanted) {
+            setInput(`${wanted.name} `);
+            return;
+          }
+        }
+        if (e.key === "Escape") {
+          e.preventDefault();
+          setInput("");
+          return;
+        }
+      }
       if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
         handleSendWrapper();
       }
     },
-    [handleSendWrapper],
+    [handleSendWrapper, slashOpen, localCommands, input, setInput],
   );
+
+  // A slash command's answer is part of the conversation, not a card
+  // floating above it: appended as a system-voiced entry so it renders
+  // through the transcript's own Streamdown pipeline like everything else,
+  // in the place the user typed the command.
+  const transcriptWithAnswers: ChatMessage[] = React.useMemo(() => {
+    if (cmdCards.length === 0) return messages;
+    return [
+      ...messages,
+      ...cmdCards.map((card, index) => ({
+        id: `cmd-${card.id}-${index}`,
+        role: "system" as const,
+        content: card.text,
+        reasoning: "",
+        toolCalls: []}))];
+  }, [messages, cmdCards]);
 
   // Client send failures no longer toast: the FailureDialog is the one
   // failure surface (modal, dismiss-when-read, with hint + Retry). The
@@ -586,16 +636,29 @@ function ChatContent() {
             </div>
           )}
         </div>
-        {/* Slash command palette - only while the input starts with "/" */}
-        {input.startsWith("/") && !input.includes(" ") && (
-          <SlashCommandPalette
-            commands={localCommands}
-            query={input}
-            onClose={() => setInput("")}
-            onSelect={(cmd) => {
-              setInput(`${cmd.name} `);
-            }}
-          />
+        {/* Slash command palette - only while the input starts with "/".
+            It is anchored to the chat field, not laid out above the
+            conversation: the commands belong where the caret is, and a
+            palette at the top of the page is a list the user has to look
+            away from the input to read. */}
+        {slashOpen && (
+          <Popover
+            isNonModal
+            isOpen
+            className=""
+            offset={8}
+            placement="top start"
+            triggerRef={chatInputRef}
+          >
+            <SlashCommandPalette
+              commands={localCommands}
+              query={input}
+              onClose={() => setInput("")}
+              onSelect={(cmd) => {
+                setInput(`${cmd.name} `);
+              }}
+            />
+          </Popover>
         )}
         {/* HITL approval requests - the agent paused and needs a user
             decision per action: approve one, reject another, edit the
@@ -731,29 +794,6 @@ function ChatContent() {
           onDismiss={dismissFailureNotice}
           onRetry={retryLast}
         />
-        {/* Slash-command answer cards - newest last, dismissible. */}
-        {cmdCards.length > 0 && (
-          <div className="mb-1.5 flex shrink-0 flex-col gap-1.5">
-            {cmdCards.map((card) => (
-              <Card key={card.id} className="bg-secondary/50">
-                <CardContent className="flex items-start gap-2 p-2">
-                  <pre className="m-0 flex-1 font-mono text-xs whitespace-pre-wrap">
-                    {card.text}
-                  </pre>
-                  <Button
-                    aria-label="Dismiss answer"
-                    size="sm"
-                    variant="secondary"
-                    onPress={() => dismissCmdCard(card.id)}
-                  >
-                    ✕
-                  </Button>
-                </CardContent>
-              </Card>
-            ))}
-          </div>
-        )}
-
         {/* Chat transcript + plugin surface side by side when open:
             the plugin's own component (narrow side-panel by default,
             wide canvas on toggle) or the host's plugin catalog. The
@@ -766,7 +806,7 @@ function ChatContent() {
                 isAnimating={isStreaming}
                 isExecuting={isStreaming}
                 toolResults={toolResults}
-                transcript={messages}
+                transcript={transcriptWithAnswers}
                 onResolveDelegatedApproval={resolveDelegatedApproval}
               />
             </div>
@@ -824,7 +864,7 @@ function ChatContent() {
             hitlRequest={undefined}
             isExecuting={isStreaming}
             toolResults={toolResults}
-            transcript={messages}
+            transcript={transcriptWithAnswers}
             onResolveDelegatedApproval={resolveDelegatedApproval}
           />
         )}
@@ -838,6 +878,7 @@ function ChatContent() {
           <SteeringStrip messages={pendingSteering} />
           <InputBar
             input={input}
+            inputRef={chatInputRef}
             placeholder="Type a message... (e.g. 'hello' or 'write a Python script')"
             setInput={setInput}
             streaming={isStreaming}
