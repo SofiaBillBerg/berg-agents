@@ -85,6 +85,32 @@ def _defer_to_user(ctx: Any, requests: Any) -> Any:
     return requests.build_results()
 
 
+def _config_gated_capabilities(profile: Any) -> list[Any]:
+    """The capabilities a config block decides, in attach order.
+
+    Three of them are gated on something outside this function - a profile
+    flag, the user's own permissions block - so they are collected in one
+    place rather than branching through the assembly three times.
+
+    :param profile: The agent's profile, carrying its flags.
+    :return: The capabilities to attach; empty when config says no.
+    """
+    from berg_agents.config.permissions import build_permissions_capability
+    from pydantic_ai.capabilities import RetryOnModelErrors
+
+    capabilities: list[Any] = []
+    if profile.model_retries:
+        capabilities.append(
+            RetryOnModelErrors(
+                max_attempts=_retry_attempts(), max_delay=_retry_max_delay()
+            )
+        )
+    permissions = build_permissions_capability()
+    if permissions is not None:
+        capabilities.append(permissions)
+    return capabilities
+
+
 def _retry_attempts() -> int:
     """How many times one model request is attempted.
 
@@ -504,7 +530,6 @@ def _assemble(
     from pydantic_ai.capabilities import (
         HandleDeferredToolCalls,
         LocalWorkspace,
-        RetryOnModelErrors,
         SelectModel,
         WebFetch,
         WebSearch,
@@ -937,12 +962,8 @@ def _assemble(
     # model with backoff instead of ending the turn. RetryOnModelErrors is
     # an attempt inside the same request step, so the model never sees a
     # retry prompt and a ModelFallback would take over once these are used.
-    if profile.model_retries:
-        agent_kwargs["capabilities"].append(
-            RetryOnModelErrors(
-                max_attempts=_retry_attempts(), max_delay=_retry_max_delay()
-            )
-        )
+    agent_kwargs["capabilities"].extend(_config_gated_capabilities(profile))
+
     # The deferred-call handler. A run that parks on an approval ends with
     # DeferredToolRequests only if the schema it runs under admits them,
     # and a run whose deps carry an output_type that does not ends instead

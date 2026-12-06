@@ -77,13 +77,14 @@ _MAX_OUTPUT_CHARS = 8000
 _APPROVAL_TOOLS: frozenset[str] = frozenset({
     "write_file",
     "edit_file",
-    "create_directory",
-    # The shell bridge gates through the SAME set, so this is the one
-    # place that says which tools pause for the user's decision. It used
-    # to gate itself with a separate `requires_approval=True` while the
-    # harness's file tools were answered from here - two lists, one
-    # question, and neither complete.
-    "run_command"})
+    "create_directory"})
+
+#: The shell command is NOT in that set, and deliberately: gating the tool
+#: asks about every command, including the harmless `ls`, and a person who
+#: is asked about everything stops reading the questions. Which commands
+#: run unattended is configured per command in `.berg-agents/bergagents.jsonc`
+#: (see berg_agents.config.permissions), and the harness's Permissions
+#: capability enforces it on the call - so `ls` runs and `rm -rf` asks.
 
 
 def _needs_approval(ctx: Any, tool_def: Any, tool_args: Any) -> bool:
