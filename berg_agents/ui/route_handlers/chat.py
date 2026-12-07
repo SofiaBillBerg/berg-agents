@@ -742,8 +742,20 @@ async def _durable_step(
                     "Re-run them (or the work they stood for) and confirm the "
                     "outcome before answering."
                 )
-                prompt_parts = [text, verification_note] if text else []
-                text = "\n\n".join(part for part in prompt_parts if part)
+                # The note travels as its OWN message, in the
+                # operator's voice. Joined onto the user's prompt it
+                # shipped as one user message - the transcript read as
+                # the user having said it, and the model answered a
+                # person rather than its operator. A system prompt part
+                # is both: the UI renders it as a System message and the
+                # model reads it in the application's voice.
+                from pydantic_ai.messages import ModelRequest, SystemPromptPart
+
+                run.conversation.messages.append(
+                    ModelRequest(
+                        parts=[SystemPromptPart(content=verification_note)]
+                    )
+                )
         except Exception as exc:  # ruff: ignore[blind-except] - logged
             logger.warning("tool-call close-out skipped: %s", exc)
     # The session's own choice is recorded here, at the turn that made it:

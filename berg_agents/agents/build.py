@@ -533,6 +533,7 @@ def _assemble(
     )
     from berg_agents.capabilities.delegation_gate import DelegationApprovalGate
     from berg_agents.capabilities.runaway_guard import RunawayGuard
+    from berg_agents.capabilities.shared_context_tools import SharedContextTools
     from berg_agents.capabilities.tool_search import tool_search_capability
     from berg_agents.capabilities.turn_shape import build_turn_shape_capability
     from berg_agents.capabilities.wall_clock_guard import WallClockGuard
@@ -542,7 +543,7 @@ def _assemble(
     )
     from berg_agents.config.paths import skills_dirs
     from berg_agents.config.settings import get_settings
-    from berg_agents.core.shared_context import SECTIONS, SharedContext
+    from berg_agents.core.shared_context import SharedContext
     from berg_agents.providers.models import resolve_agent_model
     from berg_agents.tools.mcp_toolsets import build_mcp_toolsets
     from berg_agents.tools.tool_spec import specs_from_toolset
@@ -697,42 +698,6 @@ def _assemble(
         # model with no ask_user contract and no sign of why.
         logger.warning("ask_user contract unavailable: %s", exc)
 
-    def write_shared_context(section: str, content: str, why: str) -> str:
-        """Overwrite a shared-context section (project scope).
-
-        :param section: One of preferences, project, task-state, files, notes, router_stats.
-        :param content: Full new Markdown content for the section.
-        :param why: Why this change is being made (what/why discipline).
-
-        :return: A short status line.
-        """
-        if section not in SECTIONS:
-            return f"Unknown section '{section}'. Valid: {', '.join(SECTIONS)}."
-        changed = shared_context.write(
-            section, content, author="agent", why=why, scope="project"
-        )
-        verb = "Updated" if changed else "No change to"
-        return f"{verb} shared context '{section}' (project scope)."
-
-    def append_shared_context(section: str, text: str, why: str) -> str:
-        """Append a line to a shared-context section (project scope).
-
-        :param section: One of preferences, project, task-state, files, notes, router_stats.
-        :param text: Text to append on a new line.
-        :param why: Why this is worth remembering.
-
-        :return: A short status line.
-        """
-        if section not in SECTIONS:
-            return f"Unknown section '{section}'. Valid: {', '.join(SECTIONS)}."
-        changed = shared_context.append(
-            section, text, author="agent", why=why, scope="project"
-        )
-        verb = "Appended to" if changed else "No change to"
-        return f"{verb} shared context '{section}' (project scope)."
-
-    shared_context_tools = [write_shared_context, append_shared_context]
-
     # A spec agent is assembled by pydantic-ai's own from_spec, so its
     # declared capabilities (WebSearch, Thinking, an MCP server, ...) are
     # built by the library and MERGED with berg's list below - one
@@ -775,9 +740,7 @@ def _assemble(
         "model_settings": {"extra_body": extra_body} if extra_body else None,
         # NOTE: Enabled plugin tools (shared-todo pilot). Empty by
         # default — low-risk tools need no HITL approval.
-        "tools": [
-            *(shared_context_tools if profile.share_context_tools else []),
-            *(plugin_tools or [])],
+        "tools": [*(plugin_tools or [])],
         "toolsets": [
             *([toolset] if toolset is not None else []),
             *(build_mcp_toolsets() if profile.mcp_toolsets else [])],
@@ -1005,6 +968,14 @@ def _assemble(
             handler=_defer_to_user, id="chat-handle_deferred_tool_calls"
         )
     )
+    # Shared context: the two tools that keep the shared sections current,
+    # as a capability with a toolset of its own so they carry an id a
+    # tool filter can name and appear in what this agent declares.
+    if profile.share_context_tools:
+        agent_kwargs["capabilities"].append(
+            SharedContextTools(root_dir=root_dir)
+        )
+
     # A delegated implementer's writes are ungated, so the gate is on the
     # delegation itself - the one the staged implement_task carried.
     agent_kwargs["capabilities"].append(
