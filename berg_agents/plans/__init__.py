@@ -30,7 +30,7 @@ from berg_agents.plans.store import (
     SUBDIR,
     bind,
     plan_tools,
-    session_dir,
+    plan_dir,
     unbound_dir,
 )
 
@@ -40,5 +40,5 @@ __all__ = [
     "SUBDIR",
     "bind",
     "plan_tools",
-    "session_dir",
+    "plan_dir",
     "unbound_dir"]

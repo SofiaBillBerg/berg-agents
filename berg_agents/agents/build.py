@@ -338,6 +338,7 @@ def build_agent(
     extra_instructions: str | None = None,
     spec: Any | None = None,
     plugin_tools: list[Any] | None = None,
+    plan_store_tools: list[Any] | None = None,
     capabilities: list[Any] | None = None,
     agent_models: dict[str, str] | None = None,
     _card: Any | None = None,
@@ -398,6 +399,7 @@ def build_agent(
             instructions=instructions,
             spec=spec,
             plugin_tools=plugin_tools,
+            plan_store_tools=plan_store_tools,
             capabilities=capabilities,
         )
 
@@ -423,6 +425,7 @@ def build_agent(
             instructions=instructions,
             spec=spec,
             plugin_tools=plugin_tools,
+            plan_store_tools=plan_store_tools,
             capabilities=capabilities,
         )
     return builder(
@@ -456,6 +459,7 @@ def _shared(**kwargs: Any) -> dict[str, Any]:
         "extra_instructions",
         "session_id",
         "plugin_tools",
+        "plan_store_tools",
         "capabilities",
         "active_agent",
         "active_agent_description",
@@ -544,6 +548,7 @@ def _assemble(
     from berg_agents.config.paths import skills_dirs
     from berg_agents.config.settings import get_settings
     from berg_agents.core.shared_context import SharedContext
+    from berg_agents.plans.capability import PlanTools, build_plan_toolset
     from berg_agents.providers.models import resolve_agent_model
     from berg_agents.tools.mcp_toolsets import build_mcp_toolsets
     from berg_agents.tools.tool_spec import specs_from_toolset
@@ -599,7 +604,22 @@ def _assemble(
     # stale, and a stale list makes the model send keys the tools reject,
     # which is the stall this replaced. (The file tools themselves are the
     # harness's FileSystem toolset; see tools/workspace_toolset.py.)
-    plan_tools = plan_tools_from(plugin_tools)
+    # The plan store's own tools, keyed by name, for the staged toolset's
+    # plan_task. They reach the MODEL as the PlanTools capability's
+    # toolset - a toolset carries an id, and an id is what a tool filter
+    # can name and what the agent's own list declares - so they are no
+    # longer carried in the plugin list as well.
+    # Built from the capability's own toolset, so the staged plan_task
+    # and the tools the model calls are ONE derivation rather than two
+    # that have to be kept in step.
+    plan_tools = plan_tools_from(
+        list(
+            build_plan_toolset(
+                root_dir, kwargs.get("session_id")
+            ).tools.values()
+        )
+        or plugin_tools
+    )
     # The staged toolset carries plan_task and run_command; an agent with
     # no store of its own has no plan_task, so it is not built one.
     toolset = (
@@ -975,6 +995,14 @@ def _assemble(
         agent_kwargs["capabilities"].append(
             SharedContextTools(root_dir=root_dir)
         )
+
+    # The plan store's tools, as the same shape: a toolset with its own
+    # id (``plan_tools``), so a tool filter can name the plan tools as a
+    # unit and the agent's own list declares them. Bound to the session
+    # that runs, because the store's directory is resolved from it.
+    agent_kwargs["capabilities"].append(
+        PlanTools(session_id=session_id, root_dir=root_dir)
+    )
 
     # A delegated implementer's writes are ungated, so the gate is on the
     # delegation itself - the one the staged implement_task carried.

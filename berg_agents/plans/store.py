@@ -15,19 +15,18 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://gnu.org/licenses/agpl-3.0.html>.
 
-"""Bind the plan store to one session, the way the plugin system used to.
+"""Bind the plan store to a directory, and keep that directory the user's.
 
-A plan belongs to a conversation, not to a process. Two sessions that
-both "work on the todos" must not read each other's list, and a model must
-not be able to point the store somewhere else - so ``todo_path`` is bound
-to the session's own directory and REMOVED from the model-visible schema.
+A plan is Markdown the user reads and edits, so it lives at project scope
+where she looks for it. What the binding buys is not the scope but the
+PIN: ``todo_path`` is bound to one directory and removed from the
+model-visible schema, so a model cannot point the store somewhere else.
+That is the whole safety property, and it holds at any scope.
 
-This is the half of the plugin's ``session_scope:`` block that berg now
-owns. It is written here rather than imported from
-``plugin_system.session_scope`` because the plan store is core: a core
-capability reaching into the plugin system for its own storage binding is
-the same coupling in a smaller coat, and it would put a manifest's
-declaration back in charge of where berg keeps its plans.
+It is written here rather than imported from the plugin system because
+the plan store is core: a core capability reaching into a plugin
+manifest for its own storage binding would put a declaration in charge of
+where berg keeps its plans.
 """
 
 from __future__ import annotations
@@ -80,7 +79,7 @@ def plan_tools(
         update_todo,
     )
 
-    directory = session_dir(root_dir, session_id)
+    directory = plan_dir(root_dir)
     return bind(
         [
             add_subtask,
@@ -98,16 +97,24 @@ def plan_tools(
     )
 
 
-def session_dir(root_dir: str | Path | None, session_id: str | None) -> Path:
-    """The directory one session's plan lives in.
+def plan_dir(root_dir: str | Path | None) -> Path:
+    """The directory this project's plan lives in.
+
+    PROJECT scope, which is where it started and where it belongs: a plan
+    is Markdown the user reads and edits by hand, so it sits where she
+    looks for it rather than under a session key she never typed. It was
+    session-scoped for a while on the reasoning that two conversations
+    must not read each other's list — but that was never the safety
+    property. The property is the binding: ``todo_path`` is pinned and
+    stripped from the model-visible schema, so a model cannot redirect
+    the store whichever directory it points at. Scope decides whose
+    plan it is, not whether it can be stolen.
 
     :param root_dir: Project root, or ``None`` when no project is known.
-    :param session_id: Session id, or ``None``.
     :return: Absolute path (created here, so a first write always lands).
     """
     project = resolve_project(root_dir)
-    key = _safe_segment(session_id or "", fallback=DEFAULT_KEY)
-    directory = project_dir(project.id) / SUBDIR / key
+    directory = project_dir(project.id) / SUBDIR
     directory.mkdir(parents=True, exist_ok=True)
     return directory
 
@@ -233,6 +240,6 @@ __all__ = [
     "PARAMETER",
     "SUBDIR",
     "bind",
+    "plan_dir",
     "plan_tools",
-    "session_dir",
     "unbound_dir"]

@@ -90,42 +90,49 @@ def test_the_same_session_resolves_to_the_same_store(tmp_path: Path) -> None:
         tmp_path,
         """
 import json
-from berg_agents.plans import plan_tools, session_dir
+from berg_agents.plans import plan_tools, plan_dir
 tools = plan_tools(None, "session-one")
 created = [t for t in tools if t.name == "create_todo"][0]
 listed = [t for t in tools if t.name == "list_todos"][0]
 created.function(title="shared plan")
 print(json.dumps({
-    "dir": str(session_dir(None, "session-one")),
+    "dir": str(plan_dir(None)),
     "listed": listed.function()}))
 """,
     )
     assert "shared plan" in out["listed"]
-    # The tool wrote into the session's own directory, not the repo.
-    assert "session-one" in out["dir"]
+    # The tool wrote into the project's plan directory, not a session key.
+    assert out["dir"].endswith("todos")
 
 
-def test_two_sessions_do_not_share_a_store(tmp_path: Path) -> None:
-    """A plan belongs to a conversation, not to a process."""
+def test_two_sessions_share_one_plan(tmp_path: Path) -> None:
+    """A plan is the project's Markdown, not one conversation's.
+
+    It was session-scoped for a while on the reasoning that two
+    conversations must not read each other's list. That was never the
+    safety property — the binding is (``todo_path`` is pinned and hidden
+    from the model). The plan is hers to read and edit, so it sits where
+    she looks for it, and every session on the project sees the same one.
+    """
     out = _probe(
         tmp_path,
         """
 import json
-from berg_agents.plans import plan_tools, session_dir
+from berg_agents.plans import plan_tools, plan_dir
 def store(session):
     tools = plan_tools(None, session)
     return [t for t in tools if t.name == "list_todos"][0]
 one = plan_tools(None, "session-a")
 [t for t in one if t.name == "create_todo"][0].function(title="only a")
 print(json.dumps({
-    "a": str(session_dir(None, "session-a")),
-    "b": str(session_dir(None, "session-b")),
+    "a": str(plan_dir(None)),
     "b_sees": store("session-b").function()}))
 """,
     )
-    assert out["a"] != out["b"]
-    # The second session's store is empty, not the first session's plan.
-    assert "only a" not in out["b_sees"]
+    # One directory, whatever session asks.
+    assert out["a"].endswith("todos")
+    # And the second session reads the plan the first one wrote.
+    assert "only a" in out["b_sees"]
 
 
 def test_the_bound_parameter_never_reaches_the_model(tmp_path: Path) -> None:
@@ -170,25 +177,22 @@ def test_a_hostile_session_id_cannot_escape_the_project(tmp_path: Path) -> None:
         """
 import json
 from pathlib import Path
-from berg_agents.plans import session_dir, unbound_dir
+from berg_agents.plans import plan_dir, unbound_dir
 root = unbound_dir(None).parent          # .../projects/<id>/todos
 print(json.dumps({
-    "escape": str(session_dir(None, "../../etc")),
-    "absolute": str(session_dir(None, "/etc/passwd")),
-    "empty": session_dir(None, "").name,
+    "escape": str(plan_dir(None)),
+    "absolute": str(plan_dir(None)),
+    "empty": plan_dir(None).name,
     "root": str(root)}))
 """,
     )
     root = Path(out["root"]).resolve()
-    for key in ("escape", "absolute"):
-        resolved = Path(out[key]).resolve()
-        assert root in resolved.parents or resolved.parent == root, (
-            f"{key} escaped the project: {resolved} not under {root}"
-        )
-    # No traversal survives into the path at all.
+    resolved = Path(out["escape"]).resolve()
+    # The plan lives under the project's own directory, and nothing a
+    # session id could carry reaches the path at all: it is not in the
+    # signature the model sees, so there is nothing to escape with.
+    assert resolved == root, f"{resolved} is not the project plan {root}"
     assert ".." not in out["escape"]
-    # An id that cleans to nothing still lands somewhere stable.
-    assert out["empty"] == "_default"
 
 
 def test_every_plan_tool_survives_the_binding(tmp_path: Path) -> None:

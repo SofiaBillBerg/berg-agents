@@ -1331,7 +1331,11 @@ async def _build_turn_agent(
     plugin_tools = await get_plugin_tools_for(
         "chat", root_dir=root_dir, session_id=session_id
     )
-    plugin_tools = [*plugin_tools, *plan_tools(root_dir, session_id)]
+    # The plan store's tools are a capability now (berg_agents.plans.
+    # capability), so they are NOT listed here. What still flows through is the
+    # same store, keyed by name, for the staged toolset's plan_task -
+    # which writes the plan through create_todo/add_subtask.
+    plan_store_tools = list(plan_tools(root_dir, session_id))
 
     # ONE path to build an agent: the registry card, whatever the selection.
     # The default chat agent used to be built by calling its builder
@@ -1347,6 +1351,7 @@ async def _build_turn_agent(
                 model_id=model_id or None,
                 root_dir=root_dir,
                 plugin_tools=plugin_tools,
+                plan_store_tools=plan_store_tools,
                 session_id=session_id,
                 # No StepPersistence here: it is a per-RUN observer, and a
                 # cached agent would hand the second pass the first pass's
@@ -1357,7 +1362,7 @@ async def _build_turn_agent(
 
     # Cached per (session, agent, root, plugin set). The model is NOT in
     # the key: `SelectModel` answers it per request step from the run's
-    # deps, so a cached agent honours a model changed mid-conversation.
+    # deps, so a cached agent honors a model changed mid-conversation.
     from berg_agents.ui.turn_agent_cache import get_or_build
 
     built = get_or_build(
