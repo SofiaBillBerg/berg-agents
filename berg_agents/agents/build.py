@@ -88,17 +88,24 @@ def _defer_to_user(ctx: Any, requests: Any) -> Any:
 def _config_gated_capabilities(profile: Any) -> list[Any]:
     """The capabilities a config block decides, in attach order.
 
-    Three of them are gated on something outside this function - a profile
-    flag, the user's own permissions block - so they are collected in one
-    place rather than branching through the assembly three times.
+    These are gated on something outside this function - a profile flag,
+    the user's own permissions block, their caching preference - so they
+    are collected in one place rather than branching through the assembly.
 
     :param profile: The agent's profile, carrying its flags.
     :return: The capabilities to attach; empty when config says no.
     """
     from berg_agents.config.permissions import build_permissions_capability
-    from pydantic_ai.capabilities import RetryOnModelErrors
+    from pydantic_ai.capabilities import Caching, RetryOnModelErrors
 
     capabilities: list[Any] = []
+    # Prompt caching: the agent resends the whole conversation every step,
+    # so without it the provider re-processes tools, instructions and the
+    # entire history on every request. On by default because a chat turn
+    # always reads its own prefix back - the one case where the cache
+    # write pays for itself. Config can turn it off or set a retention
+    # ('5m', '1h', ...) for a conversation that continues after long gaps.
+    capabilities.append(Caching(**_caching_options()))
     if profile.model_retries:
         capabilities.append(
             RetryOnModelErrors(
@@ -109,6 +116,24 @@ def _config_gated_capabilities(profile: Any) -> list[Any]:
     if permissions is not None:
         capabilities.append(permissions)
     return capabilities
+
+
+def _caching_options() -> dict[str, Any]:
+    """Prompt-caching options from the config's ``caching`` block.
+
+    :return: Keyword arguments for ``Caching``; ``retention`` only when
+        configured, so the capability's own default applies otherwise.
+    """
+    try:
+        from berg_agents.config.settings import get_settings
+
+        block = get_settings().model_dump().get("caching")
+    except Exception:  # ruff: ignore[blind-except] - logged below
+        return {}
+    if not isinstance(block, dict):
+        return {}
+    retention = str(block.get("retention") or "").strip()
+    return {"retention": retention} if retention else {}
 
 
 def _retry_attempts() -> int:

@@ -41,7 +41,7 @@
 
 import type { ChatMessage } from "@/harness";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useRef, useState } from "react";
 import { RiPauseCircleLine } from "@remixicon/react";
 import { math } from "@streamdown/math";
 
@@ -98,20 +98,52 @@ export function ChatTranscript({
   onResolveDelegatedApproval}: ChatTranscriptProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
 
-  // Follow the bottom while new content streams in. When auto-scroll is on the
-  // transcript always sticks to the latest message so the user can read the
-  // agent's reasoning and output as it lands without scrolling manually. When
-  // off the viewport stays where the user left it.
+  // Follow the live edge only while the reader is AT it.
+  //
+  // The old rule was "scroll when the message count changes", which fails
+  // both ways: an answer that grows inside one message never moved the
+  // viewport, so reading a streaming reply meant scrolling by hand; and a
+  // reader who scrolled up to read back was pulled to the bottom on the
+  // next chunk, losing the place they had found. Both are the reader
+  // being moved against their intent.
+  //
+  // So the truth is measured, not assumed: `atLiveEdge` records whether
+  // the viewport is at the bottom, every scroll updates it, and content
+  // growth only follows while it holds. Scrolling away releases the
+  // follow; "Jump to latest" re-engages it and moves.
   const [autoScroll, setAutoScroll] = useState(true);
-  const lastCount = useRef(transcript.length);
-  useEffect(() => {
+  const [atEdge, setAtEdge] = useState(true);
+  const lastHeight = useRef(0);
+
+  // Distance from the bottom that still counts as "at the live edge".
+  const LIVE_EDGE_SLACK = 48;
+
+  const scrollToBottom = React.useCallback(() => {
     const el = scrollRef.current;
-    if (!el || !autoScroll) return;
-    if (transcript.length !== lastCount.current) {
-      lastCount.current = transcript.length;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    setAtEdge(true);
+  }, []);
+
+  const handleScroll = React.useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    setAtEdge(
+      el.scrollHeight - el.scrollTop - el.clientHeight <= LIVE_EDGE_SLACK,
+    );
+  }, []);
+
+  React.useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !autoScroll || !atEdge) return;
+    // Follow growth, not just new rows: a streaming answer gets taller
+    // inside one message, and that is exactly when the reader needs the
+    // viewport held to the live edge.
+    if (el.scrollHeight !== lastHeight.current) {
+      lastHeight.current = el.scrollHeight;
       el.scrollTop = el.scrollHeight;
     }
-  }, [transcript, autoScroll]);
+  }, [transcript, autoScroll, atEdge]);
 
   return (
     <>
@@ -131,13 +163,31 @@ export function ChatTranscript({
               {autoScroll ? "⏬ Autoscroll ON" : "⏸ Autoscroll OFF"}
             </button>
             <span className="text-[10px] text-muted-foreground">
-              {autoScroll ? "following new messages" : "viewport pinned"}
+              {autoScroll && atEdge
+                ? "following new messages"
+                : "viewport pinned"}
             </span>
+            {/* The way back to the live edge, which also re-engages
+                following: a reader who scrolled away to read back has an
+                explicit way back instead of being dragged. */}
+            <button
+              aria-label="Jump to the latest message"
+              className="ml-auto rounded-md border border-border bg-background px-2 py-0.5 text-xs disabled:opacity-40"
+              disabled={autoScroll && atEdge}
+              type="button"
+              onClick={() => {
+                setAutoScroll(true);
+                scrollToBottom();
+              }}
+            >
+              ⏬ Jump to latest
+            </button>
           </div>
           <div
             ref={scrollRef}
             className="conversation-container"
             id={CHAT_SCROLL_ID}
+            onScroll={handleScroll}
           >
             <MessageList
               history={transcript}

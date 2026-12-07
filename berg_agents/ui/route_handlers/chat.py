@@ -1348,12 +1348,17 @@ async def _build_turn_agent(
     # deps, so a cached agent honours a model changed mid-conversation.
     from berg_agents.ui.turn_agent_cache import get_or_build
 
-    return get_or_build(
+    built = get_or_build(
         session_id=session_id,
         agent=agent or DEFAULT_AGENT,
         root_dir=root_dir,
         build=_build,
     )
+    # The gauge's subscriber, attached to whatever agent this turn runs
+    # under - cached or fresh. It reads the session from the run, so one
+    # subscription covers every session the cached agent serves.
+    _track_context_usage(built)
+    return built
 
 
 def _harness() -> Harness:
@@ -1518,18 +1523,25 @@ def _chat_error_hint(text: str) -> str:
     return ""
 
 
-def _track_context_usage(agent: Any, session_id: str | None) -> None:
+def _track_context_usage(agent: Any) -> None:
     """Report the chat agent's context usage into the gauge holder.
 
     ``ReportContextUsage`` already emits ``ContextUsageEvent`` on every
     model request; without a subscriber nothing read it, so the user
-    could not see the context filling or compaction arriving. This is
-    that subscriber. Failure-isolated: the gauge must never break chat.
+    could not see the context filling or compaction arriving - and,
+    since the cache settings ride the same request, could not see
+    whether caching is working either. This is that subscriber.
+
+    The session is read from the RUN, not closed over: the turn agent is
+    cached and serves every session it is asked about, so a subscription
+    that named one session recorded every reading under that one name and
+    the gauge for the session actually being used stayed empty.
+
+    Failure-isolated: the gauge must never break chat.
 
     :param agent: The chat agent (carries the capability's event bus).
-    :param session_id: Session the readings are attributed to.
     """
-    if not session_id:
+    if getattr(agent, "_berg_usage_subscribed", False):
         return
     try:
         from berg_agents.ui import context_usage
@@ -1542,12 +1554,15 @@ def _track_context_usage(agent: Any, session_id: str | None) -> None:
             # rather than trusting the subscription's type.
             if not hasattr(event, "used_tokens"):
                 return
-            context_usage.record(session_id, event)
+            context_usage.record(
+                str(getattr(ctx, "conversation_id", "") or ""), event
+            )
 
         # NOTE: handler FIRST. `on_event(event_type, handler)` registers
         # the handler as an extra *event type* and silently fires never —
         # which is exactly what happened before this was caught.
         agent.on_event(_on_usage, ContextUsageEvent)
+        agent._berg_usage_subscribed = True
     except Exception as exc:
         logger.warning(f"Context usage gauge unavailable: {exc}")
 

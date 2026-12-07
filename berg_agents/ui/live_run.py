@@ -467,6 +467,8 @@ class LiveRun:
         self.history: list[Any] = []
         #: Messages the user sent mid-turn; the next pass reads them.
         self._steers: list[str] = []
+        #: The live AgentRun, so a steer reaches it mid-turn.
+        self._active_run: Any = None
         #: The decisions a resume just took, kept until the pass runs.
         self._answers: dict[str, dict[str, Any]] = {}
         #: Which reader owns this run's feed; one run has one feed.
@@ -555,6 +557,7 @@ class LiveRun:
             kwargs["deps"] = self.deps
         try:
             async with agent.run_stream_events(**kwargs) as events:
+                self._active_run = getattr(events, "run", None)
                 async for event in events:
                     result = getattr(event, "result", None)
                     if result is not None:
@@ -668,6 +671,7 @@ class LiveRun:
                 # pass's outcome — the same events and result a recorded
                 # run would have produced.
                 async with agent.run_stream_events(current, **kwargs) as events:
+                    self._active_run = getattr(events, "run", None)
                     async for event in events:
                         result = getattr(event, "result", None)
                         if result is not None:
@@ -1068,13 +1072,32 @@ class LiveRun:
         return True
 
     def steer(self, text: str) -> bool:
-        """Queue a mid-turn message for the next pass.
+        """Hand a mid-turn message to the model, on its next step.
+
+        Two channels, and both matter. The relay's queue is the one the
+        model READS: the steering capability drains it before each model
+        request, so the words land between steps instead of waiting for a
+        pass boundary - which, one pydantic-ai pass being the entire
+        agent loop, meant after the last of the turn's tool calls. The
+        run's own list is the one the TRANSCRIPT shows, drained at the
+        next boundary, so the conversation records what was said.
 
         :param text: The user's words.
         :return: Whether this run can still take them.
         """
         if self.state in {"done", "failed"}:
             return False
+        # The library's own pending-message queue: the auto-injected
+        # PendingMessageDrainCapability drains it into the NEXT model
+        # request, so the model reads the steer between its steps rather
+        # than at a pass boundary - which, one pass being the whole agent
+        # loop, meant after the last of the turn's tool calls.
+        run = self._active_run
+        if run is not None and hasattr(run, "enqueue"):
+            try:
+                run.enqueue(text)
+            except Exception as exc:  # ruff: ignore[blind-except] - logged
+                logger.warning("steer not delivered mid-turn: %s", exc)
         self._steers.append(text)
         return True
 

@@ -377,20 +377,33 @@ function ChatContent() {
     [handleSendWrapper, slashOpen, localCommands, input, setInput],
   );
 
-  // A slash command's answer is part of the conversation, not a card
-  // floating above it: appended as a system-voiced entry so it renders
-  // through the transcript's own Streamdown pipeline like everything else,
-  // in the place the user typed the command.
+  // A slash command's answer belongs where the command was typed: right
+  // after that user message, in the application's voice, rendered through
+  // the transcript's own Streamdown pipeline like everything else. It is
+  // NOT appended to the end - a card hung on the bottom of the transcript
+  // reads as the newest thing said, above messages the user sent earlier.
   const transcriptWithAnswers: ChatMessage[] = React.useMemo(() => {
     if (cmdCards.length === 0) return messages;
+    const answers: ChatMessage[] = cmdCards.map((card, index) => ({
+      id: `cmd-${card.id}-${index}`,
+      role: "system" as const,
+      content: card.text,
+      reasoning: "",
+      toolCalls: []}));
+    // The command is the last user message; the answer goes directly
+    // under it, before anything the agent said after it.
+    let lastUser = -1;
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      if (messages[i].role === "user") {
+        lastUser = i;
+        break;
+      }
+    }
+    if (lastUser < 0) return [...answers, ...messages];
     return [
-      ...messages,
-      ...cmdCards.map((card, index) => ({
-        id: `cmd-${card.id}-${index}`,
-        role: "system" as const,
-        content: card.text,
-        reasoning: "",
-        toolCalls: []}))];
+      ...messages.slice(0, lastUser + 1),
+      ...answers,
+      ...messages.slice(lastUser + 1)];
   }, [messages, cmdCards]);
 
   // Client send failures no longer toast: the FailureDialog is the one

@@ -9,8 +9,8 @@ import { Textarea } from "@/components/ui/textarea";
 /**
  * One paused tool call inside an approval batch. Each item gets its
  * own `approve` / `reject` / `edit` controls so the user can approve one,
- * reject another, and edit the next. Decided items stay visible with
- * a badge + undo until the batch resumes.
+ * reject another, and edit the next. Decided items stay visible with a
+ * badge + undo until the batch resumes.
  *
  * Extracted from App.tsx so the same card can be reused by any
  * approval surface (chat batch today; orchestrator gate later).
@@ -20,6 +20,13 @@ import { Textarea } from "@/components/ui/textarea";
  * the only way it moves on. The SDK still reports `streaming` then
  * (its transport stays open waiting for the answer), and gating on it
  * left a parked run with a visibly muted, unclickable card.
+ *
+ * The card is bounded by the VIEWPORT, not by its content: the arguments
+ * of a write or a long command are kilobytes, and an unbounded `<pre>`
+ * grew the card down the page until the buttons were off the bottom of
+ * the screen — a parked run the user could see but not answer. So the
+ * body scrolls, the footer does not, and long bodies collapse to one
+ * line so a batch of them stays readable.
  */
 export function ApprovalItem({
   approval,
@@ -35,6 +42,9 @@ export function ApprovalItem({
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(approval.args);
+  // Collapsed by default when the body is big enough to matter: a card
+  // that opens on a wall of JSON hides the batch behind it.
+  const [collapsed, setCollapsed] = useState(() => approval.args.length > 600);
 
   const saveEdit = () => {
     let parsed: unknown = draft;
@@ -47,9 +57,28 @@ export function ApprovalItem({
     setEditing(false);
   };
 
+  const body = (
+    <>
+      {editing ? (
+        <Textarea
+          aria-label={`Edit arguments for ${approval.toolName}`}
+          className="min-h-20 w-full bg-muted/50 font-mono text-xs"
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+        />
+      ) : (
+        approval.args && (
+          <pre className="overflow-auto rounded bg-muted/50 p-2 font-mono text-xs whitespace-pre-wrap">
+            {approval.args}
+          </pre>
+        )
+      )}
+    </>
+  );
+
   return (
-    <div className="flex flex-col gap-1.5 rounded-md border border-border p-2">
-      <div className="flex items-center gap-2 font-mono text-sm">
+    <div className="flex max-h-[85vh] flex-col gap-1.5 overflow-hidden rounded-md border border-border p-2">
+      <div className="flex shrink-0 items-center gap-2 font-mono text-sm">
         <span>🔧 {approval.toolName}</span>
         {approval.decided ? (
           <Badge variant={approval.reason ? "destructive" : "secondary"}>
@@ -58,22 +87,39 @@ export function ApprovalItem({
         ) : (
           <Badge variant="outline">⏳ Pending</Badge>
         )}
+        {/* The collapse control, on the same row as the tool it
+            collapses: a card the user can shrink without giving up the
+            buttons. */}
+        <Button
+          aria-expanded={!collapsed}
+          aria-label={collapsed ? "Expand arguments" : "Collapse arguments"}
+          className="ml-auto"
+          size="sm"
+          variant="secondary"
+          onPress={() => setCollapsed((c) => !c)}
+        >
+          {collapsed ? "▾ Expand" : "▴ Collapse"}
+        </Button>
       </div>
 
       {approval.reason && (
-        <div className="text-xs text-muted-foreground">
+        <div className="shrink-0 text-xs text-muted-foreground">
           Reason: {approval.reason}
         </div>
       )}
 
-      {editing ? (
-        <>
-          <Textarea
-            aria-label={`Edit arguments for ${approval.toolName}`}
-            className="min-h-20 w-full bg-muted/50 font-mono text-xs"
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-          />
+      {/* The body is the only part that scrolls, and it is capped against
+          the viewport rather than allowed to grow the card. */}
+      {!collapsed && (
+        <div className="no-scrollbar max-h-[50vh] min-h-0 overflow-y-auto px-0.5">
+          {body}
+        </div>
+      )}
+
+      {/* The footer never scrolls: answering the gate must never require
+          scrolling to reach the buttons. */}
+      <div className="shrink-0">
+        {editing ? (
           <div className="flex gap-2">
             <Button size="sm" variant="default" onPress={saveEdit}>
               💾 Save args
@@ -89,51 +135,42 @@ export function ApprovalItem({
               Cancel
             </Button>
           </div>
-        </>
-      ) : (
-        <>
-          {approval.args && (
-            <pre className="overflow-x-auto rounded bg-muted/50 p-2 font-mono text-xs whitespace-pre-wrap">
-              {approval.args}
-            </pre>
-          )}
-          {approval.decided ? (
-            <div className="flex gap-2">
-              <Button
-                size="sm"
-                variant="secondary"
-                onPress={() => onRevert(approval.id)}
-              >
-                ↩️ Undo decision
-              </Button>
-            </div>
-          ) : (
-            <div className="flex flex-wrap gap-2">
-              <Button
-                size="sm"
-                variant="secondary"
-                onPress={() => onApprove(approval.id)}
-              >
-                ✅ Approve
-              </Button>
-              <Button
-                size="sm"
-                variant="secondary"
-                onPress={() => onReject(approval.id)}
-              >
-                ❌ Reject
-              </Button>
-              <Button
-                size="sm"
-                variant="secondary"
-                onPress={() => setEditing(true)}
-              >
-                ✏️ Edit args
-              </Button>
-            </div>
-          )}
-        </>
-      )}
+        ) : approval.decided ? (
+          <div className="flex gap-2">
+            <Button
+              size="sm"
+              variant="secondary"
+              onPress={() => onRevert(approval.id)}
+            >
+              ↩️ Undo decision
+            </Button>
+          </div>
+        ) : (
+          <div className="flex flex-wrap gap-2">
+            <Button
+              size="sm"
+              variant="secondary"
+              onPress={() => onApprove(approval.id)}
+            >
+              ✅ Approve
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              onPress={() => onReject(approval.id)}
+            >
+              ❌ Reject
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              onPress={() => setEditing(true)}
+            >
+              ✏️ Edit args
+            </Button>
+          </div>
+        )}
+      </div>
     </div>
   );
 }
