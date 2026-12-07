@@ -50,8 +50,18 @@ export const metadata: Metadata = {
     icon: [
       { url: "/favicon/favicon.ico" },
       { url: "/favicon/favicon-96x96.png", sizes: "96x96", type: "image/png" },
-      { url: "/favicon/favicon.svg", type: "image/svg+xml" }],
-    apple: [{ url: "/favicon/apple-touch-icon.png", sizes: "180x180" }]},
+      { url: "/favicon/favicon.svg", type: "image/svg+xml" },
+      { url: "/favicon/favicon-16x16.png", sizes: "16x16", type: "image/png" },
+      {
+        url: "/favicon/favicon.svg.png",
+        sizes: "any",
+        type: "image/png"}],
+    apple: [
+      {
+        url: "/favicon/apple-touch-icon.png",
+        sizes: "180x180",
+        href: "/favicon/apple-touch-icon.png",
+        rel: "apple-touch-icon"}]},
   manifest: "/favicon/site.webmanifest"};
 
 /**
@@ -73,6 +83,8 @@ export default function RootLayout({
       lang="en"
     >
       <head>
+        <meta content="BergAgents" name="apple-mobile-web-app-title" />
+        <link href="/favicon/site.webmanifest" rel="manifest" />
         <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
       </head>
       <body className="flex h-dvh flex-col overflow-hidden">
