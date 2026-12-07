@@ -65,6 +65,7 @@
     "react": "^19.3.1",
     "react-aria-components": "^1.22.1",
     "react-dom": "^19.3.1",
+    "react-resizable-panels": "^4.27.1",
     "shadcn": "^4.23.1",
     "shiki": "^4.6.0",
     "streamdown": "^2.8.1",
