@@ -77,7 +77,7 @@ def create_router(
     register_context_routes(router, sessions=sessions)
     register_router_stats_routes(router, harness=harness)
     register_plugin_routes(router, sessions=sessions)
-    register_plan_routes(router)
+    register_plan_routes(router, sessions=sessions)
     register_session_routes(router, sessions=sessions)
     register_session_agent_routes(router, harness=harness, sessions=sessions)
     register_tool_routes(router, harness=harness, sessions=sessions)

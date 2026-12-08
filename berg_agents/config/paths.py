@@ -38,6 +38,7 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
+import re
 
 logger = logging.getLogger(__name__)
 
@@ -311,6 +312,60 @@ def project_dir(project_id: str) -> Path:
     /home/sofiabillberg/.berg-agents/projects/my_project
     """
     return projects_dir() / project_id
+
+
+#: Characters collapsed to a single dash in a project id.
+_SLUG_RE = re.compile(r"[^a-z0-9]+")
+#: Longest project id, so path names stay usable.
+_SLUG_MAX = 64
+
+
+def project_id_for(name: str | None) -> str:
+    """The id a project name maps to.
+
+    Lives here, beside the directory functions that consume it, so "which
+    project folder" is answered in one module. A second copy elsewhere is
+    how the plan store ended up deriving its location from the working
+    directory: the rule was re-derived, the re-derivation drifted, and
+    data landed somewhere nobody chose.
+
+    :param name: Project display name (its directory name).
+    :return: Slug such as ``berg-agents``, or ``unknown-project``.
+    """
+    raw = (name or "").strip().lower()
+    slug = _SLUG_RE.sub("-", raw).strip("-")[:_SLUG_MAX].strip("-")
+    return slug or "unknown-project"
+
+
+def resolve_data_dir(subdir: str, root: str | Path | None = None) -> Path:
+    """Where one concern's data lives, under the global config dir.
+
+    THE one rule for every concern - plans, and whatever comes after -
+    because a per-module fallback is the drift that put data under the
+    working directory. Both outcomes are under
+    :func:`global_config_dir`, so ``BERG_AGENTS_CONFIG_DIR`` overrides
+    either one and nothing is written wherever a process was started.
+
+    A named root means a project, and the data goes to
+    ``~/.berg-agents/projects/<project-id>/<subdir>``. No root means no
+    project, and the data goes to the global ``~/.berg-agents/<subdir>``.
+    The working directory is never consulted: a location chosen by where
+    a server happened to start is not a choice the user made.
+
+    Like :func:`resolve_config_dir`, this RETURNS a path and leaves
+    creating it to the caller.
+
+    :param subdir: Concern's folder name (``"todos"``, ...).
+    :param root: Project root; ``None`` when no project is in play.
+    :return: Absolute path, not created.
+
+    **Example**:
+    >>> resolve_data_dir("todos")
+    PosixPath('/home/sofiabillberg/.berg-agents/todos')
+    """
+    if root:
+        return project_dir(project_id_for(resolve_root(root).name)) / subdir
+    return global_config_dir() / subdir
 
 
 def transcripts_dir(project_dir: Path) -> Path:

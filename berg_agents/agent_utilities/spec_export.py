@@ -143,18 +143,92 @@ def profile_for(agent: str) -> Any | None:
     return None
 
 
-def _carried_names(agent: str) -> list[str]:
-    """The capability names the BUILT agent actually carries, by name.
+def _holdable(value: Any) -> tuple[bool, Any]:
+    """Whether a value can live in a YAML/JSON spec, and its file form.
+
+    A spec is text: it holds strings, numbers, booleans, null, and
+    lists/mappings of those. Everything else - a callable, a toolset, a
+    Path - is Python, and a file naming it either fails to build or
+    silently means something other than what berg built.
+
+    :param value: The constructor argument to test.
+    :return: ``(ok, converted)``; ``converted`` is ``None`` unless ok.
+    """
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return True, value
+    if isinstance(value, Path):
+        return True, str(value)
+    if isinstance(value, (list, tuple, set, frozenset)):
+        items: list[Any] = []
+        for item in value:
+            ok, converted = _holdable(item)
+            if not ok:
+                return False, None
+            items.append(converted)
+        return True, list(items)
+    if isinstance(value, dict):
+        mapping: dict[str, Any] = {}
+        for key, item in value.items():
+            ok, converted = _holdable(item)
+            if not ok:
+                return False, None
+            mapping[str(key)] = converted
+        return True, mapping
+    return False, None
+
+
+def _spec_params(cap: Any) -> list[str]:
+    """The argument names a spec file could set for this capability.
+
+    A class with its OWN ``from_spec`` decides what a spec may set - that
+    is what the override is for, and it is the only honest source. For
+    the rest, the constructor's own fields are the surface, because the
+    library's default ``from_spec`` passes them straight through.
+
+    Private fields are skipped: they are the library's plumbing, not a
+    user's choice, and a file naming them is noise.
+
+    :param cap: The capability instance the agent carries.
+    :return: Parameter names, in declaration order.
+    """
+    from pydantic_ai.capabilities import AbstractCapability
+
+    own = getattr(type(cap), "from_spec", None)
+    base = getattr(AbstractCapability, "from_spec", None)
+    if (
+        own is not None
+        and base is not None
+        and own.__func__ is not base.__func__
+    ):
+        import inspect
+
+        return [
+            name
+            for name in inspect.signature(own).parameters
+            if name not in {"cls", "self", "args", "kwargs"}
+            and not name.startswith("_")
+        ]
+    fields = getattr(cap, "__dataclass_fields__", None) or {}
+    return [
+        field.name
+        for field in fields.values()
+        if field.init and not field.name.startswith("_")
+    ]
+
+
+def _carried(agent: str) -> list[tuple[str, Any]]:
+    """The capabilities the BUILT agent carries, in attach order.
 
     A flag map can only name what berg thought of, which is why a new
     capability - a toolset with its own id, a capability a profile turns
-    on - was invisible here until someone added a row. The agent is
-    already built everywhere else in this module; walking it is the same
-    walk the settings surface will need, so the two cannot drift apart.
+    on - was invisible to this export until someone added a row. Walking
+    the agent is the same walk the settings surface needs, so the two
+    cannot drift apart.
 
     :param agent: Roster name.
-    :return: Serialization names, deduplicated; empty for an agent that
-        cannot be built here.
+    :return: ``(serialization name, instance)`` pairs, deduplicated by
+        name, in the order the agent assembles them; empty for an agent
+        that cannot be built here.
     """
     try:
         from berg_agents.agents.build import build_agent
@@ -163,24 +237,156 @@ def _carried_names(agent: str) -> list[str]:
     except Exception as exc:  # ruff: ignore[blind-except] - export never breaks
         logger.warning("agent %s could not be built for export: %s", agent, exc)
         return []
-    names: list[str] = []
+    pairs: list[tuple[str, Any]] = []
+    seen: set[str] = set()
 
     def walk(cap: Any) -> None:
-        name = getattr(cap, "get_serialization_name", None)
-        label = name() if callable(name) else None
-        if label and str(label) not in PLUMBING_CAPABILITIES:
-            names.append(str(label))
+        # Some capabilities opt out of serialization entirely and answer
+        # None here; the class name is then the only name they have, and
+        # it is the one a spec would have to use.
+        getter = getattr(type(cap), "get_serialization_name", None)
+        label = getter() if callable(getter) else None
+        name = str(label) if label else type(cap).__name__
+        if name not in PLUMBING_CAPABILITIES and name not in seen:
+            seen.add(name)
+            pairs.append((name, cap))
         for child in getattr(cap, "capabilities", None) or []:
             walk(child)
 
     root = getattr(agent_obj, "_root_capability", None)
     if root is not None:
         walk(root)
-    return sorted(set(names))
+    return pairs
+
+
+#: Capability declarations already proven to build this process, so one
+#: export probes the library once per name rather than once per write.
+_PROBED: dict[tuple[str, str], bool] = {}
+
+
+def _builds(name: str, args: dict[str, Any]) -> bool:
+    """Whether a spec file declaring EXACTLY this builds.
+
+    One form, not "either of two". A capability can fail as the argument
+    form and build as the bare name - ToolSearch does, because its
+    ``__init__`` rejects ``function_tool_name`` while its own
+    ``from_spec`` supplies it - and a probe that answers for whichever
+    form happens to work lets the caller emit the form that does not.
+    That is precisely the file that fails on its first load.
+
+    The probe carries berg's OWN registered capability types, because a
+    spec file is loaded through ``Agent.from_file`` /
+    ``build_agent(spec=...)``, and berg hands it that very list. Without
+    them every berg class - PlanTools, SharedContextTools, AskUser - reads
+    as undeclarable, and the export tells the user their configurable
+    agent is not one.
+
+    :param name: The capability's serialization name.
+    :param args: The arguments the file would declare; empty means the
+        bare-name form.
+    :return: True when ``Agent.from_spec`` accepts that ONE declaration.
+    """
+    key = (name, repr(sorted(args.items())))
+    if key in _PROBED:
+        return _PROBED[key]
+
+    from berg_agents.agents.build import _spec_capability_types
+    from pydantic_ai import Agent
+
+    entry: Any = {name: args} if args else name
+    try:
+        Agent.from_spec(
+            {"model": "test", "capabilities": [entry]},
+            custom_capability_types=_spec_capability_types(),
+        )
+        ok = True
+    except Exception:  # ruff: ignore[blind-except] - the point is the failure
+        ok = False
+    _PROBED[key] = ok
+    return ok
+
+
+def _declaration(name: str, cap: Any) -> tuple[Any, list[str]]:
+    """What the file should declare for this capability, and what it can't.
+
+    The ARGUMENT form is tried first, so a file that can be specific is -
+    and only if it builds. A capability whose own ``from_spec`` supplies
+    the rest (ToolSearch's strategy, WebSearch's local backend) falls back
+    to its bare name, which is what the library is for. Emitting an
+    argument form that does not build would hand the user a file that
+    fails on its first load, which is the failure this export exists to
+    stop.
+
+    :param name: The capability's serialization name.
+    :param cap: The instance the agent carries.
+    :return: ``(entry, withheld_args)``. ``entry`` is ``'Name'``,
+        ``{'Name': {args}}``, or ``None`` when no declaration builds;
+        ``withheld_args`` names the arguments a file cannot hold.
+    """
+    args: dict[str, Any] = {}
+    withheld: list[str] = []
+    for param in _spec_params(cap):
+        ok, converted = _holdable(getattr(cap, param, None))
+        if ok:
+            if converted is not None:
+                # A None is the class default; writing it as an explicit
+                # null says the same thing in more words - and some
+                # constructors reject the name outright, so it is dropped
+                # rather than probed for.
+                args[param] = converted
+        else:
+            withheld.append(param)
+    if args and _builds(name, args):
+        return {name: args}, withheld
+    if _builds(name, {}):
+        return name, withheld
+    return None, withheld
+
+
+def _capability_entries(agent: str) -> tuple[list[Any], list[str]]:
+    """The three-form entries for the file, and what cannot travel in one.
+
+    ONE derivation, so the file, the report and the in-app export cannot
+    disagree about what an agent carries.
+
+    :param agent: Roster name.
+    :return: ``(entries, withheld)`` - the entries to write under
+        ``capabilities``, and every carried capability a file cannot
+        express, named with the reason.
+    """
+    entries: list[Any] = []
+    withheld: list[str] = []
+    for name, cap in _carried(agent):
+        entry, missing = _declaration(name, cap)
+        if entry is None:
+            # Two different walls, named as what they are: an argument
+            # only Python can supply, or a name no spec can resolve.
+            reason = (
+                f"a file cannot hold: {', '.join(missing)}"
+                if missing
+                else "berg does not register this name for a spec"
+            )
+            withheld.append(f"{name} ({reason})")
+            continue
+        entries.append(entry)
+        if missing:
+            # Carried, and declared, but not with everything it was built
+            # with: the file's version has berg or the library supply the
+            # rest. Said rather than left to look complete.
+            withheld.append(
+                f"{name} (a file omits: {', '.join(missing)}; berg or the "
+                "library supplies them)"
+            )
+    return entries, withheld
 
 
 def _capability_names(agent: str) -> tuple[list[str], list[str]]:
-    """What a spec for this agent can declare, and what rides as kwargs.
+    """What the file declares, and what berg's assembly supplies.
+
+    The first list is the capability NAMES in the file - every one the
+    agent carries whose declaration builds. The second is what the file
+    cannot express, named with the reason, so "berg's assembly adds
+    these" is an explanation rather than a second-class list.
 
     :param agent: Roster name.
     :return: ``(declarable, as_kwargs)`` capability names.
@@ -189,60 +395,17 @@ def _capability_names(agent: str) -> tuple[list[str], list[str]]:
     if profile is None:
         # A user-installed agent's spec IS its description - nothing to add.
         return [], []
-    declarable: list[str] = []
-    as_kwargs: list[str] = []
-    # What the agent ACTUALLY carries. The walk is the AUTHORITY on what
-    # exists - a capability that is not in the flag map is invisible to a
-    # flag-driven report, which is how a whole toolset went missing from
-    # this export - but the map's judgement decides how each name it DOES
-    # name is reported, because that judgement is per-capability: Skills
-    # is a library class a spec can name, and still cannot be declared by
-    # a bare name, because from_spec needs `directories`. So: the walk
-    # contributes only names the map has no opinion about.
-    carried = set(_carried_names(agent))
-    mapped = {name for name, _ in _FLAG_CAPABILITIES.values()}
-    from berg_agents.agents.build import _spec_capability_types
-
-    # Declarable means the LIBRARY can build it from a spec, which is
-    # two sets, not one: the built-ins whose own from_spec takes no
-    # arguments, and the classes berg registers. Measured, not assumed -
-    # `Caching`, `WebSearch`, `WebFetch`, `ToolSearch`,
-    # `RetryOnModelErrors` and `ReinjectSystemPrompt` all build from a
-    # bare name without berg doing anything, so a spec can configure
-    # them. The flag map's own column is not consulted here: it encodes a
-    # per-capability judgement that predates the library's three-form
-    # syntax, and following it would report these as untouchable when
-    # they are not.
-    spec_names = {
-        getattr(t, "get_serialization_name", lambda: None)()
-        for t in _spec_capability_types()
-    } | SETTINGS_LESS_CAPABILITIES
-    for name in sorted(carried - mapped):
-        (declarable if name in spec_names else as_kwargs).append(name)
-    for flag, (name, is_library) in _FLAG_CAPABILITIES.items():
-        on = getattr(profile, flag, None)
-        if on is None:
-            # No profile field: berg adds this one for every agent
-            # regardless of the profile (the gate, held behind an env
-            # kill switch). It cannot be withheld, and it cannot be
-            # offered as this profile's choice - it is reported where the
-            # rest of berg's assembly is. Still one report per name: the
-            # walk above is the authority, so a capability the agent
-            # already carries is not added a second time here.
-            if name not in carried:
-                as_kwargs.append(name)
-            continue
-        if not on:
-            continue
-        # No dedup against `carried` here: the walk contributes only
-        # names the map has NO opinion about, so a mapped name reaches
-        # this loop exactly once and the map's judgement decides it.
-        (declarable if is_library else as_kwargs).append(name)
+    entries, withheld = _capability_entries(agent)
+    declarable = [
+        (entry if isinstance(entry, str) else next(iter(entry)))
+        for entry in entries
+    ]
+    as_kwargs = list(withheld)
     for flag in _WORKSPACE_FLAGS:
         if getattr(profile, flag, False):
             # Named honestly: a workspace toolset cannot travel in a spec.
             as_kwargs.append(f"{flag}=true")
-    return sorted(declarable), sorted(as_kwargs)
+    return sorted(set(declarable)), sorted(set(as_kwargs))
 
 
 def spec_dict(
@@ -278,7 +441,7 @@ def spec_dict(
     card = shared_harness().get_agent(agent)
     info = card.get_info()
     profile = profile_for(agent)
-    declarable, _ = _capability_names(agent)
+    entries, _withheld = _capability_entries(agent)
     general = build_module._GENERAL
     spec = {
         "name": str(info.get("name") or agent),
@@ -290,9 +453,12 @@ def spec_dict(
         "instructions": instructions
         if instructions is not None
         else ((profile.instructions if profile else None) or ""),
-        # The plain-name form: no arguments, which is all a declaration
-        # carries here - an argumentful capability belongs in kwargs anyway.
-        "capabilities": declarable}
+        # Three-form entries carrying the REAL arguments - the retention
+        # caching was built with, the directories skills read, the root the
+        # plan store is bound to. A bare name would build an agent whose
+        # capabilities differ from the one that runs, which is the whole
+        # thing an export exists to prevent.
+        "capabilities": entries}
     if profile is None:
         # A user-installed agent's spec IS its description - nothing to add.
         return spec
@@ -315,13 +481,16 @@ def exportable(agent: str) -> dict[str, Any]:
     """What exporting one agent WOULD and would NOT carry in the file.
 
     :param agent: Roster name.
-    :return: ``{"spec", "declarable", "as_kwargs", "withheld", "own_tools"}`` -
-        the spec dict, the capability names the file declares, the ones berg's
-        assembly adds as keyword arguments (merged AFTER the spec's, per the
-        library), the capability flags this agent has switched OFF (so the
-        file's silence about them is legible rather than looking like an
-        omission), and the agent's own tools, which are Python and cannot
-        travel in a spec.
+    :return: ``{"spec", "declarable", "as_kwargs", "withheld", "own_tools",
+        "python_only"}`` - the spec dict, the capability names the file
+        declares, what the file cannot express and why, the capability
+        flags this agent has switched OFF (so the file's silence about
+        them is legible rather than looking like an omission), the agent's
+        own tools, and the types berg supplies from Python.
+
+    ``as_kwargs`` is no longer "berg adds these after the spec's" - a
+    capability the file declares REPLACES berg's copy, per the library's
+    merge - it is the list of what the file had to leave out.
     """
     declarable, as_kwargs = _capability_names(agent)
     return {

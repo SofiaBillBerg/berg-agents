@@ -41,9 +41,8 @@ Two things it will not pretend:
 from __future__ import annotations
 
 import argparse
-import sys
-
 from pathlib import Path
+import sys
 from typing import Any
 
 
@@ -86,7 +85,10 @@ def _report(agent: str, spec: dict[str, Any]) -> str:
     from berg_agents.agent_utilities.spec_export import exportable
 
     lines = [f"{agent}:"]
-    declared = spec.get("capabilities") or []
+    declared = [
+        entry if isinstance(entry, str) else next(iter(entry))
+        for entry in (spec.get("capabilities") or [])
+    ]
     lines.append(f"  declared in the file: {', '.join(declared) or '(none)'}")
     if not spec.get("instructions"):
         lines.append(
@@ -196,9 +198,8 @@ def main(argv: list[str] | None = None) -> int:
             agent, target, model=args.model, instructions=args.instructions
         )
     else:
-        from pydantic_ai import AgentSpec
-
         from berg_agents.agent_utilities.spec_export import spec_dict
+        from pydantic_ai import AgentSpec
 
         spec = spec_dict(
             agent, model=args.model, instructions=args.instructions

@@ -31,7 +31,6 @@ from the model-visible schema, so a model cannot redirect the store.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
 from pydantic_ai.capabilities import AbstractCapability

@@ -44,20 +44,16 @@ from datetime import UTC, datetime
 import json
 import logging
 from pathlib import Path
-import re
 from typing import Any
 
 from berg_agents.config.paths import project_dir as paths_project_dir
+from berg_agents.config.paths import project_id_for as paths_project_id_for
 from berg_agents.config.paths import projects_dir, resolve_root
 
 logger = logging.getLogger(__name__)
 
 #: Names under the global config dir.
 _RECORD_NAME = "project.json"
-
-#: Characters kept in a project id.
-_SLUG_RE = re.compile(r"[^a-z0-9]+")
-_SLUG_MAX = 64
 
 _RECORD_VERSION = 1
 
@@ -79,15 +75,10 @@ class ProjectRef:
     dir: Path
 
 
-def project_id_for(name: str | None) -> str:
-    """The id a project name maps to.
-
-    :param name: Project display name (its directory name).
-    :return: Slug such as ``berg-agents``, or ``unknown-project``.
-    """
-    raw = (name or "").strip().lower()
-    slug = _SLUG_RE.sub("-", raw).strip("-")[:_SLUG_MAX].strip("-")
-    return slug or "unknown-project"
+#: Re-exported, not re-defined: the slug rule lives in ``paths.py`` beside
+#: the directories it feeds. A second copy is how the plan store ended up
+#: re-deriving its location and drifting from this one.
+project_id_for = paths_project_id_for
 
 
 def project_dir(project_id: str) -> Path:

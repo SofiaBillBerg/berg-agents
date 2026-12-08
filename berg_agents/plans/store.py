@@ -37,7 +37,7 @@ from pathlib import Path
 from types import FunctionType
 from typing import Any
 
-from berg_agents.durable_management.projects import project_dir, resolve_project
+from berg_agents.config.paths import resolve_data_dir
 
 logger = logging.getLogger(__name__)
 
@@ -106,11 +106,16 @@ def plan_dir(root_dir: str | Path | None) -> Path:
     the store whichever directory it points at. Scope decides whose
     plan it is, not whether it can be stolen.
 
+    WHERE it lives is not this module's to decide: ``resolve_data_dir``
+    owns the rule, so a named root gives
+    ``~/.berg-agents/projects/<project-id>/todos`` and no root gives the
+    global ``~/.berg-agents/todos``. A plan is never derived from the
+    working directory.
+
     :param root_dir: Project root, or ``None`` when no project is known.
     :return: Absolute path (created here, so a first write always lands).
     """
-    project = resolve_project(root_dir)
-    directory = project_dir(project.id) / SUBDIR
+    directory = resolve_data_dir(SUBDIR, root_dir)
     directory.mkdir(parents=True, exist_ok=True)
     return directory
 
@@ -121,11 +126,14 @@ def unbound_dir(root_dir: str | Path | None) -> Path:
     Used by the paths and diagnostics surfaces, which need to name a
     directory without building tools for one.
 
+    Same rule as :func:`plan_dir`, from the same
+    ``resolve_data_dir`` - the point of the centralized resolver is that
+    this module does not hold a second copy of the fallback.
+
     :param root_dir: Project root, or ``None``.
     :return: Absolute path (not created here).
     """
-    project = resolve_project(root_dir)
-    return project_dir(project.id) / SUBDIR / DEFAULT_KEY
+    return resolve_data_dir(SUBDIR, root_dir) / DEFAULT_KEY
 
 
 def bind(tools: list[Any], directory: Path) -> list[Any]:

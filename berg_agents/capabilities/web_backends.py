@@ -161,36 +161,26 @@ def _direct_fetch(url: str) -> str | None:
 
 @dataclass(frozen=True)
 class WebBackend:
-    """One named web backend with optional search/fetch support."""
+    """One named web backend with optional search/fetch support.
+
+    Deliberately NOT a capability and deliberately without a
+    ``from_spec``: a backend is a record of two callables, and the
+    library's three-form syntax builds a CAPABILITY from a name, so a
+    spec naming this class handed the library a backend record where it
+    expected a capability. It was registered in
+    ``_spec_capability_types`` once and removed for exactly that reason.
+
+    The web tools the agent actually carries are the library's own
+    ``WebSearch`` / ``WebFetch``, which a spec CAN declare with a local
+    backend name (``WebSearch: {local: duckduckgo}``,
+    ``WebFetch: {local: true}``) - berg's own chain of these backends is
+    a callable, which no file can hold, so berg keeps building it.
+    """
 
     name: str
     key_var: str | None
     search: Callable[[str, int], str | None] | None = None
     fetch: Callable[[str], str | None] | None = None
-
-    @classmethod
-    def from_spec(
-        cls,
-        name: str,
-        key_var: str | None = None,
-        search: bool = False,
-        fetch: bool = False,
-    ) -> WebBackend:
-        """Build one from a spec, which can set the root_dir but not the session.
-
-        The library's own guidance for exactly this case: override
-        ``from_spec`` with the parameters a spec can set and build the
-        rest. Berg passes ``session_id`` at build time as it always did,
-        so declaring the root_dir in YAML changes the workspace and nothing
-        else about the wiring.
-
-        """
-        return cls(
-            name=name,
-            key_var=key_var,
-            search=_ollama_search if search else None,
-            fetch=_ollama_fetch if fetch else None,
-        )
 
 
 #: Registry - data, not branches. Add providers here; select via .berg-agents.

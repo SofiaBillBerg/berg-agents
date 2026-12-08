@@ -36,15 +36,21 @@ import logging
 from typing import Any
 
 from berg_agents.plans import plan_tools
+from berg_agents.ui.sessions import SessionManager
 from fastapi import APIRouter, HTTPException
 
 logger = logging.getLogger(__name__)
 
 
-def register_plan_routes(router: APIRouter) -> None:
+def register_plan_routes(
+    router: APIRouter, *, sessions: SessionManager
+) -> None:
     """Register the plan store's endpoints.
 
     :param router: Router to attach endpoints to.
+    :param sessions: Session store, for the active project's root - the
+        same one the chat turn resolves its plan store from, so the
+        panel and the turn never read different directories.
     """
 
     @router.get("/api/plans")
@@ -55,7 +61,7 @@ def register_plan_routes(router: APIRouter) -> None:
         """
         from berg_agents.plans import unbound_dir
 
-        return {"directory": str(unbound_dir(None))}
+        return {"directory": str(unbound_dir(sessions._harness_root_dir()))}
 
     @router.post("/api/plans/tools/{tool_name}")
     async def plan_tool_endpoint(
@@ -77,7 +83,7 @@ def register_plan_routes(router: APIRouter) -> None:
         body = dict(args or {})
         body.pop("sessionId", None)
 
-        tools = plan_tools(None)
+        tools = plan_tools(sessions._harness_root_dir())
         for tool in tools:
             candidates = {
                 str(getattr(tool, "name", "") or ""),

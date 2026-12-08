@@ -1182,7 +1182,12 @@ def _spec_capability_types() -> list[type]:
         ("berg_agents.capabilities.wall_clock_guard", "WallClockGuard"),
         ("berg_agents.capabilities.shared_context_tools", "SharedContextTools"),
         ("berg_agents.plans.capability", "PlanTools"),
-        ("berg_agents.capabilities.web_backends", "WebBackend"),
+        # berg's own Permissions: the library's takes `rules` as objects,
+        # so a spec could not name the policy. This one takes the plain
+        # lists a file can hold and builds the rules itself, under the
+        # library's serialization name so a spec's declaration is the one
+        # that lands. See config/permissions.py.
+        ("berg_agents.config.permissions", "Permissions"),
     ):
         try:
             module = __import__(import_path, fromlist=[name])

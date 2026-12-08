@@ -223,37 +223,79 @@ def test_the_agents_own_tools_are_named_from_the_built_agent(
     assert exportable("general")["own_tools"] == []
 
 
-def test_the_declarable_list_is_what_a_bare_name_can_declare() -> None:
+def test_the_declarable_list_is_what_a_file_can_declare() -> None:
     """`declarable` names only capabilities a spec file can actually carry.
 
-    This test used to assert the opposite - that `Skills`, `ToolSearch`,
-    `RunawayGuard` and `WallClockGuard` were all declarable - because
-    ``custom_capability_types`` had begun carrying them, which reads as
-    "a spec can name it". It cannot: the export writes BARE NAMES, and
-    those four need `directories` / `limit` / `limit_seconds`, so a file
-    naming them fails at construction. The assertion below is the rule
-    the export's own docstring already states ("no arguments, which is
-    all a declaration carries here"), now checked against behaviour.
+    This test asserted the opposite for a while - that `Skills`,
+    `RunawayGuard`, `WallClockGuard` and `MCP` were NOT declarable -
+    because the export then wrote bare names and those need arguments.
+    The export writes three-form entries now, so an argument is not a
+    wall any more: the wall is whether the declaration BUILDS, which is
+    what ``_builds`` checks and what this test now holds it to.
 
-    `ToolSearch` is the one that survives, and it is the model for what
-    declarable means: it takes no arguments.
+    `ToolSearch` still ends up as a bare name - its ``__init__`` rejects
+    ``function_tool_name`` while its own ``from_spec`` supplies it - so
+    it models the fallback rather than the rule.
     """
     report = exportable("general")
     assert "ToolSearch" in report["declarable"], (
-        "ToolSearch is argument-free, so a spec file can name it"
+        "ToolSearch declares as a bare name, so a spec file can name it"
     )
-    for name in ("Skills", "RunawayGuard", "WallClockGuard", "MCP"):
-        assert name not in report["declarable"], (
-            f"{name} needs arguments; a bare name in the file cannot build it"
-        )
-        assert name in report["as_kwargs"], (
-            f"{name} is not declarable, so berg supplies it and the report "
-            "must say so rather than omitting it"
+    # Capabilities that need arguments stay declarable: the file writes
+    # the arguments. MCP is asserted where it is carried, because the
+    # generalist carries none.
+    for name in ("RunawayGuard", "WallClockGuard"):
+        assert name in report["declarable"], (
+            f"{name} takes arguments a file can name, so it is declarable"
         )
     # SubAgents and CapabilityCreation can never be declared: the library
-    # opts out of serialization for them.
+    # opts out of serialization for them, or their arguments are Python.
     for name in ("SubAgents", "CapabilityCreation"):
-        assert name in report["as_kwargs"]
+        assert name not in report["declarable"]
+        assert any(name in entry for entry in report["as_kwargs"])
+
+
+def test_the_exported_file_builds_an_agent(tmp_path: Path) -> None:
+    """The whole point: the file the export writes can be loaded back.
+
+    A spec file that fails on its first load is worse than no export, so
+    the round trip is the assertion - not a list of names that "looks"
+    declarable. The model is supplied because an empty one means "berg's
+    configured default", which only a real build can resolve.
+    """
+    import yaml
+
+    from pydantic_ai import Agent, AgentSpec
+
+    from berg_agents.agents import build as build_module
+    from berg_agents.agent_utilities import spec_export as se
+
+    # The classes berg hands a spec's own loader; a file names a capability
+    # by bare name, so this list is what makes berg's own resolvable.
+    spec_types = build_module._spec_capability_types()
+
+    se._PROBED.clear()
+    target = tmp_path / "general.yaml"
+    se.write_spec("general", target, model="ollama:bonsai-2:9b")
+    body = "\n".join(
+        line
+        for line in target.read_text(encoding="utf-8").splitlines()
+        if not line.lstrip().startswith("#")
+    )
+    spec = AgentSpec.model_validate(yaml.safe_load(body))
+    # Must not raise: every declaration in the file is one that builds.
+    agent = Agent.from_spec(spec, custom_capability_types=spec_types)
+    carried = {
+        type(cap).__name__
+        for cap in (
+            getattr(agent, "_root_capability", None).capabilities
+            if getattr(agent, "_root_capability", None)
+            else []
+        )
+    }
+    # The two you made declarable, carried by the rebuilt agent.
+    assert {"PlanTools", "SharedContextTools"} <= carried
+    assert "RunawayGuard" in carried
 
 
 def test_the_export_only_claims_capabilities_a_spec_can_name() -> None:
