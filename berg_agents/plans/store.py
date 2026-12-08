@@ -53,16 +53,12 @@ DEFAULT_KEY = "_default"
 PARAMETER = "todo_path"
 
 
-def plan_tools(
-    root_dir: str | Path | None, session_id: str | None
-) -> list[Any]:
-    """The plan store's tools, bound to this session.
+def plan_tools(root_dir: str | Path | None) -> list[Any]:
+    """The plan store's tools, bound to this project's plan directory.
 
     One call, so the chat turn and the UI read and write the same list.
 
     :param root_dir: Project root, which resolves the project folder.
-    :param session_id: Session whose plan this is; ``None`` or an unusable
-        value falls back to :data:`DEFAULT_KEY`.
     :return: Ready-to-use tools, every one with ``todo_path`` bound.
     """
     from berg_agents.plans.tools import (

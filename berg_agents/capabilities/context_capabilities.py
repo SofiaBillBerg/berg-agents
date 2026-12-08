@@ -73,7 +73,7 @@ logger = logging.getLogger(__name__)
 _HARNESS_DEFAULT_WINDOW = 200_000
 
 #: Config key holding the context-window fallback. The configured
-#: runtimes (ollama num_ctx, unsloth's own window) are the authority, so
+#: runtimes (Ollama num_ctx, unsloth's own window) are the authority, so
 #: the number belongs in config: a magic constant here would silently
 #: disagree with the deployment.
 _CONTEXT_WINDOW_KEY = "context_window"

@@ -168,6 +168,30 @@ class WebBackend:
     search: Callable[[str, int], str | None] | None = None
     fetch: Callable[[str], str | None] | None = None
 
+    @classmethod
+    def from_spec(
+        cls,
+        name: str,
+        key_var: str | None = None,
+        search: bool = False,
+        fetch: bool = False,
+    ) -> WebBackend:
+        """Build one from a spec, which can set the root_dir but not the session.
+
+        The library's own guidance for exactly this case: override
+        ``from_spec`` with the parameters a spec can set and build the
+        rest. Berg passes ``session_id`` at build time as it always did,
+        so declaring the root_dir in YAML changes the workspace and nothing
+        else about the wiring.
+
+        """
+        return cls(
+            name=name,
+            key_var=key_var,
+            search=_ollama_search if search else None,
+            fetch=_ollama_fetch if fetch else None,
+        )
+
 
 #: Registry - data, not branches. Add providers here; select via .berg-agents.
 BACKENDS: dict[str, WebBackend] = {

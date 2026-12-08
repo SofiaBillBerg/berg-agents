@@ -91,7 +91,7 @@ def test_the_same_session_resolves_to_the_same_store(tmp_path: Path) -> None:
         """
 import json
 from berg_agents.plans import plan_tools, plan_dir
-tools = plan_tools(None, "session-one")
+tools = plan_tools(None)
 created = [t for t in tools if t.name == "create_todo"][0]
 listed = [t for t in tools if t.name == "list_todos"][0]
 created.function(title="shared plan")
@@ -119,14 +119,13 @@ def test_two_sessions_share_one_plan(tmp_path: Path) -> None:
         """
 import json
 from berg_agents.plans import plan_tools, plan_dir
-def store(session):
-    tools = plan_tools(None, session)
-    return [t for t in tools if t.name == "list_todos"][0]
-one = plan_tools(None, "session-a")
-[t for t in one if t.name == "create_todo"][0].function(title="only a")
+tools = plan_tools(None)
+store = [t for t in tools if t.name == "list_todos"][0]
+one = [t for t in tools if t.name == "create_todo"][0]
+one.function(title="only a")
 print(json.dumps({
     "a": str(plan_dir(None)),
-    "b_sees": store("session-b").function()}))
+    "b_sees": store.function()}))
 """,
     )
     # One directory, whatever session asks.
@@ -147,7 +146,7 @@ def test_the_bound_parameter_never_reaches_the_model(tmp_path: Path) -> None:
         """
 import inspect, json
 from berg_agents.plans import plan_tools
-tools = plan_tools(None, "session-one")
+tools = plan_tools(None)
 params = {t.name: list(inspect.signature(t.function).parameters)
           for t in tools}
 print(json.dumps(params))
@@ -207,7 +206,7 @@ def test_every_plan_tool_survives_the_binding(tmp_path: Path) -> None:
         """
 import json
 from berg_agents.plans import plan_tools
-print(json.dumps(sorted(t.name for t in plan_tools(None, "session-one"))))
+print(json.dumps(sorted(t.name for t in plan_tools(None))))
 """,
     )
     expected = {

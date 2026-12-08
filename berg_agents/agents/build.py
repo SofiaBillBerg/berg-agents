@@ -613,12 +613,7 @@ def _assemble(
     # and the tools the model calls are ONE derivation rather than two
     # that have to be kept in step.
     plan_tools = plan_tools_from(
-        list(
-            build_plan_toolset(
-                root_dir, kwargs.get("session_id")
-            ).tools.values()
-        )
-        or plugin_tools
+        list(build_plan_toolset(root_dir).tools.values()) or plugin_tools
     )
     # The staged toolset carries plan_task and run_command; an agent with
     # no store of its own has no plan_task, so it is not built one.
@@ -890,17 +885,6 @@ def _assemble(
         agent_kwargs["capabilities"].extend(capabilities)
 
     agent_kwargs["capabilities"].extend([
-        # The workspace the harness's file tools act on (every file tool
-        # resolves against it; containment, .git/.env protection and the
-        # hash-based conflict checks are enforced against it per call).
-        # The path_authority entry grants the authored-capabilities
-        # directory — outside the workspace on purpose — the 'operator'
-        # authority CapabilityCreation demands, without loosening the
-        # workspace root itself.
-        LocalWorkspace(
-            root_dir,
-            path_authority={str(authored_capabilities_dir()): "operator"},
-        ),
         # The file tools themselves, as a capability: they emit capability
         # events (FileReadEvent, FileWrittenEvent, ...), which pydantic-ai
         # accepts only from capability-contributed tools — and the
@@ -998,11 +982,9 @@ def _assemble(
 
     # The plan store's tools, as the same shape: a toolset with its own
     # id (``plan_tools``), so a tool filter can name the plan tools as a
-    # unit and the agent's own list declares them. Bound to the session
-    # that runs, because the store's directory is resolved from it.
-    agent_kwargs["capabilities"].append(
-        PlanTools(session_id=session_id, root_dir=root_dir)
-    )
+    # unit and the agent's own list declares them. Bound to the project,
+    # because the store's directory is resolved from it.
+    agent_kwargs["capabilities"].append(PlanTools(root_dir=root_dir))
 
     # A delegated implementer's writes are ungated, so the gate is on the
     # delegation itself - the one the staged implement_task carried.
@@ -1198,6 +1180,9 @@ def _spec_capability_types() -> list[type]:
         ("berg_agents.capabilities.delegation_gate", "DelegationApprovalGate"),
         ("berg_agents.capabilities.runaway_guard", "RunawayGuard"),
         ("berg_agents.capabilities.wall_clock_guard", "WallClockGuard"),
+        ("berg_agents.capabilities.shared_context_tools", "SharedContextTools"),
+        ("berg_agents.plans.capability", "PlanTools"),
+        ("berg_agents.capabilities.web_backends", "WebBackend"),
     ):
         try:
             module = __import__(import_path, fromlist=[name])

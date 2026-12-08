@@ -116,6 +116,10 @@ def _rebind_tool(tool: Any, parameter: str, directory: Path) -> Any:
     }
 
     def bound(*args: Any, **kwargs: Any) -> Any:
+        """Bound version of the original function with *parameter* set to *directory*.
+
+        :param args: Positional arguments for the original function.
+        :param kwargs: Keyword arguments for the original function."""
         kwargs.pop(parameter, None)
         return function(*args, **{parameter: str(directory)}, **kwargs)
 

@@ -1,4 +1,8 @@
 
+/agent_specs
+/docker-compose.yml
+/Dockerfile
+/baseline.json
 /plugin_system/docs/
 /.pycharm_plugin
 **/.venv
@@ -143,3 +147,4 @@ w*.txt
 /scripts/migrate_outcomes_to_postgres.py
 /scripts/verify.py
 /skylos.json
+/.berg-agents/agents/agent_schema.json

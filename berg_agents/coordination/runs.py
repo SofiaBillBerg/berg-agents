@@ -113,7 +113,7 @@ async def start_agent(
     # A delegated agent checks off the same list the user edits, so it
     # gets the same store the chat turn gets - berg's own now, resolved
     # the same way (berg_agents.plans), not through a plugin registry.
-    plugin_tools = [*plugin_tools, *plan_tools(root_dir or None, run_id)]
+    plugin_tools = [*plugin_tools, *plan_tools(root_dir or None)]
     built = registry.get_agent(agent).build_agent(
         model_id=model_id or None,
         root_dir=root_dir or ".",

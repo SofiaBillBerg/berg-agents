@@ -91,6 +91,30 @@ _FLAG_CAPABILITIES: dict[str, tuple[str, bool]] = {
     # is still not nameable, which is the distinction this column carries.
     "context_capabilities": ("CompactOnRequest", False)}
 
+#: Capabilities the library can build from a spec with no arguments -
+#: measured against `Agent.from_spec`, so this set is evidence rather
+#: than a list someone maintained by hand. A capability here is
+#: declarable whatever berg's own flag map says.
+SETTINGS_LESS_CAPABILITIES = frozenset({
+    "Caching",
+    "WebSearch",
+    "WebFetch",
+    "ToolSearch",
+    "RetryOnModelErrors",
+    "ReinjectSystemPrompt",
+    "Thinking",
+    "Instrumentation",
+    "BatchModelRequests"})
+
+
+#: The library's own plumbing: a wrapper and an auto-injected drain,
+#: neither of which a spec can name and neither of which a user is
+#: choosing. Reported, they bury the capabilities a user DOES choose.
+PLUMBING_CAPABILITIES = frozenset({
+    "CombinedCapability",
+    "PendingMessageDrainCapability"})
+
+
 #: Flags whose capability is berg's workspace toolset - not a spec capability
 #: at all, because its argument is a toolset object.
 _WORKSPACE_FLAGS = (
@@ -119,6 +143,42 @@ def profile_for(agent: str) -> Any | None:
     return None
 
 
+def _carried_names(agent: str) -> list[str]:
+    """The capability names the BUILT agent actually carries, by name.
+
+    A flag map can only name what berg thought of, which is why a new
+    capability - a toolset with its own id, a capability a profile turns
+    on - was invisible here until someone added a row. The agent is
+    already built everywhere else in this module; walking it is the same
+    walk the settings surface will need, so the two cannot drift apart.
+
+    :param agent: Roster name.
+    :return: Serialization names, deduplicated; empty for an agent that
+        cannot be built here.
+    """
+    try:
+        from berg_agents.agents.build import build_agent
+
+        agent_obj = build_agent(agent)
+    except Exception as exc:  # ruff: ignore[blind-except] - export never breaks
+        logger.warning("agent %s could not be built for export: %s", agent, exc)
+        return []
+    names: list[str] = []
+
+    def walk(cap: Any) -> None:
+        name = getattr(cap, "get_serialization_name", None)
+        label = name() if callable(name) else None
+        if label and str(label) not in PLUMBING_CAPABILITIES:
+            names.append(str(label))
+        for child in getattr(cap, "capabilities", None) or []:
+            walk(child)
+
+    root = getattr(agent_obj, "_root_capability", None)
+    if root is not None:
+        walk(root)
+    return sorted(set(names))
+
+
 def _capability_names(agent: str) -> tuple[list[str], list[str]]:
     """What a spec for this agent can declare, and what rides as kwargs.
 
@@ -131,6 +191,34 @@ def _capability_names(agent: str) -> tuple[list[str], list[str]]:
         return [], []
     declarable: list[str] = []
     as_kwargs: list[str] = []
+    # What the agent ACTUALLY carries. The walk is the AUTHORITY on what
+    # exists - a capability that is not in the flag map is invisible to a
+    # flag-driven report, which is how a whole toolset went missing from
+    # this export - but the map's judgement decides how each name it DOES
+    # name is reported, because that judgement is per-capability: Skills
+    # is a library class a spec can name, and still cannot be declared by
+    # a bare name, because from_spec needs `directories`. So: the walk
+    # contributes only names the map has no opinion about.
+    carried = set(_carried_names(agent))
+    mapped = {name for name, _ in _FLAG_CAPABILITIES.values()}
+    from berg_agents.agents.build import _spec_capability_types
+
+    # Declarable means the LIBRARY can build it from a spec, which is
+    # two sets, not one: the built-ins whose own from_spec takes no
+    # arguments, and the classes berg registers. Measured, not assumed -
+    # `Caching`, `WebSearch`, `WebFetch`, `ToolSearch`,
+    # `RetryOnModelErrors` and `ReinjectSystemPrompt` all build from a
+    # bare name without berg doing anything, so a spec can configure
+    # them. The flag map's own column is not consulted here: it encodes a
+    # per-capability judgement that predates the library's three-form
+    # syntax, and following it would report these as untouchable when
+    # they are not.
+    spec_names = {
+        getattr(t, "get_serialization_name", lambda: None)()
+        for t in _spec_capability_types()
+    } | SETTINGS_LESS_CAPABILITIES
+    for name in sorted(carried - mapped):
+        (declarable if name in spec_names else as_kwargs).append(name)
     for flag, (name, is_library) in _FLAG_CAPABILITIES.items():
         on = getattr(profile, flag, None)
         if on is None:
@@ -138,11 +226,17 @@ def _capability_names(agent: str) -> tuple[list[str], list[str]]:
             # regardless of the profile (the gate, held behind an env
             # kill switch). It cannot be withheld, and it cannot be
             # offered as this profile's choice - it is reported where the
-            # rest of berg's assembly is.
-            as_kwargs.append(name)
+            # rest of berg's assembly is. Still one report per name: the
+            # walk above is the authority, so a capability the agent
+            # already carries is not added a second time here.
+            if name not in carried:
+                as_kwargs.append(name)
             continue
         if not on:
             continue
+        # No dedup against `carried` here: the walk contributes only
+        # names the map has NO opinion about, so a mapped name reaches
+        # this loop exactly once and the map's judgement decides it.
         (declarable if is_library else as_kwargs).append(name)
     for flag in _WORKSPACE_FLAGS:
         if getattr(profile, flag, False):
@@ -412,6 +506,12 @@ def write_spec(
 
     :param agent: Roster name.
     :param path: Where to write the spec.
+    :param model: Model id to write; empty means "the configured default",
+        the same meaning an absent model id carries at build time.
+    :param instructions: Written instead of the agent's own. ``None``
+        (the default) keeps the agent's own - an empty STRING is a real
+        choice ("this agent has no instructions of its own") and is
+        preserved rather than treated as "unset".
     :return: The path written, so a caller can report it.
     """
     from pydantic_ai import AgentSpec

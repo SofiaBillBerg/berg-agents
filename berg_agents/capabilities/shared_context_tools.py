@@ -106,6 +106,23 @@ class SharedContextTools(AbstractCapability[Any]):
     root_dir: str | Path | None = None
     id: str | None = "chat-shared_context"
 
+    @classmethod
+    def from_spec(
+        cls, root_dir: str | Path | None = None
+    ) -> SharedContextTools:
+        """Build one from a spec, which can set the root_dir but not the session.
+
+        The library's own guidance for exactly this case: override
+        ``from_spec`` with the parameters a spec can set and build the
+        rest. Berg passes ``session_id`` at build time as it always did,
+        so declaring the root_dir in YAML changes the workspace and nothing
+        else about the wiring.
+
+        :param root_dir: The workspace to use for the shared context.
+        :return: A ``SharedContextTools`` instance with the given root_dir.
+        """
+        return cls(root_dir=root_dir)
+
     def get_toolset(self) -> Any:
         """The toolset this capability contributes.
 

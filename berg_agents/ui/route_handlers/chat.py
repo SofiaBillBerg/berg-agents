@@ -1335,7 +1335,7 @@ async def _build_turn_agent(
     # capability), so they are NOT listed here. What still flows through is the
     # same store, keyed by name, for the staged toolset's plan_task -
     # which writes the plan through create_todo/add_subtask.
-    plan_store_tools = list(plan_tools(root_dir, session_id))
+    plan_store_tools = list(plan_tools(root_dir))
 
     # ONE path to build an agent: the registry card, whatever the selection.
     # The default chat agent used to be built by calling its builder

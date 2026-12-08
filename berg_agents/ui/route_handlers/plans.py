@@ -69,15 +69,15 @@ def register_plan_routes(router: APIRouter) -> None:
 
         :param tool_name: Plan tool to run (``create_todo``, ``list_todos``…).
         :param args: Arguments for the tool. A ``sessionId`` key is read
-            and removed rather than passed through, because the tool's
-            session is resolved here.
+            and removed rather than passed through: the plan is the
+            project's, so the session does not scope the tools anymore.
         :return: ``{"result": <the tool's return value>}``.
         :raises HTTPException: 404 for an unknown tool, 400 for a bad call.
         """
         body = dict(args or {})
-        session_id = str(body.pop("sessionId", "") or "") or None
+        body.pop("sessionId", None)
 
-        tools = plan_tools(None, session_id)
+        tools = plan_tools(None)
         for tool in tools:
             candidates = {
                 str(getattr(tool, "name", "") or ""),
