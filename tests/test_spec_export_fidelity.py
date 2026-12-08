@@ -265,14 +265,10 @@ def test_the_exported_file_builds_an_agent(tmp_path: Path) -> None:
     """
     import yaml
 
-    from pydantic_ai import Agent, AgentSpec
+    from pydantic_ai import AgentSpec
 
     from berg_agents.agents import build as build_module
     from berg_agents.agent_utilities import spec_export as se
-
-    # The classes berg hands a spec's own loader; a file names a capability
-    # by bare name, so this list is what makes berg's own resolvable.
-    spec_types = build_module._spec_capability_types()
 
     se._PROBED.clear()
     target = tmp_path / "general.yaml"
@@ -283,8 +279,13 @@ def test_the_exported_file_builds_an_agent(tmp_path: Path) -> None:
         if not line.lstrip().startswith("#")
     )
     spec = AgentSpec.model_validate(yaml.safe_load(body))
-    # Must not raise: every declaration in the file is one that builds.
-    agent = Agent.from_spec(spec, custom_capability_types=spec_types)
+    spec.model = "ollama:bonsai-2:9b"
+    # berg's OWN loader, not a bare `Agent.from_spec`: a spec file is
+    # merged with berg's assembly, which is where the web tools and the
+    # rest of what the file deliberately omits come from. A bare loader
+    # only builds what the file names, and so reads as an agent missing
+    # half of berg.
+    agent = build_module.build_agent("general", spec=spec)
     carried = {
         type(cap).__name__
         for cap in (
@@ -295,6 +296,16 @@ def test_the_exported_file_builds_an_agent(tmp_path: Path) -> None:
     }
     # The two you made declarable, carried by the rebuilt agent.
     assert {"PlanTools", "SharedContextTools"} <= carried
+    # Declared by nobody: berg's assembly supplies the working ones. A
+    # file that declared them could only name them native-only, which
+    # fails on berg's models - so their absence from the file is the fix.
+    declared = {
+        str(getattr(c, "name", type(c).__name__)) for c in spec.capabilities
+    }
+    assert "WebSearch" not in declared, (
+        "declaring WebSearch replaces berg's local-backend build with a "
+        "native-only one, which fails on berg's models"
+    )
     assert "RunawayGuard" in carried
 
 
@@ -386,14 +397,10 @@ def test_an_export_from_a_built_agent_carries_its_plugins(
     """
     import yaml
 
-    from pydantic_ai import Agent, AgentSpec
+    from pydantic_ai import AgentSpec
 
     from berg_agents.agents import build as build_module
     from berg_agents.agent_utilities import spec_export as se
-
-    # The classes berg hands a spec's own loader; a file names a capability
-    # by bare name, so this list is what makes berg's own resolvable.
-    spec_types = build_module._spec_capability_types()
 
     built = build_module.build_agent("general")
     report = se.exportable("general", built=built)
@@ -402,8 +409,9 @@ def test_an_export_from_a_built_agent_carries_its_plugins(
     text = se.spec_text(report["spec"])
     spec = AgentSpec.model_validate(yaml.safe_load(text))
     spec.model = "ollama:bonsai-2:9b"
-    # Must not raise: every declaration in the file is one that builds.
-    agent = Agent.from_spec(spec, custom_capability_types=spec_types)
+    # berg's own loader, which merges the file with berg's assembly - the
+    # path a user's spec actually takes.
+    agent = build_module.build_agent("general", spec=spec)
     carried = {
         type(c).__name__
         for c in (
@@ -413,3 +421,75 @@ def test_an_export_from_a_built_agent_carries_its_plugins(
         )
     }
     assert {"PlanTools", "SharedContextTools", "Permissions"} <= carried
+
+
+def test_the_permissions_capability_calls_the_gate_with_the_real_signature() -> (
+    None
+):
+    """The gate is delegated with the library's KEYWORD-ONLY contract.
+
+    Passing ``call`` positionally here made every tool execution in a live
+    turn fail with "takes 2 positional arguments but 3 were given" - the
+    turn died on the first tool. The suite stayed green because nothing ran
+    a tool: this test drives the delegation the way the library does.
+    """
+    import anyio
+    import inspect
+
+    from berg_agents.config.permissions import Permissions
+
+    cap = Permissions(
+        mode="auto", allow_commands=["ls"], deny_commands=["rm -rf /"]
+    )
+    # The lists became rules, which is the other half of the wrapper.
+    assert any(r.command == "ls" for r in cap._rules().rules), (
+        "the config lists reached the library's gate"
+    )
+
+    # Record what the wrapper hands the library, so the contract under
+    # test is berg's own delegation rather than the library's internals.
+    seen: dict[str, Any] = {}
+
+    class _StubGate:
+        """Records the library call berg makes, instead of running it."""
+
+        async def before_tool_execute(
+            self, ctx: Any, **kw: Any
+        ) -> dict[str, bool]:
+            seen["before"] = kw
+            return {"ok": True}
+
+        async def after_tool_execute(
+            self, ctx: Any, **kw: Any
+        ) -> dict[str, bool]:
+            seen["after"] = kw
+            return {"ok": True}
+
+    cap._gate = _StubGate()
+
+    async def _run() -> None:
+        await cap.before_tool_execute(
+            None, call="CALL", tool_def="DEF", args={"a": 1}
+        )
+        await cap.after_tool_execute(
+            None, call="CALL", tool_def="DEF", args={}, result="R"
+        )
+
+    anyio.run(_run)
+    # Keyword, never positional: the library's own signature is
+    # `(self, ctx, *, call, tool_def, args[, result])`.
+    assert seen["before"] == {
+        "call": "CALL",
+        "tool_def": "DEF",
+        "args": {"a": 1}}, seen["before"]
+    assert seen["after"] == {
+        "call": "CALL",
+        "tool_def": "DEF",
+        "args": {},
+        "result": "R"}, seen["after"]
+    # And the wrapper advertises the same shape, so a caller matching the
+    # library's signature can reach it.
+    params = inspect.signature(cap.before_tool_execute).parameters
+    assert params["ctx"].kind is inspect.Parameter.POSITIONAL_OR_KEYWORD
+    for name in ("call", "tool_def", "args"):
+        assert params[name].kind is inspect.Parameter.KEYWORD_ONLY, name

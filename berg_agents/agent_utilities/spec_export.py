@@ -114,6 +114,25 @@ PLUMBING_CAPABILITIES = frozenset({
     "CombinedCapability",
     "PendingMessageDrainCapability"})
 
+#: Capabilities the file must NEVER declare, however valid the
+#: declaration looks. The library merges a spec's capabilities and drops
+#: berg's own copy of the same name, so declaring one of these replaces
+#: a working berg instance with a WEAKER one built from the file alone:
+#:
+#: - ``WebSearch`` / ``WebFetch``: berg builds them with ``local=`` a
+#   chain of backends resolved from configuration, which works on every
+#   provider. A file cannot hold a callable, so it can only declare them
+#   bare - and a bare declaration is NATIVE-ONLY, which fails at run
+#   time with "WebSearchTool is not supported with OpenAIChatModel" on
+#   exactly the models berg runs. That is the failure this export did to
+#   Sofia's spec once already; it does not do it again. The probe cannot
+#   catch it: the construction is valid, and only a turn shows the
+#   breakage.
+#:
+#: Berg still builds both, so omitting them loses nothing - the agent
+#: keeps the web tools either way.
+_NEVER_EMIT_CAPABILITIES = frozenset({"WebSearch", "WebFetch"})
+
 
 #: Flags whose capability is berg's workspace toolset - not a spec capability
 #: at all, because its argument is a toolset object.
@@ -366,6 +385,12 @@ def _capability_entries(agent: str) -> tuple[list[Any], list[str]]:
     entries: list[Any] = []
     withheld: list[str] = []
     for name, cap in _carried(agent):
+        if name in _NEVER_EMIT_CAPABILITIES:
+            withheld.append(
+                f"{name} (berg's own build is the working one; a file can "
+                "only declare it native-only, which fails on berg's models)"
+            )
+            continue
         entry, missing = _declaration(name, cap)
         if entry is None:
             # Two different walls, named as what they are: an argument

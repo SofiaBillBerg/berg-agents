@@ -167,6 +167,22 @@ export function useServerSessions(deps: UseServerSessionsDeps): ServerSessions {
     [apiBase, setUIMessages],
   );
 
+  /**
+   * Whether an error is the backend saying a session does not exist.
+   *
+   * Both places that answer — `/api/sessions/{id}` and the reload
+   * `restoreMessages` does — are 404s carrying an "Unknown session"
+   * detail. A door that leads nowhere is not an exceptional condition:
+   * the id simply names a session that has not been created yet.
+   *
+   * @param error Whatever the fetch rejected with.
+   * @returns True when the session is absent rather than unreachable.
+   */
+  function isMissingSessionError(error: unknown): boolean {
+    const message = error instanceof Error ? error.message : String(error);
+    return /HTTP 404/.test(message) || /Unknown session/i.test(message);
+  }
+
   // Replace the transcript with the server's saved copy of a session.
   // The server owns the conversation, so this is what any client shows
   // once it has stopped following a run: the turn exactly as saved.
@@ -193,14 +209,31 @@ export function useServerSessions(deps: UseServerSessionsDeps): ServerSessions {
   // holds for the life of the hook and the restore still happens once.
   const openSession = useCallback(
     async (id: string) => {
-      const data = await reloadSession(id);
+      let data: unknown;
+      try {
+        data = await reloadSession(id);
+      } catch (exc) {
+        // A 404 is not a failure - it is a session that does not exist
+        // YET. `?session=<id>` is a door you can open once, so an
+        // unknown id starts that session rather than throwing: the
+        // throw became an unhandled promise rejection that re-fired on
+        // every reload, with the app silently showing some other
+        // session's transcript underneath.
+        if (!isMissingSessionError(exc)) throw exc;
+        setUIMessages([]);
+        adoptSession(id);
+        setSessionTitle(null);
+        storeSessionId(id);
+        return;
+      }
       adoptSession(id);
-      if (data.session && typeof data.session.title === "string") {
-        setSessionTitle(data.session.title);
+      const record = (data as { session?: { title?: unknown } }).session;
+      if (record && typeof record.title === "string") {
+        setSessionTitle(record.title);
       }
       storeSessionId(id);
     },
-    [reloadSession, adoptSession, setSessionTitle],
+    [reloadSession, adoptSession, setSessionTitle, setUIMessages],
   );
 
   // Start a new server-side session (numbered title from the backend).
@@ -233,6 +266,20 @@ export function useServerSessions(deps: UseServerSessionsDeps): ServerSessions {
     let cancelled = false;
     const restore = async () => {
       try {
+        // The URL's session is the DOOR: when it names one, that session
+        // opens, whatever localStorage holds. It came second to the
+        // stored id, so a link into a conversation landed on whatever
+        // the browser last visited instead - the stored id was adopted,
+        // the param was ignored, and the two effects raced for the
+        // winner. A named session in the address bar is an explicit
+        // request; a stored id is only a fallback.
+        const requested = new URLSearchParams(window.location.search).get(
+          "session",
+        );
+        if (requested) {
+          await openSession(requested);
+          return;
+        }
         const storedId = readStoredSessionId();
         if (storedId) {
           try {
