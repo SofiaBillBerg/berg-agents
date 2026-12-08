@@ -61,9 +61,24 @@ class PlanTools(AbstractCapability[Any]):
     root_dir: str | None = None
     #: A declared default id, so the capability is addressable by name.
     id: str | None = "chat-plan_tools"
+    #: Collapsed to a one-line catalog entry until the model loads it, so
+    #: the whole tool list stops riding every request. The catalog steers
+    #: the model to LOAD rather than to search, which is the difference
+    #: between a bundle it pulls in one call and tools it must discover
+    #: by keyword.
+    defer_loading: bool = False
+    #: What the catalog shows the model. Required when deferring: an entry
+    #: with no description is a line the model has no reason to act on.
+    description: Any | None = None
 
     @classmethod
-    def from_spec(cls, root_dir: str | None = None) -> PlanTools:
+    def from_spec(
+        cls,
+        root_dir: str | None = None,
+        id: str | None = "chat-plan_tools",  # ruff: ignore[builtin-argument-shadowing] - the capability API's name
+        defer_loading: bool = False,
+        description: Any | None = None,
+    ) -> PlanTools:
         """Build one from a spec, which can set the root_dir but not the session.
 
         The library's own guidance for exactly this case: override
@@ -72,10 +87,23 @@ class PlanTools(AbstractCapability[Any]):
         so declaring the root_dir in YAML changes the workspace and nothing
         else about the wiring.
 
+        ``id``, ``defer_loading`` and ``description`` are the library's own
+        deferred-capability fields, taken from the file so a spec can
+        register a bundle as on-demand with a catalog line of its own.
+
         :param root_dir: The workspace to use for the plan.
+        :param id: The capability's addressable id.
+        :param defer_loading: Whether the bundle waits for the model to
+            load it, rather than riding every request.
+        :param description: What the catalog shows when deferring.
         :return: A ``PlanTools`` instance with the given root_dir.
         """
-        return cls(root_dir=root_dir)
+        return cls(
+            root_dir=root_dir,
+            id=id,
+            defer_loading=defer_loading,
+            description=description,
+        )
 
     def get_toolset(self) -> Any:
         """The toolset this capability contributes.

@@ -136,6 +136,153 @@ def _caching_options() -> dict[str, Any]:
     return {"retention": retention} if retention else {}
 
 
+#: What the model is told a deferred bundle is for. These lines are the
+#: whole reason deferring is safe on bundles the agent cannot work
+#: without: the catalog is what the model reads to decide to load one,
+#: so it has to say what the bundle does rather than naming it.
+_PLAN_CATALOG = (
+    "This project's plan: create, list, update and complete todos, and "
+    "add or reorder subtasks. Load it before planning or tracking work."
+)
+_SHARED_CONTEXT_CATALOG = (
+    "Berg's shared context: read and write the project's shared "
+    "sections. Load it before updating shared context."
+)
+
+
+#: Which bundles load on demand rather than riding every request.
+#:
+#: ALL False, on evidence rather than preference. Sofia's directive was
+#: that planning/shared todo, shared context, ask-user, memory and the
+#: workspace file tools stay always available, and the web bundle was
+#: deferred on the docs' own criterion ("not used on most turns").
+#:
+#: The web bundle was then measured in the app, and it FAILED: naming a
+#: ``CombinedCapability`` ``web-tools`` makes the model call it as a tool
+#: — it emitted ``web-tools({"query": ...})``, which no tool answers,
+#: and the turn died as "Failed to run web-tools" before it could load
+#: anything. A bundle has to be LOADED, not called, and a tool-shaped
+#: name points the model the wrong way. The two capabilities need their
+#: own deferred entries before this can be the default; until then every
+#: bundle stays on, and the switch is here for when it works.
+_DEFER_DEFAULTS = {
+    "web_tools": False,
+    "plan_tools": False,
+    "shared_context": False}
+
+
+def _defer_flag(name: str) -> bool:
+    """Whether one named bundle loads on demand, from config.
+
+    One block, one switch per bundle, so the policy is readable in one
+    place rather than scattered through the assembly::
+
+        "defer_capabilities": {
+          "web_tools": false,
+          "plan_tools": true
+        }
+
+    An absent block means the :data:`_DEFER_DEFAULTS` above, which is the
+    directive rather than a guess.
+
+    :param name: Bundle name — a key of :data:`_DEFER_DEFAULTS`.
+    :return: True when the bundle should be deferred.
+    """
+    try:
+        from berg_agents.config.settings import get_settings
+
+        block = get_settings().model_dump().get("defer_capabilities")
+        configured = dict(block).get(name) if isinstance(block, dict) else None
+    except Exception:  # ruff: ignore[blind-except] - default is the answer
+        configured = None
+    if configured is None:
+        return _DEFER_DEFAULTS[name]
+    return bool(configured)
+
+
+#: The catalog line for the web bundle. This is the ONLY thing the model
+#: sees before it loads, so it has to say what the bundle does and when —
+#: a catalog entry the model cannot act on is an invisible capability,
+#: which is the failure the tool-search surface already had.
+_WEB_TOOLS_CATALOG = (
+    "Search the web for current information and fetch the contents of a "
+    "URL. Load this when the question needs up-to-date facts, a live "
+    "documentation page, or anything you cannot know from the workspace."
+)
+
+
+def _defer_web_tools() -> bool:
+    """Whether the web bundle loads on demand.
+
+    :return: True unless the config turns deferral off.
+    """
+    return _defer_flag("web_tools")
+
+
+def _defer_plan_tools() -> bool:
+    """Whether the plan bundle loads on demand.
+
+    ALWAYS available by default. The plan store is what makes berg berg,
+    and a model that has to discover it first tends not to: the turn
+    then reads as an agent that never planned, which is the whole failure
+    this must not create. Deferring is opt-in for someone who wants the
+    tokens back and can live with the discovery round-trip.
+
+    :return: True only when the config asks for it.
+    """
+    return _defer_flag("plan_tools")
+
+
+def _defer_shared_context() -> bool:
+    """Whether the shared-context bundle loads on demand.
+
+    Same reasoning as the plan bundle: the two tools that keep the
+    shared sections current ride every request unless config says
+    otherwise.
+
+    :return: True only when the config asks for it.
+    """
+    return _defer_flag("shared_context")
+
+
+def _defer_toolsets() -> bool:
+    """Whether berg's toolset bundles load on demand.
+
+    The plan store and the shared-context tools are the core of what
+    makes berg berg, so they ride every request by default - and they are
+    thirteen tool schemas, which is the whole inventory paid on every
+    step of every turn. Deferring collapses each bundle to one catalog
+    line the model LOADS in a single call, so the cost is paid only by a
+    turn that actually needs it.
+
+    A user can put the tools back on every request::
+
+        "defer_toolsets": false
+
+    ``defer_toolsets`` absent means on, because the default is the
+    cheaper one and an opt-out is a choice rather than an omission.
+
+    :return: True unless the config switches deferral off.
+    """
+    try:
+        from berg_agents.config.settings import get_settings
+
+        block = get_settings().model_dump().get("defer_toolsets")
+    except Exception:  # ruff: ignore[blind-except] - logged below
+        return True
+    if block is None:
+        # Default OFF: the plan and shared-context tools are ALWAYS
+        # available, which is what makes berg berg and what Sofia's
+        # directive asks for. Measured with deferring on, the turn
+        # still completes - the model reached for the visible
+        # `plan_task`, and after one failed call adapted and created
+        # the todo, with the panel rendering it. So this is a cost
+        # trade, not a correctness one, and the default is the one that
+        # keeps the core tools in front of the model.
+        return False
+    return bool(block)
+
+
 def _retry_attempts() -> int:
     """How many times one model request is attempted.
 
@@ -559,6 +706,7 @@ def _assemble(
     )
     from pydantic_ai import Agent
     from pydantic_ai.capabilities import (
+        CombinedCapability,
         HandleDeferredToolCalls,
         LocalWorkspace,
         SelectModel,
@@ -774,14 +922,34 @@ def _assemble(
             # ollama → duckduckgo → direct).
             *(
                 [
-                    WebSearch(
-                        local=make_web_search(settings.web_search_backends),
-                        id="chat-web_search",
-                    ),
-                    WebFetch(
-                        local=make_web_fetch(settings.web_search_backends),
-                        id="chat-web_fetch",
-                    )]
+                    # The two web tools as ONE loadable bundle. They
+                    # always travel together - a search result is a URL,
+                    # and a URL is a fetch - so collapsing them to one
+                    # catalog entry means one load brings both, and the
+                    # whole pair stops riding every request. The local
+                    # backends are a callable chain a spec file cannot
+                    # hold, which is why this stays berg's construction
+                    # and the file never names it: the bundle rides in
+                    # the assembly, not in the spec.
+                    CombinedCapability(
+                        [
+                            WebSearch(
+                                local=make_web_search(
+                                    settings.web_search_backends
+                                ),
+                                id="chat-web_search",
+                            ),
+                            WebFetch(
+                                local=make_web_fetch(
+                                    settings.web_search_backends
+                                ),
+                                id="chat-web_fetch",
+                            )],
+                        id="web-tools",
+                        description=_WEB_TOOLS_CATALOG,
+                        defer_loading=_defer_web_tools(),
+                    )
+                ]
                 if profile.web_tools
                 else []
             ),
@@ -975,16 +1143,25 @@ def _assemble(
     # Shared context: the two tools that keep the shared sections current,
     # as a capability with a toolset of its own so they carry an id a
     # tool filter can name and appear in what this agent declares.
+    defer = _defer_toolsets()
     if profile.share_context_tools:
         agent_kwargs["capabilities"].append(
-            SharedContextTools(root_dir=root_dir)
+            SharedContextTools(
+                root_dir=root_dir,
+                defer_loading=defer,
+                description=_SHARED_CONTEXT_CATALOG,
+            )
         )
 
     # The plan store's tools, as the same shape: a toolset with its own
     # id (``plan_tools``), so a tool filter can name the plan tools as a
     # unit and the agent's own list declares them. Bound to the project,
     # because the store's directory is resolved from it.
-    agent_kwargs["capabilities"].append(PlanTools(root_dir=root_dir))
+    agent_kwargs["capabilities"].append(
+        PlanTools(
+            root_dir=root_dir, defer_loading=defer, description=_PLAN_CATALOG
+        )
+    )
 
     # A delegated implementer's writes are ungated, so the gate is on the
     # delegation itself - the one the staged implement_task carried.

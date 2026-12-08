@@ -167,19 +167,41 @@ class Permissions(AbstractCapability[Any]):
         return self._gate
 
     async def before_tool_execute(
-        self, ctx: Any, call: Any, **kwargs: Any
+        self,
+        ctx: Any,
+        *,
+        call: Any,
+        tool_def: Any = None,
+        args: Any = None,
+        **kwargs: Any,
     ) -> Any:
         """Ask the library's gate before a tool runs.
+
+        Keyword-only after ``ctx``, which is the library's own contract -
+        not something to guess. Passing ``call`` positionally here made
+        EVERY tool execution in a live turn fail with "takes 2 positional
+        arguments but 3 were given", so the turn died on the first tool.
+        The app surfaced it; nothing else would have, because nothing ran
+        a tool.
 
         :param ctx: The run context.
         :param call: The call about to run.
         :param kwargs: Forwarded unchanged.
         :return: The library's decision.
         """
-        return await self._rules().before_tool_execute(ctx, call, **kwargs)
+        return await self._rules().before_tool_execute(
+            ctx, call=call, tool_def=tool_def, args=args, **kwargs
+        )
 
     async def after_tool_execute(
-        self, ctx: Any, call: Any, result: Any, **kwargs: Any
+        self,
+        ctx: Any,
+        *,
+        call: Any,
+        tool_def: Any = None,
+        args: Any = None,
+        result: Any = None,
+        **kwargs: Any,
     ) -> Any:
         """Let the library's gate see the result, as it always has.
 
@@ -190,7 +212,12 @@ class Permissions(AbstractCapability[Any]):
         :return: The library's answer.
         """
         return await self._rules().after_tool_execute(
-            ctx, call, result, **kwargs
+            ctx,
+            call=call,
+            tool_def=tool_def,
+            args=args,
+            result=result,
+            **kwargs,
         )
 
 
