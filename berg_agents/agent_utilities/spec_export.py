@@ -216,7 +216,7 @@ def _spec_params(cap: Any) -> list[str]:
     ]
 
 
-def _carried(agent: str) -> list[tuple[str, Any]]:
+def _carried(agent: str | Any) -> list[tuple[str, Any]]:
     """The capabilities the BUILT agent carries, in attach order.
 
     A flag map can only name what berg thought of, which is why a new
@@ -225,18 +225,27 @@ def _carried(agent: str) -> list[tuple[str, Any]]:
     the agent is the same walk the settings surface needs, so the two
     cannot drift apart.
 
-    :param agent: Roster name.
+    :param agent: Roster name, OR an already-built agent. A built one is
+        accepted so the in-app export can hand over the agent the running
+        app actually turns under - the same builder, the same plugin set,
+        the same session-scoped everything - rather than a second, bare
+        construction that describes an agent nobody runs.
     :return: ``(serialization name, instance)`` pairs, deduplicated by
         name, in the order the agent assembles them; empty for an agent
         that cannot be built here.
     """
-    try:
-        from berg_agents.agents.build import build_agent
+    if isinstance(agent, str):
+        try:
+            from berg_agents.agents.build import build_agent
 
-        agent_obj = build_agent(agent)
-    except Exception as exc:  # ruff: ignore[blind-except] - export never breaks
-        logger.warning("agent %s could not be built for export: %s", agent, exc)
-        return []
+            agent_obj: Any = build_agent(agent)
+        except Exception as exc:  # ruff: ignore[blind-except] - export never breaks
+            logger.warning(
+                "agent %s could not be built for export: %s", agent, exc
+            )
+            return []
+    else:
+        agent_obj = agent
     pairs: list[tuple[str, Any]] = []
     seen: set[str] = set()
 
@@ -380,7 +389,9 @@ def _capability_entries(agent: str) -> tuple[list[Any], list[str]]:
     return entries, withheld
 
 
-def _capability_names(agent: str) -> tuple[list[str], list[str]]:
+def _capability_names(
+    agent: str, built: Any = None
+) -> tuple[list[str], list[str]]:
     """What the file declares, and what berg's assembly supplies.
 
     The first list is the capability NAMES in the file - every one the
@@ -388,14 +399,20 @@ def _capability_names(agent: str) -> tuple[list[str], list[str]]:
     cannot express, named with the reason, so "berg's assembly adds
     these" is an explanation rather than a second-class list.
 
-    :param agent: Roster name.
+    :param agent: Roster name - ALWAYS a name, even when a built agent is
+        supplied: the profile is found by name, and an Agent object has
+        none, so passing one here silently reported "no profile" and an
+        empty file for an agent that carries fourteen capabilities.
+    :param built: The agent to walk, when the caller holds one.
     :return: ``(declarable, as_kwargs)`` capability names.
     """
     profile = profile_for(agent)
     if profile is None:
         # A user-installed agent's spec IS its description - nothing to add.
         return [], []
-    entries, withheld = _capability_entries(agent)
+    entries, withheld = _capability_entries(
+        built if built is not None else agent
+    )
     declarable = [
         (entry if isinstance(entry, str) else next(iter(entry)))
         for entry in entries
@@ -409,7 +426,10 @@ def _capability_names(agent: str) -> tuple[list[str], list[str]]:
 
 
 def spec_dict(
-    agent: str, model: str = "", instructions: str | None = None
+    agent: str | Any,
+    model: str = "",
+    instructions: str | None = None,
+    built: Any = None,
 ) -> dict[str, Any]:
     """One agent as an ``AgentSpec`` dictionary.
 
@@ -420,6 +440,10 @@ def spec_dict(
         (the default) keeps the agent's own - an empty STRING is a real
         choice ("this agent has no instructions of its own") and is
         preserved rather than treated as "unset".
+    :param built: An already-built agent to walk instead of building one,
+        which is what the in-app export passes - the agent the running app
+        turns under, carrying the card's capabilities and the live plugin
+        set that a bare ``build_agent`` never sees.
     :return: The dict to hand ``AgentSpec.from_dict`` / ``to_file``.
 
     An empty ``instructions`` is TRUTHFUL, not a gap: the generalist's prompt
@@ -441,7 +465,7 @@ def spec_dict(
     card = shared_harness().get_agent(agent)
     info = card.get_info()
     profile = profile_for(agent)
-    entries, _withheld = _capability_entries(agent)
+    entries, _withheld = _capability_entries(agent if built is None else built)
     general = build_module._GENERAL
     spec = {
         "name": str(info.get("name") or agent),
@@ -477,10 +501,12 @@ def spec_dict(
     return spec
 
 
-def exportable(agent: str) -> dict[str, Any]:
+def exportable(agent: str | Any, built: Any = None) -> dict[str, Any]:
     """What exporting one agent WOULD and would NOT carry in the file.
 
-    :param agent: Roster name.
+    :param agent: Roster name, or an already-built agent.
+    :param built: The agent to walk, when the caller holds one - the
+        in-app export's case, where the built agent is the one running.
     :return: ``{"spec", "declarable", "as_kwargs", "withheld", "own_tools",
         "python_only"}`` - the spec dict, the capability names the file
         declares, what the file cannot express and why, the capability
@@ -492,13 +518,18 @@ def exportable(agent: str) -> dict[str, Any]:
     capability the file declares REPLACES berg's copy, per the library's
     merge - it is the list of what the file had to leave out.
     """
-    declarable, as_kwargs = _capability_names(agent)
+    target = agent if built is None else built
+    declarable, as_kwargs = _capability_names(agent, built=built)
+    # `agent` stays the NAME for everything that looks the roster up - the
+    # card, the profile, the flags - because a built Agent object is not a
+    # name and the harness indexes by one. Only the WALK answers to the
+    # built agent.
     return {
-        "spec": spec_dict(agent),
+        "spec": spec_dict(agent, built=built),
         "declarable": declarable,
         "as_kwargs": as_kwargs,
         "withheld": _withheld_flags(agent),
-        "own_tools": _own_tool_names(agent),
+        "own_tools": _own_tool_names(target),
         "python_only": _python_only_types(agent)}
 
 
@@ -620,20 +651,23 @@ def _own_tool_names(agent: str) -> list[str]:
     capabilities unavailable" beside a report that read as if the agent
     were whole).
 
-    :param agent: Roster name.
+    :param agent: Roster name, or an already-built agent.
     :return: Tool names, or ``[]`` when the agent adds none of its own.
     """
-    profile = profile_for(agent)
-    if profile is None or profile.tool_factory is None:
-        return []
-    try:
-        _boot_for_export()
-        from berg_agents.agents.build import build_agent
+    if not isinstance(agent, str):
+        agent_obj = agent
+    else:
+        profile = profile_for(agent)
+        if profile is None or profile.tool_factory is None:
+            return []
+        try:
+            _boot_for_export()
+            from berg_agents.agents.build import build_agent
 
-        agent_obj = build_agent(agent)
-    except Exception as exc:  # ruff: ignore[blind-except] - naming only
-        logger.info("own tools unavailable for %s: %s", agent, exc)
-        return []
+            agent_obj = build_agent(agent)
+        except Exception as exc:  # ruff: ignore[blind-except] - naming only
+            logger.info("own tools unavailable for %s: %s", agent, exc)
+            return []
     names: set[str] = set()
     for toolset in getattr(agent_obj, "toolsets", None) or []:
         names.update(
@@ -705,6 +739,32 @@ def write_spec(
     return target, exported
 
 
+def spec_text(spec: dict[str, Any]) -> str:
+    """One spec dict as the file's TEXT, ready to return or save.
+
+    ``write_spec`` writes to a path, which is why it exists; this returns
+    the same bytes, for the callers that answer a request rather than a
+    filesystem - the in-app export, whose download must not depend on the
+    CLI's directory layout. One serialization path (the library's
+    ``to_file``), so a spec served over HTTP is byte-identical to one the
+    CLI writes.
+
+    :param spec: The dict from :func:`spec_dict`.
+    :return: The spec as YAML text.
+    """
+    import tempfile
+
+    from pydantic_ai import AgentSpec
+
+    # Serialized through the library into a throwaway file: there is no
+    # `to_yaml` on AgentSpec, and hand-writing YAML here would be a second
+    # writer that drifts from what a spec loader accepts.
+    with tempfile.TemporaryDirectory() as tmp:
+        target = Path(tmp) / "agent.yaml"
+        AgentSpec.from_dict(spec).to_file(target, schema_path=None)
+        return target.read_text(encoding="utf-8")
+
+
 def _describe_comment(agent: str) -> str:
     """A comment header describing what the agent actually is.
 
@@ -722,7 +782,12 @@ def _describe_comment(agent: str) -> str:
     withheld = report.get("withheld") or []
     python_only = report.get("python_only") or {}
     as_kwargs = report.get("as_kwargs") or []
-    if not (own_tools or withheld or python_only):
+    # `as_kwargs` is where the whole story lives now - every capability
+    # the file could not express, named with the reason. Leaving it out of
+    # this check wrote files with no header at all, which is the one thing
+    # a spec file must never be without: it is the only place a user learns
+    # what their agent has that the file does not.
+    if not (own_tools or withheld or python_only or as_kwargs):
         return ""
     lines = ["# What this agent is, beyond what a spec file can declare:"]
     if own_tools:

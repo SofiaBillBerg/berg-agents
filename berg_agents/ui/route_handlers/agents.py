@@ -24,12 +24,18 @@ active-agent selection (mirrors ``/api/providers/active``).
 
 from __future__ import annotations
 
-from typing import Any
+import logging
+from typing import Annotated, Any
 
+from berg_agents.agent_utilities import spec_export as se
+from berg_agents.agent_utilities.agent_card import DEFAULT_AGENT
 from berg_agents.core.harness import Harness
+from berg_agents.ui.route_handlers.chat import _build_turn_agent
 from berg_agents.ui.selection import write_active_agent
 from berg_agents.ui.sessions import SessionManager
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query, Response
+
+logger = logging.getLogger(__name__)
 
 
 def register_agent_routes(
@@ -101,3 +107,71 @@ def register_agent_routes(
             raise HTTPException(
                 status_code=404, detail=f"Agent '{name}' not found"
             ) from None
+
+    @router.get("/api/agents/{name}/spec")
+    async def export_agent_spec(
+        name: str, session: Annotated[str | None, Query()] = None
+    ) -> Response:
+        """Export one agent as a spec file, from the RUNNING app.
+
+        The file describes the agent that turns, not a second construction
+        of it: the export walks the very agent ``_build_turn_agent``
+        builds for a turn, so the card's capabilities, the plugin tools
+        resolved for this session and the live configuration all appear
+        in what you get back. A CLI export that builds its own agent
+        omits precisely those, which is the gap this endpoint closes.
+
+        ``name`` may be ``active``, which resolves to the selection
+        ``/api/agents/active`` reports - the same one the chat turn routes
+        on - so a button in the UI need not know which agent is chosen.
+
+        :param name: The agent to export, or ``active``.
+        :param session: Session id whose plugin set and root scope the
+            build, the same one a chat turn passes. REQUIRED rather than
+            defaulted: the export is of one session's agent, and a
+            SessionManager holds no current session to guess at - it is
+            per-request state, so naming it is the only honest way.
+        :return: The spec text, ready to save beside a schema.
+        """
+        # The selection the chat turn routes on, not a separate knob.
+        agent_name = (
+            sessions.active_agent or DEFAULT_AGENT if name == "active" else name
+        )
+        try:
+            harness.get_agent(agent_name)
+        except KeyError:
+            raise HTTPException(
+                status_code=404, detail=f"Agent '{agent_name}' not found"
+            ) from None
+        try:
+            # The turn's own builder, so the export cannot drift from what
+            # runs - the card's capabilities, this session's plugin set and
+            # its workspace root all included.
+            built = await _build_turn_agent(
+                sessions,
+                session_id=session,
+                agent=agent_name,
+                model_id=sessions.agent_model(agent_name),
+            )
+        except Exception as exc:  # ruff: ignore[blind-except] - 404 is honest
+            logger.info(
+                "agent %s could not be built for export: %s", agent_name, exc
+            )
+            raise HTTPException(
+                status_code=502,
+                detail=f"Agent '{agent_name}' could not be built: {exc}",
+            ) from None
+        report = se.exportable(agent_name, built=built)
+        # The header of comments travels with the file, as the CLI writes
+        # it, so a download carries the same "what this agent is" the
+        # console prints.
+        text = se._describe_comment(agent_name) + se.spec_text(report["spec"])
+        return Response(
+            content=text,
+            media_type="application/yaml",
+            headers={
+                "Content-Disposition": (
+                    f'attachment; filename="{agent_name}.yaml"'
+                )
+            },
+        )

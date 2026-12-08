@@ -587,6 +587,48 @@ function ChatContent() {
               three process-global pickers: a chat's agents and their
               models are its own, and one place is where they are set. */}
           <AgentSettingsDrawer sessionId={aiChat.sessionId ?? null} />
+          {/* Export the AGENT, not the conversation: the file is built by
+              walking the agent this session actually turns under, so it
+              carries the card's capabilities and the live plugin set that
+              a CLI export from a bare build cannot see. */}
+          <span title="Export this agent as an editable YAML spec">
+            <Button
+              aria-label="Export this agent as a spec"
+              className="border border-primary text-primary hover:bg-primary/10"
+              size="sm"
+              onPress={async () => {
+                if (!sessionId) return;
+                try {
+                  // "active" lets the backend resolve the selection it
+                  // already routes on, so this button need not know which
+                  // agent is chosen.
+                  const resp = await fetch(
+                    `${API_BASE}/api/agents/active/spec?session=${encodeURIComponent(sessionId)}`,
+                  );
+                  if (!resp.ok) {
+                    throw new Error(`${resp.status}: ${await resp.text()}`);
+                  }
+                  const text = await resp.text();
+                  const blob = new Blob([text], { type: "text/yaml" });
+                  const url = URL.createObjectURL(blob);
+                  const link = document.createElement("a");
+                  link.href = url;
+                  link.download = "agent-spec.yaml";
+                  document.body.appendChild(link);
+                  link.click();
+                  link.remove();
+                  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+                } catch (e) {
+                  // The app has no toast surface; a failure is logged
+                  // rather than silently swallowed, which is the same
+                  // contract as the conversation export beside it.
+                  console.error("Agent spec export failed:", e);
+                }
+              }}
+            >
+              ⬇ Agent spec
+            </Button>
+          </span>
           <span title="Download this conversation as a Markdown file">
             <Button
               aria-label="Export conversation as markdown"

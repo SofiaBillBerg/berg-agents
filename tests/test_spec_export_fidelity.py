@@ -370,3 +370,46 @@ def test_the_agents_the_export_wrote_name_only_what_builds() -> None:
             assert name in declarable, (
                 f"{spec_file.name} declares {name!r}, which a spec cannot name"
             )
+
+
+def test_an_export_from_a_built_agent_carries_its_plugins(
+    tmp_path: Path,
+) -> None:
+    """Exporting from an ALREADY-BUILT agent sees what a bare build cannot.
+
+    The in-app export walks the agent the turn runs under, which the
+    registry card built with the session's plugin set - so it carries
+    capabilities ``build_agent`` alone never produces. Passing the built
+    agent through ``exportable`` must reach the profile lookup as a NAME:
+    handing it the Agent object instead reported "no profile" and wrote
+    an empty file for an agent with fourteen capabilities.
+    """
+    import yaml
+
+    from pydantic_ai import Agent, AgentSpec
+
+    from berg_agents.agents import build as build_module
+    from berg_agents.agent_utilities import spec_export as se
+
+    # The classes berg hands a spec's own loader; a file names a capability
+    # by bare name, so this list is what makes berg's own resolvable.
+    spec_types = build_module._spec_capability_types()
+
+    built = build_module.build_agent("general")
+    report = se.exportable("general", built=built)
+    # The name survived the walk: fourteen capabilities, not none.
+    assert len(report["declarable"]) >= 12, report["declarable"]
+    text = se.spec_text(report["spec"])
+    spec = AgentSpec.model_validate(yaml.safe_load(text))
+    spec.model = "ollama:bonsai-2:9b"
+    # Must not raise: every declaration in the file is one that builds.
+    agent = Agent.from_spec(spec, custom_capability_types=spec_types)
+    carried = {
+        type(c).__name__
+        for c in (
+            getattr(agent, "_root_capability", None).capabilities
+            if getattr(agent, "_root_capability", None)
+            else []
+        )
+    }
+    assert {"PlanTools", "SharedContextTools", "Permissions"} <= carried
