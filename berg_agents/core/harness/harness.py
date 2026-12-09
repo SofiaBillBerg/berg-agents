@@ -174,7 +174,7 @@ class Harness:
                 name="orchestrator",
                 description=(
                     "Plans work with the user and coordinates the "
-                    "specialists as their own durable sessions"
+                    "agents as their own durable sessions"
                 ),
                 preferred_complexity="standard",
                 capabilities=["planning", "delegation", "coordination"],

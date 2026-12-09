@@ -213,10 +213,10 @@ Workspace tools (toolset `workspace`) - how to work the filesystem:
   file earlier and must not overwrite a change made since.
 - COMPLEX work (multistep plans, refactors, research) starts with
   plan_task, which writes the plan into this session's todo list (the
-  plan panel the user can see and edit). Then delegate the plan: read
-  it back with list_todos, and pass its steps to the implementation
-  delegate with delegate_task. Its work streams inside its own card, so
-  progress stays visible.
+  plan panel the user can see and edit). Then read it back with
+  list_todos and hand its steps to the implementation agent with
+  start_agent; the user approves that start, and the work streams
+  inside its own card so progress stays visible.
 - The todo list IS the plan. If the user edits it, that edited version
   is what you hand to the delegate — never re-plan over their changes.
   Use the todo tools to update it (add_subtask, complete_todo) instead
@@ -427,8 +427,8 @@ class WorkspaceToolset(WrapperToolset[None]):
         # The planner subagent now reads through the harness's file
         # tools like everything else (read_only at its own capability),
         # so nothing but the workspace root is handed over.
-        missing = _missing_plan_tools(plan_tools)
-        if not read_only and not missing and plan_tools is not None:
+        # missing = _missing_plan_tools(plan_tools)
+        if not read_only and plan_tools is not None:
             # Staged delegation over ONE plan store: plan_task writes the
             # plan into the session's todo list, and the delegate reads it
             # back by id. The user sees and edits that same list, so the
@@ -453,7 +453,7 @@ class WorkspaceToolset(WrapperToolset[None]):
                 "(berg_agents.plans.plan_tools) but the tools did not "
                 "arrive, so the staged delegate has nowhere to store "
                 "its plan.",
-                ", ".join(missing),
+                ", ".join(sorted(plan_tools or {})),
             )
 
     async def call_tool(
@@ -518,15 +518,16 @@ class WorkspaceToolset(WrapperToolset[None]):
 _REQUIRED_PLAN_TOOLS = ("create_todo", "add_subtask")
 
 
-def _missing_plan_tools(plan_tools: dict[str, Any] | None) -> list[str]:
-    """Plan-store tools the given mapping does not provide.
-
-    :param plan_tools: Session-bound tools keyed by name, or None.
-    :return: Names that are missing; empty when the store is usable.
-    """
-    if not plan_tools:
-        return list(_REQUIRED_PLAN_TOOLS)
-    return [name for name in _REQUIRED_PLAN_TOOLS if name not in plan_tools]
+# def _missing_plan_tools(plan_tools: dict[str, Any] | None) -> list[str]:
+#     """Plan-store tools the given mapping does not provide.
+#
+#     :param plan_tools: Session-bound tools keyed by name, or None.
+#     :return: Names that are missing; empty when the store is usable.
+#     """
+#     if not plan_tools:
+#         return list(_REQUIRED_PLAN_TOOLS)
+#     return [name for name in _REQUIRED_PLAN_TOOLS if name not in plan_tools]
+#
 
 
 def plan_tools_from(tools: list[Any] | None) -> dict[str, Any]:
@@ -542,7 +543,7 @@ def plan_tools_from(tools: list[Any] | None) -> dict[str, Any]:
 
     :param tools: ``Tool`` objects, or the plain callables already
         promoted out of them.
-    :return: Name to callable; unrecognisable entries are skipped.
+    :return: Name to callable; unrecognizable entries are skipped.
     """
     out: dict[str, Any] = {}
     for tool in tools or []:
@@ -678,8 +679,7 @@ def _make_plan_task(plan_tools: dict[str, Any], root_dir: str | Path) -> Any:
             f"Planned '{title}' as todo {todo_id} with "
             f"{len(steps)} steps. The user can edit this plan in the "
             "todo panel; read it back with list_todos and hand it to "
-            "the implementation delegate with delegate_task.\n\n"
-            + _excerpt(plan)
+            "the implementation agent with start_agent.\n\n" + _excerpt(plan)
         )
 
     return _plan_task

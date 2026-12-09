@@ -213,8 +213,8 @@ function callStatus(state: string, isAnimating?: boolean) {
 }
 
 /**
- * Which specialist a delegation-shaped call ran, for the subagent row's
- * title. A live task names the agent directly; `start_specialist` names
+ * Which agent a delegation-shaped call ran, for the subagent row's
+ * title. A live task names the agent directly; `start_agent` names
  * it in its input arguments; once settled, the tool name is the best
  * witness left.
  *
@@ -227,8 +227,8 @@ function agentLabel(
   task?: DelegatedTaskInCard,
 ) {
   if (task && task.agentName) return task.agentName;
-  // start_specialist's arguments carry the agent by name.
-  if (tool === "start_specialist" && input) {
+  // start_agent's arguments carry the agent by name.
+  if (tool === "start_agent" && input) {
     try {
       const parsed: unknown = JSON.parse(input);
       if (parsed && typeof parsed === "object") {
@@ -242,21 +242,21 @@ function agentLabel(
   if (tool === "implement_task") return "implementation";
   if (tool === "plan_task") return "planner";
   if (tool === "delegate_task") return "delegate";
-  if (tool === "start_specialist") return "specialist";
+  if (tool === "start_agent") return "agent";
   return tool.replace(/_task$/, "").replace(/_/g, " ");
 }
 
 /**
- * Whether a call launches a specialist and therefore reads as a
+ * Whether a call starts an agent and therefore reads as a
  * subagent row rather than a plain tool line. A run whose parts streamed
- * back as children is one case; `start_specialist` is the other — the
- * specialist runs as its own durable run, and its row names it.
+ * back as children is one case; `start_agent` is the other — the
+ * agent runs as its own durable run, and its row names it.
  *
  * @param props - The tool call
  * @returns True when the row should follow the Subagent pattern
  */
-function isSpecialistCall(call: MessageToolCall) {
-  return Boolean(call.children) || call.tool === "start_specialist";
+function isDelegatedRunCall(call: MessageToolCall) {
+  return Boolean(call.children) || call.tool === "start_agent";
 }
 
 /**
@@ -343,15 +343,15 @@ function ToolLine({
 }
 
 /**
- * The run id a start_specialist call's output carries, if any.
+ * The run id a start_agent call's output carries, if any.
  *
- * The specialist is a run of its own, so its id is what every address
+ * The agent is a run of its own, so its id is what every address
  * — the state poll, the session page, the approval route — is keyed on.
  *
  * @param output - The call's raw output.
  * @returns The run id, or undefined when the output carries none.
  */
-function specialistRunId(output: string | undefined): string | undefined {
+function startedAgentRunId(output: string | undefined): string | undefined {
   if (!output) return undefined;
   try {
     const parsed: unknown = JSON.parse(output);
@@ -371,8 +371,8 @@ function specialistRunId(output: string | undefined): string | undefined {
 }
 
 /**
- * One pending call a waiting specialist needs answered, as its row
- * shows it. Same shape the specialist session page answers from — one
+ * One pending call a waiting agent needs answered, as its row
+ * shows it. Same shape the agent session page answers from — one
  * definition, so the two surfaces cannot drift.
  */
 type PendingCall = {
@@ -382,18 +382,18 @@ type PendingCall = {
 };
 
 /**
- * A running specialist's live state, polled while it works or waits.
+ * A running agent's live state, polled while it works or waits.
  *
  * The Subagent pattern's "Running" section: while the subagent runs, the
  * row reads "Running the … agent" and its content shows what it is
- * doing. berg's specialist reports through the state route — what it is
+ * doing. berg's agent reports through the state route — what it is
  * doing (working/pending) and, when it parked on a gate, the call it is
  * waiting on — so that is what the row shows, in the main conversation.
  *
- * @param runId - The specialist's run id, when the call launched one.
+ * @param runId - The agent's run id, when the call launched one.
  * @returns The live state and the calls it is waiting on.
  */
-function useSpecialistRunPreview(
+function useStartedAgentPreview(
   runId: string | undefined,
 ): { state: string; pending: PendingCall[] } | null {
   const [preview, setPreview] = useState<{
@@ -405,7 +405,7 @@ function useSpecialistRunPreview(
     let alive = true;
     // Poll only while the run can still move: a settled run's state is
     // a fact, and re-asking for it every three seconds is a drain with
-    // no reader for the answer. A specialist is a durable session like
+    // no reader for the answer. An agent is a durable session like
     // any other, so the host's status route reports it — what it is
     // doing and the calls a parked gate holds.
     const poll = async (): Promise<void> => {
@@ -447,7 +447,7 @@ function useSpecialistRunPreview(
 }
 
 /**
- * The door to a specialist's own session, for a launch whose work did
+ * The door to an agent's own session, for a launch whose work did
  * not stream back into this call: the tool's output carries the run id
  * the session page is keyed on. Without one (an expired or failed
  * launch) the row says so plainly rather than linking nowhere.
@@ -455,7 +455,7 @@ function useSpecialistRunPreview(
  * @param props - The launch call
  * @returns The link, or the plain note
  */
-function SpecialistSessionLink({ call }: { call: MessageToolCall }) {
+function StartedAgentSessionLink({ call }: { call: MessageToolCall }) {
   let runId: string | undefined;
   if (call.output) {
     try {
@@ -479,18 +479,18 @@ function SpecialistSessionLink({ call }: { call: MessageToolCall }) {
         className="text-accent hover:underline"
         href={`/?session=${encodeURIComponent(runId)}`}
       >
-        Its work lives in the specialist&rsquo;s own session — open it →
+        Its work lives in the agent&rsquo;s own session — open it →
       </Link>
     );
   }
-  return <span>Its work lives in the specialist&rsquo;s own session.</span>;
+  return <span>Its work lives in the agent&rsquo;s own session.</span>;
 }
 
 /**
- * A delegated specialist's run as a subagent row, per the Subagent
+ * A delegated agent's run as a subagent row, per the Subagent
  * pattern (ui.shadcn.com/docs/ai-elements/aria/subagent): the row reads
  * "Running the implementation agent" while it works and "Ran the
- * implementation agent" once it has, and opens into the specialist's
+ * implementation agent" once it has, and opens into the agent's
  * own tool calls and what it found. It stays open while the run is
  * live, and the reader's click wins after that.
  *
@@ -511,11 +511,11 @@ function SubagentRow({
   pluginTools: ReadonlySet<string>;
 }) {
   const [open, setOpen] = useState<boolean | undefined>(undefined);
-  // The specialist's own run: its live state is what turns this row into
+  // The agent's own run: its live state is what turns this row into
   // the Subagent pattern's running row — the row tracks the run, not
   // just the tool call that started it.
-  const runId = specialistRunId(call.output);
-  const preview = useSpecialistRunPreview(runId);
+  const runId = startedAgentRunId(call.output);
+  const preview = useStartedAgentPreview(runId);
   const liveRunning =
     preview?.state === "working" || preview?.state === "pending";
   const liveWaiting = (preview?.pending.length ?? 0) > 0;
@@ -527,7 +527,7 @@ function SubagentRow({
         ? ("running" as const)
         : undefined);
   const agent = agentLabel(call.tool, call.input, call.delegatedTask);
-  // The task the specialist was given, one line, as the row's
+  // The task the agent was given, one line, as the row's
   // description; the full body opens with the run's detail.
   const task = (call.input ?? "").replace(/\s+/g, " ").trim();
   const title =
@@ -568,11 +568,11 @@ function SubagentRow({
             onResolveDelegatedApproval={onResolveDelegatedApproval}
           />
         ) : liveWaiting && preview ? (
-          /* The specialist parked on a gate and its work did not stream
+          /* The agent parked on a gate and its work did not stream
              back into this call: the main view shows what it is waiting
              on, so the conversation carries the decision rather than
-             hiding it in the specialist's own session. Answering stays
-             there — the gate is the specialist's, and the run id is what
+             hiding it in the agent's own session. Answering stays
+             there — the gate is the agent's, and the run id is what
              addresses it. */
           <div className="flex flex-col gap-1.5">
             {preview.pending.map((gate) => (
@@ -593,16 +593,16 @@ function SubagentRow({
                 className="text-xs text-accent hover:underline"
                 href={`/?session=${encodeURIComponent(runId)}`}
               >
-                Answer it in the specialist&rsquo;s session →
+                Answer it in the agent&rsquo;s session →
               </Link>
             )}
           </div>
         ) : (
-          /* No streamed work under this call: the specialist runs as
+          /* No streamed work under this call: the agent runs as
              its own durable session, so the row offers the door to it
              rather than an empty panel. */
           <div className="text-xs text-muted-foreground">
-            <SpecialistSessionLink call={call} />
+            <StartedAgentSessionLink call={call} />
           </div>
         )}
       </TraceCollapsibleContent>
@@ -708,10 +708,10 @@ function ToolTrace({
           key={`tool-${callIdx}-${call.tool}-${call.toolCallId ?? ""}`}
           className="flex flex-col gap-1"
         >
-          {/* A delegated specialist's run reads as a subagent row whose
+          {/* A delegated agent's run reads as a subagent row whose
               content IS its streamed work — the text and tool calls
               nested inside the call they ran under, not beside it. */}
-          {isSpecialistCall(call) ? (
+          {isDelegatedRunCall(call) ? (
             <SubagentRow
               call={call}
               isAnimating={isAnimating}
@@ -746,7 +746,7 @@ function SubagentWork({
   isAnimating,
   onResolveDelegatedApproval,
   pluginTools}: {
-  /** The specialist's streamed work, when any came back. A specialist
+  /** The agent's streamed work, when any came back. An agent
       run whose parts never streamed into this call (it runs as its own
       durable run) has none, and only the parent row's output shows. */
   parts?: MessageParts;

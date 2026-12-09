@@ -117,9 +117,8 @@ def test_the_dynamic_spelling_parses_too() -> None:
 
 def test_raw_input_is_what_had_to_go() -> None:
     """Without the strip the very same body fails validation."""
-    from pydantic_ai.ui.vercel_ai._adapter import (
-        VercelAIAdapter,  # ruff: ignore[import-private-name]
-    )
+    # ruff: ignore[import-private-name] - the adapter is berg's own seam
+    from pydantic_ai.ui.vercel_ai._adapter import VercelAIAdapter
 
     body = _body("tool-write_file", "approval-responded")
     with pytest.raises(ValidationError):

@@ -231,6 +231,13 @@ def _build_one_toolset(name: str, entry: Any) -> Any:
         # PrefixedToolset joins as f"{prefix}_{tool}", so a single
         # trailing underscore yields the documented mcp_<srv>__<tool>.
         toolset = toolset.prefixed(f"mcp_{name}_")
+        # Every tool here is marked for tool search rather than sent
+        # whole. This is the LIBRARY's marker - the same one ToolSearch
+        # discovers - so which tools wait for a search is decided where
+        # the toolset is built, not in a second list somewhere else.
+        # The workspace's own file and shell tools are left unmarked and
+        # therefore always sent.
+        toolset = toolset.defer_loading()
         # A dead server degrades here rather than in the caller: this is
         # where the transport was just built.
         return _ResilientToolset(toolset)

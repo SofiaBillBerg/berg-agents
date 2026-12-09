@@ -25,7 +25,7 @@ import type { ChatMessage } from "@/harness";
 import { MessageList } from "@/app/components/MessageList.tsx";
 
 /* A settled turn: one assistant group carrying reasoning, a delegated
-   specialist (whose session link stands in for the live run's stream),
+   agent (whose session link stands in for the live run's stream),
    a ran call, a denied call and a failed call - the whole Trace
    vocabulary in one fixture, so the transcript can be exercised
    without a session, a backend, or a model. */
@@ -39,10 +39,10 @@ const settledTranscript: ChatMessage[] = [
     role: "assistant",
     content: "The file is created and read back.",
     reasoning:
-      "The task is a one-line file write, so the implementation specialist handles it.",
+      "The task is a one-line file write, so the implementation agent handles it.",
     toolCalls: [
       {
-        tool: "start_specialist",
+        tool: "start_agent",
         toolCallId: "c1",
         input: JSON.stringify(
           { agent: "implementation", task: "Create suggestions/x.txt" },
@@ -69,7 +69,7 @@ const settledTranscript: ChatMessage[] = [
         state: "output-error",
         output: "no matches"}]}];
 
-/* The same turn mid-stream: reasoning open, the specialist running, and
+/* The same turn mid-stream: reasoning open, the agent running, and
    one call waiting on approval. */
 const liveTranscript: ChatMessage[] = [
   {
@@ -79,7 +79,7 @@ const liveTranscript: ChatMessage[] = [
     reasoning: "Checking whether the file lands where the task said.",
     toolCalls: [
       {
-        tool: "start_specialist",
+        tool: "start_agent",
         toolCallId: "c1",
         input: JSON.stringify(
           { agent: "implementation", task: "Create suggestions/x.txt" },

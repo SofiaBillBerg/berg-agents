@@ -6,9 +6,8 @@ the same live-run mechanics the chat surface uses, and its record lands
 in the conversation store the same way, so a report reads what was
 actually said rather than what the parent hoped.
 
-These were the "specialist" tools, named for a roster that no longer
-exists: every entry is an agent, `chat` among them, and this module
-names the roster it actually reads rather than a hardcoded subset.
+Every entry is an agent, `chat` among them, and this module names the
+roster it actually reads rather than a hardcoded subset.
 
 The delegation is peer-to-peer in the ordinary sense: the agent is built
 from the registry and run. No task, no worker, no lease and no signal
@@ -26,6 +25,8 @@ from __future__ import annotations
 
 import logging
 from typing import Any
+
+from pydantic_ai import Tool
 
 logger = logging.getLogger(__name__)
 

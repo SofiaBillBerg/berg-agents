@@ -25,6 +25,7 @@ deleted as its behaviour is covered.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 import dataclasses
 import logging
 import os
@@ -48,6 +49,7 @@ from berg_agents.agents.planner import (
     _PLANNER_INSTRUCTIONS as PLANNER_INSTRUCTIONS,
 )
 from berg_agents.agents.planner import PLANNER_COMPLEXITY, PlannerDeps
+from pydantic_ai.capabilities import AbstractCapability
 
 #: The agent used when nothing specific is chosen: the generalist, which
 #: talks with the user and calls on the others. An ordinary roster entry, so
@@ -777,6 +779,7 @@ def _assemble(
     files = WorkspaceFileSystem(
         root_dir, read_only=profile.read_only, id="files"
     )
+
     from berg_agents.tools.tool_spec import fill_tool_inventory
 
     inventory = [*specs_from_toolset(files.get_toolset())]
@@ -1206,7 +1209,7 @@ def _assemble(
         # `# type: ignore[call-overload]` because `**kwargs` cannot satisfy
         # `from_spec`'s overloads statically - the kwargs are assembled
         # deliberately above and every key is one the overload names.
-        Agent.from_spec(  # ty: ignore[no-matching-overload]
+        Agent.from_spec(
             spec,
             custom_capability_types=_spec_capability_types(),
             **kwargs_for_construction,
@@ -1325,10 +1328,11 @@ def _spec_for(agent: str | None) -> Any | None:
 #: Their ``from_spec`` classmethods are still added (taking only what a
 #: spec can set, leaving ``session_id`` to berg), because that is the
 #: other half and it is independent.
-_SPEC_CAPABILITY_TYPES: tuple[type, ...] | None = None
+_SPEC_CAPABILITY_TYPES: Sequence[type[AbstractCapability[Any]]] = []
+_SPEC_CAPABILITY_TYPES_READY = False
 
 
-def _spec_capability_types() -> list[type]:
+def _spec_capability_types() -> Sequence[type[AbstractCapability[Any]]]:
     """The capability types a spec may name, resolved once and cached.
 
     Imports are inside the function because ``berg_agents.agents`` is
@@ -1339,10 +1343,10 @@ def _spec_capability_types() -> list[type]:
     :return: The classes, in a stable order (the list is compared in
         tests, and an unordered one makes a diff meaningless).
     """
-    global _SPEC_CAPABILITY_TYPES  # ruff: ignore[global-statement] - a resolved cache
-    if _SPEC_CAPABILITY_TYPES is not None:
-        return list(_SPEC_CAPABILITY_TYPES)
-    found: list[type] = []
+    global _SPEC_CAPABILITY_TYPES, _SPEC_CAPABILITY_TYPES_READY  # ruff: ignore[global-statement] - a resolved cache
+    if _SPEC_CAPABILITY_TYPES_READY:
+        return _SPEC_CAPABILITY_TYPES
+    found: list[type[AbstractCapability[Any]]] = []
     for import_path, name in (
         ("pydantic_ai.capabilities", "ToolSearch"),
         ("pydantic_ai_harness", "Skills"),
@@ -1352,7 +1356,7 @@ def _spec_capability_types() -> list[type]:
         # from a spec. See `capabilities/ask_user.py`.
         ("berg_agents.capabilities.ask_user", "AskUser"),
         # berg's own guards are dataclasses now - see their from_spec
-        # classmethods for the run-scoped state a spec cannot set and
+        # class methods for the run-scoped state a spec cannot set and
         # berg still supplies.
         ("berg_agents.capabilities.delegation_gate", "DelegationApprovalGate"),
         ("berg_agents.capabilities.runaway_guard", "RunawayGuard"),
@@ -1371,8 +1375,9 @@ def _spec_capability_types() -> list[type]:
             found.append(getattr(module, name))
         except Exception as exc:  # ruff: ignore[blind-except] - optional dep
             logger.info("spec capability %s unavailable: %s", name, exc)
-    _SPEC_CAPABILITY_TYPES = tuple(found)
-    return list(found)
+    _SPEC_CAPABILITY_TYPES = sorted(found, key=lambda cls: cls.__name__)
+    _SPEC_CAPABILITY_TYPES_READY = True
+    return _SPEC_CAPABILITY_TYPES
 
 
 def _spec_declared_names(spec: Any) -> set[str]:

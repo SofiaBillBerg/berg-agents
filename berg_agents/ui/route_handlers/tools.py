@@ -78,7 +78,7 @@ async def _run_task_tool(
     return ToolExecuteResponse(tool="run_task", output=output)
 
 
-#: The MCP surfaces an agent may use DIRECTLY, without a specialist run.
+#: The MCP surfaces an agent may use DIRECTLY, without an agent run.
 #
 #  an advisor that can only read the files is half
 # an advisor, so the orchestrator can also look things up — documentation, code
@@ -257,7 +257,7 @@ async def _execute_mcp_tool(
 
     The route that makes an MCP server reachable outside an agent run — the
     point being that the orchestrator can look things up (documentation, code,
-    the user's own memory) without starting a specialist for a read. The allowlist is
+    the user's own memory) without starting an agent run for a read. The allowlist is
     enforced HERE, in berg, rather than trusted from the caller: what may run
     unattended is berg's decision, not the client's.
 
@@ -276,7 +276,7 @@ async def _execute_mcp_tool(
             detail=(
                 f"{server}.{tool} is not on the direct-call allowlist. "
                 "Reads that answer the question are; anything that changes "
-                "something belongs in a specialist, behind a gate."
+                "something belongs in an agent run, behind a gate."
             ),
         )
 
@@ -325,7 +325,7 @@ async def _execute_mcp_tool(
 
 #: The workspace tools this seam serves through the harness's FileSystem
 #: toolset. Read, list, grep (ripgrep), write, edit — the same six the
-#: specialist agents carry, so the route and the agents are one surface.
+#: every agent carries, so the route and the agents are one surface.
 _SEAM_FILE_TOOLS: frozenset[str] = frozenset({
     "read_file",
     "list_directory",

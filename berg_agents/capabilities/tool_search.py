@@ -52,39 +52,23 @@ def search_tools(
     ]
 
 
-#: The toolsets whose tools are ALWAYS sent to the model, never held
-#: behind a search. These are the ones an agent cannot work without -
-#: reading and listing the workspace, the plan store that drives a
-#: multi-step turn (shared todos included), the shared context and
-#: memory the agent is told to keep current. A model that has to
-#: discover them by keyword first tends not to discover them: the turn
-#: then reads as an agent that never looked, which is the whole failure
-#: this capability must not create.
-_ALWAYS_ON_TOOLSETS = frozenset({
-    "files",
-    "mcp-codegraph",
-    "mcp-memory",
-    "chat-ask_user",
-    "mempalace"})
+def _defer_marked(ctx: RunContext, tool_def: ToolDefinition) -> bool:
+    """Berg's baseline selector: defer exactly what a tool marked itself.
 
-
-def _defer_mcp(ctx: RunContext, tool_def: ToolDefinition) -> bool:
-    """Berg's baseline selector: defer only the non-essential tools.
-
-    ``mcp_toolsets.py`` builds each server's toolset with an ``mcp-<name>``
-    id, and the definition carries the id of the toolset that owns it — so
-    the prefix is the discriminator, and berg's own tools (which carry
-    theirs) stay always-on. The servers whose tools the agent is worse
-    off without are named in ``_ALWAYS_ON_TOOLSETS`` and stay on too.
+    The library's own rule. ``ToolDefinition`` carries ``defer_loading``,
+    which every decorator and every toolset construction can set, and
+    ``ToolSearch`` exists to discover the tools so marked. A hand-kept
+    list of which MCP servers count as essential was a second copy of
+    that decision, wrong the day a server was added, and it drifted from
+    the library's mechanism - which is why it is gone. Mark a tool
+    ``defer_loading=False`` and it rides every request; mark nothing and
+    nothing waits for a search.
 
     :param ctx: The run context.
     :param tool_def: The tool being considered.
     :return: Whether this tool waits for a search before it is sent.
     """
-    toolset_id = str(getattr(tool_def, "toolset_id", "") or "")
-    if toolset_id in _ALWAYS_ON_TOOLSETS:
-        return False
-    return toolset_id.startswith("mcp-")
+    return bool(getattr(tool_def, "defer_loading", False))
 
 
 def tool_search_capability(tools: Any = None) -> ToolSearch:
@@ -95,7 +79,7 @@ def tool_search_capability(tools: Any = None) -> ToolSearch:
         names, or a predicate over ``ToolDefinition``.
     :return: A ``ToolSearch`` capability with berg's id and strategy.
     """
-    selector = _defer_mcp if tools is None else tools
+    selector = _defer_marked if tools is None else tools
     capability: Any = ToolSearch(
         strategy=search_tools,
         tools=selector,

@@ -53,6 +53,20 @@ def _text_of_part(part: Any) -> str | None:
     return part.text or ""
 
 
+def _workspace_root(harness: Any) -> Any:
+    """The workspace root a peer agent's tools resolve against.
+
+    One resolution, shared by the agent build and the deps, so a peer run
+    cannot have its file tools pointed at one root and its deps at another.
+
+    :param harness: The registry, consulted for the workspace root.
+    :return: The configured root.
+    """
+    from berg_agents.config.settings import get_settings
+
+    return get_settings().root_dir
+
+
 def _deps_for(name: str, harness: Any) -> Any:
     """The deps the named agent's tools expect, built berg's own way.
 
@@ -72,14 +86,19 @@ def _deps_for(name: str, harness: Any) -> Any:
         return GuardianDeps()
     if name in {"implementation", "planner"}:
         from berg_agents.agent_utilities.deps import AgentDeps
-        from berg_agents.config.settings import get_settings
 
-        return AgentDeps(workspace_root=get_settings().root_dir)
+        return AgentDeps(workspace_root=str(_workspace_root(harness)))
     return None
 
 
 def _run_agent(entry: Any, harness: Any, name: str, prompt: str) -> str:
     """Run the registry entry's agent once, with the deps its tools read.
+
+    The agent is built with the workspace root it must resolve against -
+    the SAME argument the chat turn and every other surface pass. A bare
+    ``build_agent()`` produced an agent whose file tools had no root to
+    act on, so a peer message asking about the project read as nothing to
+    work with.
 
     :param entry: The registry entry (card or facade) about to run.
     :param harness: The registry, consulted for the workspace root.
@@ -87,7 +106,7 @@ def _run_agent(entry: Any, harness: Any, name: str, prompt: str) -> str:
     :param prompt: The peer's message text.
     :return: The agent's answer text.
     """
-    agent = entry.build_agent()
+    agent = entry.build_agent(root_dir=str(_workspace_root(harness)))
     deps = _deps_for(name, harness)
     result = (
         agent.run_sync(prompt, deps=deps)

@@ -788,7 +788,7 @@ def build_file_store(config_dir: Path) -> Any:
 def build_persistence_capabilities(root_dir: Path) -> list[Any]:
     """Build step persistence and conversation search (never raises).
 
-    Both share one SQLite store: ``ConversationSearch`` reads exactly the
+    Both share one Postgres store: ``ConversationSearch`` reads exactly the
     history ``StepPersistence`` writes, which is what makes recall of
     compacted-away turns possible.
 

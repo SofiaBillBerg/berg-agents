@@ -267,8 +267,8 @@ def test_the_exported_file_builds_an_agent(tmp_path: Path) -> None:
 
     from pydantic_ai import AgentSpec
 
-    from berg_agents.agents import build as build_module
     from berg_agents.agent_utilities import spec_export as se
+    from berg_agents.agents import build as build_module
 
     se._PROBED.clear()
     target = tmp_path / "general.yaml"
@@ -399,8 +399,8 @@ def test_an_export_from_a_built_agent_carries_its_plugins(
 
     from pydantic_ai import AgentSpec
 
-    from berg_agents.agents import build as build_module
     from berg_agents.agent_utilities import spec_export as se
+    from berg_agents.agents import build as build_module
 
     built = build_module.build_agent("general")
     report = se.exportable("general", built=built)
@@ -433,8 +433,9 @@ def test_the_permissions_capability_calls_the_gate_with_the_real_signature() -> 
     turn died on the first tool. The suite stayed green because nothing ran
     a tool: this test drives the delegation the way the library does.
     """
-    import anyio
     import inspect
+
+    import anyio
 
     from berg_agents.config.permissions import Permissions
 

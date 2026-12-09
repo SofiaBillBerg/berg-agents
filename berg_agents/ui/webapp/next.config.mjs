@@ -50,8 +50,8 @@ const nextConfig = {
   // `WorkflowAgent`, and the Workflow runtime starts and resumes runs from
   // server routes — which a static export cannot host.
   //
-  // ONE FRONT DOOR. The UI is served by Next now, but berg's API, sessions,
-  // specialists and workflow routes all live in the Python backend. Rather than
+  // ONE FRONT DOOR. The UI is served by Next, but berg's API, sessions,
+  // agents, etc. routes all live in the Python backend. Rather than
   // make the user (or the browser) juggle two origins, Next proxies everything
   // under /api/* that it does not handle itself through to Python.
   //
