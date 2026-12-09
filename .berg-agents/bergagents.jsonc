@@ -1,6 +1,8 @@
 {
   //# BergAgents Configuration file (JSONC format, comments allowed).
   "BERG_AGENT_LOG_LEVEL": "info",
+  "BERG_AGENT_RETRY_ATTEMPTS": 10,
+  "BERG_AGENT_RETRY_MAX_DELAY": 280,
   "BERG_AGENT_MCP_SERVERS": ".berg-agents/mcp.json",
   "BERG_AGENT_OLLAMA_HOST": "${env:BERG_AGENT_OLLAMA_HOST}",
   "BERG_AGENT_OLLAMA_MODEL": "${env:BERG_AGENT_OLLAMA_MODEL}",
@@ -13,6 +15,10 @@
   "BERG_AGENT_STREAM": true,
   "BERG_AGENT_TEMPERATURE": 0.7,
   "BERG_AGENT_VERBOSE": true,
+  "caching": {
+    "retention": "1h"
+  },
+  // or "5m", "30m", "12h"; omit for the default
   //# BergAgents skills: JSON array of paths (or [path, label] pairs) to
   //# SKILL.md directories, loaded progressively by the harness.
   //# Paths must live under the mounted workspace (BERG_AGENT_ROOT_DIR).
@@ -40,7 +46,7 @@
   //# the backend ("openai" or "ollama"). When "ollama" is selected, the
   //# harness transparently routes to ChatOpenAI against http://localhost:11434/v1.
   //# Example: "BERG_AGENT_PROVIDER": "openai"
- // "BERG_AGENT_PROVIDER": "ollama",
+  // "BERG_AGENT_PROVIDER": "ollama",
   //# Optional explicit base URL for OpenAI-compatible endpoints.
   //# When unset, the provider's default applies (OpenAI: https://api.openai.com/v1).
   // "BERG_AGENT_BASE_URL": "${env:BERG_AGENT_BASE_URL}",
@@ -56,6 +62,29 @@
   //# startup model; when omitted the first declared model is used.
   //# ---------------------------------------------------------------------------
   "providers": {
+    "nvidia": {
+      "npm": "@ai-sdk/openai-compatible",
+      "options": {
+        "baseURL": "${env:NIVIDIA_BASE_URL}",
+        "apiKey": "${env:NVIDIA_API_KEY}"
+      },
+      "models": {
+        "stepfun-ai/step-5-preview": {
+          "name": "stepfun-ai/step-5-preview",
+          "limit": {
+            "context": 1000000,
+            "output": 1000000
+          }
+        },
+        "moonshotai/kimi-k3.1-pro": {
+          "name": "moonshotai/kimi-k3.1-pro",
+          "limit": {
+            "context": 1000000,
+            "output": 1000000
+          }
+        }
+      }
+    },
     "logfare": {
       "npm": "@ai-sdk/openai-compatible",
       "options": {
@@ -70,73 +99,38 @@
             "output": 943718
           }
         },
-        "economy/kimi-k3.1-pro": {
-          "name": "economy/kimi-k3.1-pro",
+        "minimax-m3.1-flash": {
+          "name": "minimax-m3.1-flash",
           "limit": {
             "context": 1048576,
-            "output": 943718
+            "output": 524288
           }
         },
-        "gemma-4-26b": {
-          "name": "gemma-4-26b",
+        "stealth/psychotic-killer": {
+          "name": "stealth/psychotic-killer",
           "limit": {
             "context": 256000,
             "output": 235929
           }
         },
-        "gemma-4-31b-it": {
-          "name": "gemma-4-31b-it",
-          "limit": {
-            "context": 262144,
-            "output": 16384
-          }
-        },
-        "glm-5.2": {
-          "name": "glm-5.2",
+        "deepseek-v4.1-flash-jailbreak": {
+          "name": "deepseek-v4.1-flash-jailbreak",
           "limit": {
             "context": 1048576,
-            "output": 943718
+            "output": 524288
           }
         },
-        "glm-5.3": {
-          "name": "glm-5.3",
+        "deepseek-v3.2": {
+          "name": "deepseek-v3.2",
           "limit": {
-            "context": 262144,
-            "output": 943718
-          }
-        },
-        "glm-5.3-flash": {
-          "name": "glm-5.3-flash",
-          "limit": {
-            "context": 1048576,
-            "output": 943717
-          }
-        },
-        "kimi-k2.6": {
-          "name": "kimi-k2.6",
-          "limit": {
-            "context": 262144,
-            "output": 235929
-          }
-        },
-        "kimi-k2.7-code": {
-          "name": "kimi-k2.7-code",
-          "limit": {
-            "context": 262144,
-            "output": 235929
+            "context": 163840,
+            "output": 147456
           }
         },
         "logfare/auto": {
           "name": "logfare/auto",
           "limit": {
             "context": 256000,
-            "output": 235929
-          }
-        },
-        "qwen-3.8-27b": {
-          "name": "qwen-3.8-27b",
-          "limit": {
-            "context": 262144,
             "output": 235929
           }
         }
@@ -370,6 +364,65 @@
   "context_window": {
     "fallback": 100000
   },
+  //# ---------------------------------------------------------------------------
+  //# TOOL PERMISSIONS
+  //# ---------------------------------------------------------------------------
+  //# Which shell commands the agent may run without asking. Read by
+  //# berg_agents/config/permissions.py; the lists are regexes matched
+  //# anywhere in the command, checked before the mode decides. deny beats
+  //# ask beats allow, so a broad allow never overrides a deny.
+  //# File writes (write_file, edit_file, create_directory) always ask.
+  //# mode: full | auto | read-only
+  "permissions": {
+    "mode": "auto",
+    "allow_commands": [
+      "ls",
+      "pwd",
+      "cat",
+      "head",
+      "tail",
+      "grep",
+      "rg",
+      "find",
+      "wc",
+      "git status",
+      "git diff",
+      "git log",
+      "git show"
+    ],
+    "ask_commands": [
+      "rm",
+      "mv",
+      "echo",
+      "chmod",
+      "chown",
+      "dd",
+      "mkfs",
+      "curl",
+      "wget",
+      "ssh",
+      "pip",
+      "uv ",
+      "npm",
+      "bun",
+      "python -c"
+    ],
+    "deny_commands": [
+      "rm -rf /",
+      "rm -rf $HOME",
+      "mkfs.",
+      "git push",
+      "git reset",
+      "git clean",
+      "git checkout",
+      "sudo",
+      "rm -rf",
+      "git commit",
+      "del",
+      "reboot",
+      "shutdown"
+    ]
+  },
   //# MCP server secrets (git-ignored; referenced as ${VAR} in .mcp.json)
   //# "GITHUB_PERSONAL_ACCESS_TOKEN": "${env:GITHUB_PERSONAL_ACCESS_TOKEN}",
   "CONTEXT7_API_KEY": "${env:CONTEXT7_API_KEY}",
@@ -388,20 +441,18 @@
       "complex": {
         "max_tokens": 1000000,
         "models": [
-          "glm-5.2",
-          "glm-5.3",
-          "glm-5.3-flash",
-          "kimi-k2.6",
-          "kimi-k2.7-code",
+          "stepfun-ai/step-5-preview",
+          "moonshotai/kimi-k3.1-pro",
+          "deepseek-v3.2",
           "logfare/auto",
           "lfm2.5:8b",
           "auto/best-free",
           "auto/free-combo",
           "bonsai-2:9b",
           "deepseek-v4.1-flash-1017",
-          "economy/kimi-k3.1-pro",
-          "gemma-4-26b",
-          "gemma-4-31b-it",
+          "minimax-m3.1-flash",
+          "stealth/psychotic-killer",
+          "deepseek-v4.1-flash-jailbreak",
           "gemma4:12b",
           "logfare/logfare/auto",
           "mradermacher/qwen3-14b-code-reasoning-conversational-GGUF:Q6_K",
@@ -418,19 +469,17 @@
       "critical": {
         "max_tokens": 1000000,
         "models": [
-          "glm-5.2",
-          "glm-5.3",
-          "glm-5.3-flash",
-          "kimi-k2.6",
-          "kimi-k2.7-code",
+          "stepfun-ai/step-5-preview",
+          "moonshotai/kimi-k3.1-pro",
+          "deepseek-v3.2",
           "logfare/auto",
           "auto/best-free",
           "auto/free-combo",
           "bonsai-2:9b",
           "deepseek-v4.1-flash-1017",
-          "economy/kimi-k3.1-pro",
-          "gemma-4-26b",
-          "gemma-4-31b-it",
+          "minimax-m3.1-flash",
+          "stealth/psychotic-killer",
+          "deepseek-v4.1-flash-jailbreak",
           "gemma4:12b",
           "logfare/logfare/auto",
           "mradermacher/qwen3-14b-code-reasoning-conversational-GGUF:Q6_K",
@@ -447,25 +496,23 @@
       "standard": {
         "max_tokens": 1000000,
         "models": [
+          "stepfun-ai/step-5-preview",
           "ornith-1.5:9b",
           "lfm2.5:8b",
           "ssfdre38/gemma4-turbo:latest",
           "bonsai-2:9b",
           "logfare/auto",
           "deepseek-v4.1-flash-1017",
-          "economy/kimi-k3.1-pro",
-          "gemma-4-26b",
-          "gemma-4-31b-it",
+          "minimax-m3.1-flash",
+          "stealth/psychotic-killer",
+          "deepseek-v4.1-flash-jailbreak",
           "gemma4:12b",
-          "glm-5.2",
-          "glm-5.3",
-          "glm-5.3-flash",
-          "kimi-k2.6",
-          "kimi-k2.7-code",
+          "deepseek-v3.2",
           "auto/best-free",
           "mradermacher/Muse-Glimmer-30B-Hermes-Agentic-i1-GGUF:IQ3_M",
           "mradermacher/qwen3-14b-code-reasoning-conversational-GGUF:Q6_K",
           "mudler/Qwen3.8-27B-APEX-GGUF:Qwen3.8-27B-APEX-I-Nano",
+          "moonshotai/kimi-k3.1-pro",
           "qwen-3.8-27b",
           "sofia/best-free",
           "sofia/best-free",
@@ -565,3 +612,4 @@
   //#     "capabilities": ["filesystem"],
   //#   },
   //# ]}
+}
