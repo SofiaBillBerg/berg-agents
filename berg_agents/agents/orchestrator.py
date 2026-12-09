@@ -6,13 +6,10 @@ one session with the user. It plans; it does not do the work.
 """
 
 from __future__ import annotations
-from pydantic_ai.capabilities import AbstractCapability
-from dataclasses import dataclass
 
 from typing import Any
 
-from berg_agents.coordination import runs
-from pydantic_ai import Tool, AgentToolset
+from pydantic_ai import Tool
 
 #: How to work, in the agent's own words. Ported verbatim from the shape
 #: the TypeScript orchestrator carried, so the two agree while both exist.
@@ -71,81 +68,3 @@ def _tool(
         takes_ctx=True,
         requires_approval=requires_approval,
     )
-
-
-def orchestrator_tools() -> list[Tool]:
-    """The coordination tools the orchestrator answers through.
-
-    They are berg's tools for starting, observing, answering, steering and
-    stopping another agent's run, and they belong to COORDINATION rather
-    than to this agent: every agent carries the capability, and this list is
-    what the orchestrator's profile names.
-
-    :return: The tools, each a plain handler.
-    """
-    return [
-        _tool(
-            "list_agents",
-            "List the agents available to delegate work to. Call "
-            "this before promising an agent exists.",
-            runs.list_agents,
-        ),
-        _tool(
-            "start_agent",
-            "Start an agent's turn as a task of its own. Returns its run "
-            "id, which is the handle for reporting, steering and stopping "
-            "it. Pass the whole task: the agent does not see this "
-            "conversation.",
-            runs.start_agent,
-            # The user's authority releases a real run in the workspace,
-            # so starting one asks the user first.
-            requires_approval=True,
-        ),
-        _tool(
-            "agent_state",
-            "Read what an agent run is doing: pending, working, waiting "
-            "on a decision, or done.",
-            runs.agent_state,
-        ),
-        _tool(
-            "agent_report",
-            "Read what an agent run said and did, from its durable record. "
-            "Use this to report back truthfully.",
-            runs.agent_report,
-        ),
-        _tool(
-            "answer_agent",
-            "Answer an agent run that is waiting on a decision. A steer "
-            "travels with the decision and supersedes what it was about "
-            "to do.",
-            runs.answer_agent,
-            # Approving releases a gate the user put there.
-            requires_approval=True,
-        ),
-        _tool(
-            "steer_agent",
-            "Send the user's instruction to an agent's turn.",
-            runs.steer_agent,
-            requires_approval=True,
-        ),
-        _tool(
-            "stop_agent",
-            "Stop an agent run when the user wants it to stop.",
-            runs.stop_agent,
-            requires_approval=True,
-        )]
-
-
-def _plan_tools(plugin_tools: list[Any] | None) -> dict[str, Any]:
-    """Plugin tools keyed by name, for the staged delegates.
-
-    The one derivation (``plan_tools_from``): a delegate is handed the
-    callables already promoted out of the plugin's tools, and only one of
-    the two shapes carries a ``name``.
-
-    :param plugin_tools: Plugin tools for the workspace role.
-    :return: Name to tool, empty when none.
-    """
-    from berg_agents.tools.workspace_toolset import plan_tools_from
-
-    return plan_tools_from(plugin_tools)

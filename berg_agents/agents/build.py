@@ -681,10 +681,6 @@ def _assemble(
     from berg_agents.capabilities.context_capabilities import (
         build_context_capabilities,
     )
-    from berg_agents.capabilities.delegation import (
-        build_delegation_capabilities,
-    )
-    from berg_agents.capabilities.delegation_gate import DelegationApprovalGate
     from berg_agents.capabilities.runaway_guard import RunawayGuard
     from berg_agents.capabilities.shared_context_tools import SharedContextTools
     from berg_agents.capabilities.tool_search import tool_search_capability
@@ -704,7 +700,6 @@ def _assemble(
     from berg_agents.tools.workspace_toolset import (
         WorkspaceFileSystem,
         WorkspaceToolset,
-        plan_tools_from,
     )
     from pydantic_ai import Agent
     from pydantic_ai.capabilities import (
@@ -762,16 +757,16 @@ def _assemble(
     # Built from the capability's own toolset, so the staged plan_task
     # and the tools the model calls are ONE derivation rather than two
     # that have to be kept in step.
-    plan_tools = plan_tools_from(
-        list(build_plan_toolset(root_dir).tools.values()) or plugin_tools
-    )
+    # plan_tools = plan_tools_from( # TODO: should use the planning capability from berg_agents/plans
+    #     list(build_plan_toolset(root_dir).tools.values()) or plugin_tools
+    # )
     # The staged toolset carries plan_task and run_command; an agent with
     # no store of its own has no plan_task, so it is not built one.
     toolset = (
         WorkspaceToolset.staged(
             root_dir,
             allow_shell=_shell_allowed() if profile.allow_shell else False,
-            plan_tools=plan_tools,
+            # plan_tools=plan_tools, # TODO: should use the planning capability from berg_agents/plans
         )
         if profile.workspace_tools
         else None
@@ -922,7 +917,7 @@ def _assemble(
             # the model supports it, local implementation otherwise.
             # The local side tries the configured web backends in
             # order (settings.web_search_backends, default
-            # ollama → duckduckgo → direct).
+            # duckduckgo → direct).
             *(
                 [
                     # The two web tools as ONE loadable bundle. They
@@ -1100,19 +1095,19 @@ def _assemble(
     # builder - like every other - does not assemble it its own way. The old
     # delegation path below is retired once coordination is verified live;
     # it is the duplicate, not this.
-    agent_kwargs["capabilities"].extend(
-        # durable was the crash-recovery host's flag. Live turns run
-        # in-process under step persistence and the conversation store, so
-        # the durable path is not wired here any more - and a parameter
-        # nobody passes is worse than an absent one.
-        build_delegation_capabilities(
-            plan_tools, agent_models=agent_models, _delegating=profile.name
-        )
-        if profile.delegation
-        and not _delegate_cycle(profile.name)
-        and not inside_delegation
-        else []
-    )
+    # agent_kwargs["capabilities"].extend( # TODO: will be use the real delegation/subagent/coordination capability when written
+    #     # durable was the crash-recovery host's flag. Live turns run
+    #     # in-process under step persistence and the conversation store, so
+    #     # the durable path is not wired here any more - and a parameter
+    #     # nobody passes is worse than an absent one.
+    #     build_delegation_capabilities(
+    #         plan_tools, agent_models=agent_models, _delegating=profile.name
+    #     )
+    #     if profile.delegation
+    #     and not _delegate_cycle(profile.name)
+    #     and not inside_delegation
+    #     else []
+    # )
     # Tool search over the whole inventory: this agent holds the workspace
     # tools, every skill, the MCP servers and the ask-user surface, and a
     # keyword search tool keeps that list from riding every request whole.
@@ -1168,12 +1163,12 @@ def _assemble(
 
     # A delegated implementer's writes are ungated, so the gate is on the
     # delegation itself - the one the staged implement_task carried.
-    agent_kwargs["capabilities"].append(
-        DelegationApprovalGate(
-            enabled=_delegation_gate_enabled(),
-            id="chat-delegation_approval_gate",
-        )
-    )
+    # agent_kwargs["capabilities"].append(  # TODO: will be use the real delegation/subagent/coordination capability when written
+    #     DelegationApprovalGate(
+    #         enabled=_delegation_gate_enabled(),
+    #         id="chat-delegation_approval_gate",
+    #     )
+    # )
     # The model this conversation runs under, answered per request step
     # rather than fixed at build time: a conversation records its choice,
     # and the picker can change it mid-conversation, so the next request
@@ -1358,7 +1353,6 @@ def _spec_capability_types() -> Sequence[type[AbstractCapability[Any]]]:
         # berg's own guards are dataclasses now - see their from_spec
         # class methods for the run-scoped state a spec cannot set and
         # berg still supplies.
-        ("berg_agents.capabilities.delegation_gate", "DelegationApprovalGate"),
         ("berg_agents.capabilities.runaway_guard", "RunawayGuard"),
         ("berg_agents.capabilities.wall_clock_guard", "WallClockGuard"),
         ("berg_agents.capabilities.shared_context_tools", "SharedContextTools"),
@@ -1581,10 +1575,11 @@ def _attach_orchestrator_tools(agent: Any) -> None:
     their descriptions and approval flags are declared where the tools are
     defined - so this adds them to the agent's function toolset directly.
     """
-    from berg_agents.agents.orchestrator import orchestrator_tools
+    # from berg_agents.agents.orchestrator import orchestrator_tools
 
-    for tool in orchestrator_tools():
-        agent._function_toolset.add_tool(tool)
+    # for tool in orchestrator_tools():
+    #    agent._function_toolset.add_tool(tool)
+    # TODO: will be use the real delegation/subagent/coordination capability when written
 
 
 def _build_orchestrator(model_id: str | None, **kwargs: Any) -> Any:
@@ -1608,7 +1603,7 @@ _ORCHESTRATOR = AgentProfile(
     mcp_toolsets=False,
     tool_guardrail=False,
     instructions=ORCHESTRATOR_INSTRUCTIONS,
-    tool_factory=_attach_orchestrator_tools,
+    #  tool_factory=_attach_orchestrator_tools,
     delegation=True,
     capability_authoring=True,
 )

@@ -30,7 +30,7 @@ and ``FinalResultEvent``, one ``TaskProgressEvent`` each.
 ``VercelAIEventStream.handle_event`` is a ``match`` statement with no
 default branch, so those events fall through it silently: the encoder does
 not raise, it simply emits nothing, and a delegated run shows an empty
-``delegate_task`` card. That is why "the encoder accepts these events"
+``start_agent`` card. That is why "the encoder accepts these events"
 proved nothing - accepting and emitting are different things. This module
 is the missing arm of that match.
 
@@ -80,6 +80,8 @@ import logging
 from typing import Any, Literal
 import uuid
 
+# from berg_agents.capabilities.delegation_gate import DELEGATE_TOOL_NAME
+
 logger = logging.getLogger(__name__)
 
 #: Chunk type naming a delegated sub-agent's stream bracket. The client's
@@ -99,8 +101,12 @@ DELEGATION_TASK_ID_KEY = "taskId"
 #: rather than letting the journal show a silent stall.
 DELEGATION_QUESTION_CHUNK_TYPE = "data-delegation-question"
 
-#: The tool name whose calls are delegation brackets.
-DELEGATE_TOOL_NAME = "delegate_task"
+#: The tool name whose calls are delegation brackets: the coordination
+#: tool that starts a peer agent's run, registered in
+#: ``agents/orchestrator.py``. The stream decodes brackets for the tool
+#: the model actually calls, so a name that exists nowhere else leaves a
+#: delegated run streaming with no reader.
+STARTED_AGENT_TOOL_NAME = "start_agent"
 
 #: Task events that open a delegated task's stream.
 _TASK_OPEN_EVENTS = ("TaskAssignedEvent", "TaskStartedEvent")
@@ -239,7 +245,7 @@ def build_delegation_event_stream(sdk_version: Literal[5, 6, 7] = 6) -> Any:  # 
             :param sdk_version: Protocol version this encoder writes.
             """
             super().__init__(sdk_version=sdk_version)
-            # Call ids of the delegate_task calls currently streaming,
+            # Call ids of the start_agent calls currently streaming,
             # innermost last. Pushed when the model emits the call and
             # popped when its result arrives, so a bracket names the call
             # whose task it belongs to.
@@ -321,7 +327,7 @@ def build_delegation_event_stream(sdk_version: Literal[5, 6, 7] = 6) -> Any:  # 
             return isinstance(event, tuple(wanted))
 
         def _track_delegating_call(self, event: Any) -> None:
-            """Keep the stack of delegate_task calls currently streaming.
+            """Keep the stack of start_agent calls currently streaming.
 
             The bracket a delegation emits must name the call that opened
             it, and that call's own event arrives one event earlier in the
@@ -333,22 +339,13 @@ def build_delegation_event_stream(sdk_version: Literal[5, 6, 7] = 6) -> Any:  # 
             if isinstance(event, ToolCallEvent):
                 part = getattr(event, "part", None)
                 name = str(getattr(part, "tool_name", "") or "")
-                if name == DELEGATE_TOOL_NAME:
+                if name == STARTED_AGENT_TOOL_NAME:
                     call_id = str(getattr(part, "tool_call_id", "") or "")
                     if call_id:
                         self._delegating_calls.append(call_id)
             elif isinstance(event, ToolResultEvent):
                 part = getattr(event, "part", None)
                 name = str(getattr(part, "tool_name", "") or "")
-                if name == DELEGATE_TOOL_NAME and self._delegating_calls:
-                    # Remove the specific call when it can be named, else
-                    # the innermost one: a result must always unwind the
-                    # stack, or every later bracket names a dead call.
-                    call_id = str(getattr(part, "tool_call_id", "") or "")
-                    if call_id in self._delegating_calls:
-                        self._delegating_calls.remove(call_id)
-                    else:
-                        self._delegating_calls.pop()
 
         def _bracket_chunk(self, phase: str, event: Any) -> Any:
             """Build one bracket chunk for a delegation's stream.

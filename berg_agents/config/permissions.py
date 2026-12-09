@@ -37,7 +37,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 import logging
-from typing import Any
+from typing import Any, Literal
 
 from pydantic_ai.capabilities import AbstractCapability
 
@@ -91,7 +91,7 @@ class Permissions(AbstractCapability[Any]):
     """
 
     #: Baseline verdict; one of :data:`_MODES`.
-    mode: str = "auto"
+    mode: Literal["full", "auto", "read-only"] = "auto"
     #: Commands allowed without asking (regexes, matched in the command).
     allow_commands: list[str] = dataclass_field(default_factory=list)
     #: Commands that always ask.
@@ -116,7 +116,7 @@ class Permissions(AbstractCapability[Any]):
     @classmethod
     def from_spec(
         cls,
-        mode: str = "auto",
+        mode: Literal["full", "auto", "read-only"] = "auto",
         allow_commands: list[str] | None = None,
         ask_commands: list[str] | None = None,
         deny_commands: list[str] | None = None,

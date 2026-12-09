@@ -555,11 +555,10 @@ class Settings(BaseSettings):
     #: --- Web search/fetch backends ------------------------------------------
     #: Ordered backend names tried by the chat agent's web tools (see
     #: :mod:`berg_agents.capabilities.web_backends`). Known names:
-    #: ``"ollama"`` (Ollama search/fetch index, needs ``OLLAMA_API_KEY``),
     #: ``"duckduckgo"`` (in-process search, no key), ``"direct"``
     #: (plain HTTPS fetch, no key). Unknown names are skipped with a
     #: warning. ``None`` (default) means
-    #: ``["ollama", "duckduckgo", "direct"]`` - each capability only
+    #: ``["duckduckgo", "direct"]`` - each capability only
     #: uses the backends supporting its operation. Maps to
     #: ``BERG_AGENT_WEB_SEARCH_BACKENDS`` (JSON array of strings).
     web_search_backends: list[str] | None = None

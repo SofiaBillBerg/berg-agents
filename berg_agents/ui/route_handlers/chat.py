@@ -1832,7 +1832,7 @@ def register_chat_routes(
           next request, never an interruption.
 
         Multi-step requests stay visible: the model plans first
-        (``plan_task``), then delegates the plan (``delegate_task``), so
+        (``plan_task``), then hands the plan to an agent (``start_agent``), so
         progress, steering points and approvals are streamed rather than
         hidden inside one opaque call.
 

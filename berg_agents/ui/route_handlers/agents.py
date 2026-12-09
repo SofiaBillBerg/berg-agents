@@ -147,6 +147,9 @@ def register_agent_routes(
             # The turn's own builder, so the export cannot drift from what
             # runs - the card's capabilities, this session's plugin set and
             # its workspace root all included.
+            assert session is not None, (
+                "session id is required to export an agent"
+            )
             built = await _build_turn_agent(
                 sessions,
                 session_id=session,

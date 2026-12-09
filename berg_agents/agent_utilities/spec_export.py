@@ -78,7 +78,6 @@ _FLAG_CAPABILITIES: dict[str, tuple[str, bool]] = {
     # ``custom_capability_types``, so a spec CAN declare it, and
     # ``_apply_spec`` drops berg's copy when one does - which is why it is
     # reported in the berg-adds list rather than omitted from both.
-    "delegation_gate": ("DelegationApprovalGate", True),
     "capability_authoring": ("CapabilityCreation", False),
     "reinject_prompt": ("ReinjectSystemPrompt", True),
     "model_retries": ("RetryOnModelErrors", True),
