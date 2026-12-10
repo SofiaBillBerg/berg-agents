@@ -581,6 +581,11 @@ def build_agent(
         model_id,
         cfg=cfg,
         complexity=complexity,
+        # Forwarded, not dropped: this entry point used to accept it and
+        # then never pass it on, so the delegate's build ran with the flag
+        # unset and carried the coordination capability it exists to drop
+        # - a delegation tree with no exit.
+        _inside_delegation=_inside_delegation,
         root_dir=root_dir,
         active_agent=active_agent,
         active_agent_description=active_agent_description,
@@ -654,7 +659,6 @@ def _assemble(
     active_agent = kwargs.get("active_agent")
     active_agent_description = kwargs.get("active_agent_description")
     session_id = kwargs.get("session_id")
-    agent_models = kwargs.get("agent_models")
     instructions = kwargs.get("instructions")
     spec = kwargs.get("spec")
     # An explicit append wins over the profile's own instructions, because
@@ -693,7 +697,7 @@ def _assemble(
     from berg_agents.config.paths import skills_dirs
     from berg_agents.config.settings import get_settings
     from berg_agents.core.shared_context import SharedContext
-    from berg_agents.plans.capability import PlanTools, build_plan_toolset
+    from berg_agents.plans.capability import PlanTools
     from berg_agents.providers.models import resolve_agent_model
     from berg_agents.tools.mcp_toolsets import build_mcp_toolsets
     from berg_agents.tools.tool_spec import specs_from_toolset
@@ -1086,28 +1090,21 @@ def _assemble(
             if profile.capability_authoring
             else []
         )])
-    # Delegation, with task control: the implementer runs as a task the
-    # parent can steer, ask, and stop. It sits beside the staged
-    # delegates on purpose: the hand-rolled
-    # implement_task is retired only once this path is verified live.
-    # Coordination arrives through the registry card, not from here: the card
-    # adds the one Peers capability for whichever agent is built, so this
-    # builder - like every other - does not assemble it its own way. The old
-    # delegation path below is retired once coordination is verified live;
-    # it is the duplicate, not this.
-    # agent_kwargs["capabilities"].extend( # TODO: will be use the real delegation/subagent/coordination capability when written
-    #     # durable was the crash-recovery host's flag. Live turns run
-    #     # in-process under step persistence and the conversation store, so
-    #     # the durable path is not wired here any more - and a parameter
-    #     # nobody passes is worse than an absent one.
-    #     build_delegation_capabilities(
-    #         plan_tools, agent_models=agent_models, _delegating=profile.name
-    #     )
-    #     if profile.delegation
-    #     and not _delegate_cycle(profile.name)
-    #     and not inside_delegation
-    #     else []
-    # )
+    # Coordination: the one surface through which this agent reaches
+    # another, built on subagents_pydantic_ai's SubAgentCapability. Every
+    # agent carries it - coordination is a foundation, not a role - and
+    # whether this profile reaches for it is its own flag. A DELEGATE
+    # never carries it: its build drops the capability, because the
+    # capability compiles its roster by calling this factory, and a
+    # delegate that delegates rebuilds itself without exit.
+    if profile.delegation and not inside_delegation:
+        from berg_agents.coordination.subagents import BergSubAgents
+
+        agent_kwargs["capabilities"].append(
+            BergSubAgents.session_capability(
+                session_id=session_id or "", root_dir=root_dir
+            )
+        )
     # Tool search over the whole inventory: this agent holds the workspace
     # tools, every skill, the MCP servers and the ask-user surface, and a
     # keyword search tool keeps that list from riding every request whole.
@@ -1363,6 +1360,11 @@ def _spec_capability_types() -> Sequence[type[AbstractCapability[Any]]]:
         # library's serialization name so a spec's declaration is the one
         # that lands. See config/permissions.py.
         ("berg_agents.config.permissions", "Permissions"),
+        # berg's own coordination surface, so a spec file can name
+        # BergSubAgents and get the same host decisions berg supplies -
+        # see coordination/subagents.py for why the callables cannot
+        # come from a file.
+        ("berg_agents.coordination.subagents", "BergSubAgents"),
     ):
         try:
             module = __import__(import_path, fromlist=[name])

@@ -69,15 +69,10 @@ _FLAG_CAPABILITIES: dict[str, tuple[str, bool]] = {
     # WallClockGuard needs `limit_seconds`.
     "wall_clock_guard": ("WallClockGuard", False),
     "tool_search": ("ToolSearch", True),
-    # SubAgents cannot be declared: its get_serialization_name() returns
-    # None, the library opting out.
-    "delegation": ("SubAgents", False),
-    # berg's own delegation gate. NOT a profile flag: berg adds it for
-    # every agent, with ``BERG_DELEGATION_GATE`` as the kill switch, so
-    # there is no flag for a profile to turn off. It rides in
-    # ``custom_capability_types``, so a spec CAN declare it, and
-    # ``_apply_spec`` drops berg's copy when one does - which is why it is
-    # reported in the berg-adds list rather than omitted from both.
+    # berg's own coordination surface, a profile flag like the rest: a
+    # delegate carries none, so the flag is the difference between the
+    # coordinator and the peer it coordinates.
+    "delegation": ("BergSubAgents", False),
     "capability_authoring": ("CapabilityCreation", False),
     "reinject_prompt": ("ReinjectSystemPrompt", True),
     "model_retries": ("RetryOnModelErrors", True),

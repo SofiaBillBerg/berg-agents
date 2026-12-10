@@ -31,7 +31,7 @@
       "enabled": true,
       "type": "local",
       "environment": {
-        "MEMORY_FILE_PATH": "${env:MEMORY_FILE_PATH}"
+        "MEMORY_FILE_PATH": "/home/sofiabillberg/code-projects/berg-agents/.memory/memory.jsonl"
       }
     },
     "next-devtools": {

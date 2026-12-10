@@ -50,6 +50,7 @@ import { useServerSessions } from "./sessions";
 import { usePendingSteering } from "./steering";
 import {
   approvalBatchFrom,
+  withPendingApprovals,
   createHitlResponders,
   pendingApprovalsFrom,
   questionBatchFrom} from "./hitl";
@@ -401,6 +402,75 @@ export function useAISDKChat(): UseAISDKChatReturn {
   const pendingApprovals = pendingApprovalsFrom(uiMessages);
   const approvalBatch = approvalBatchFrom(uiMessages);
   const questionBatch = questionBatchFrom(uiMessages);
+  // Converge on the server's truth about what is still parked.
+  //
+  // Every path that rebuilds the message set can drop the
+  // approval-requested part on the floor: the stream replay above all,
+  // which re-reads the journal and yields the call in a pre-park state.
+  // The card the user saw is gone, the run is still waiting on it, and
+  // nothing on screen can answer it - a decision that is still theirs,
+  // invisible. The server's `pending` is the authority, so after any
+  // rebuild the parts are rebuilt from it until they agree.
+  //
+  // Guarded by the derived batch rather than a fetch flag, so a message
+  // set that already carries its cards is never re-set (which would
+  // loop): only a difference from the server's list rewrites it.
+  // The messages are read through a ref, NOT a dependency: depending on
+  // `uiMessages` made the effect re-run - and its cleanup set
+  // `cancelled` - on every render, so the fetch in flight was abandoned
+  // before it could apply anything and the card never came back. A
+  // ref keeps the effect's identity stable while it still reads the
+  // messages the user is looking at.
+  const convergeMessagesRef = useRef<UIMessage[]>(uiMessages);
+  // Written after commit, the way `liveMessagesRef` above is: a ref
+  // assigned during render is what `react-hooks/refs` refuses.
+  useEffect(() => {
+    convergeMessagesRef.current = uiMessages;
+  }, [uiMessages]);
+  useEffect(() => {
+    // Polled rather than run once, because the mismatch it corrects is
+    // created by a stream replay that can land at any moment - and a
+    // run parked with no card stays that way until something looks.
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const check = async () => {
+      const id = sessionIdRef.current;
+      if (!id || cancelled) return schedule();
+      try {
+        const resp = await fetch(
+          `${API_BASE}/api/chat/status?session=${encodeURIComponent(id)}`,
+        );
+        if (resp.ok && !cancelled) {
+          const state = (await resp.json()) as { pending?: unknown };
+          const pending = Array.isArray(state.pending) ? state.pending : [];
+          const messages = convergeMessagesRef.current;
+          if (
+            pending.length > 0 &&
+            approvalBatchFrom(messages).length < pending.length
+          ) {
+            setUIMessages(
+              withPendingApprovals(
+                messages,
+                pending as Parameters<typeof withPendingApprovals>[1],
+              ),
+            );
+          }
+        }
+      } catch {
+        // Unreachable: the next tick tries again rather than leaving
+        // the card missing.
+      }
+      schedule();
+    };
+    const schedule = () => {
+      if (!cancelled) timer = setTimeout(() => void check(), 2000);
+    };
+    void check();
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [sessionIdRef, setUIMessages]);
   // A delegated sub-agent's question. Its own derivation, for the same
   // reason ask_user's is: the part shape lives in one module and the
   // responder is built next to the derivation that feeds it.

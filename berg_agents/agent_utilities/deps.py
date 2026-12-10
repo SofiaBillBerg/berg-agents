@@ -77,3 +77,37 @@ class AgentDeps:
     complexity: str = "standard"
     task_type: str = "generic"
     changes: list[Any] = field(default_factory=list)
+
+    def clone_for_subagent(self, max_depth: int = 0) -> AgentDeps:
+        """The deps a delegated peer runs with.
+
+        ``subagents_pydantic_ai`` calls this once per delegation and
+        requires a NEW instance: a shared one leaks state between peers
+        that run concurrently. Without the method every delegation dies
+        with ``'AgentDeps' object has no attribute 'clone_for_subagent'``
+        - which is what left a spawned team unable to start a single
+        member.
+
+        What crosses is what a peer shares with the run that asked for
+        it: the workspace its file tools bind to, and the model the
+        conversation recorded. ``changes`` starts empty - it is the
+        ground truth for what THIS run wrote, and a peer's writes are
+        its own, not the parent's.
+
+        ``max_depth`` is the remaining nesting budget. Berg does not need
+        it to bound the tree - a delegate is built without the
+        coordination capability at all (``_inside_delegation``), so a peer
+        cannot delegate further by construction rather than by this
+        number.
+
+        :param max_depth: Remaining nesting depth, informational here.
+        :return: A new deps instance for one delegated run.
+        """
+        del max_depth  # bounded by construction; see the docstring
+        return AgentDeps(
+            workspace_root=self.workspace_root,
+            chat_model=self.chat_model,
+            complexity=self.complexity,
+            task_type=self.task_type,
+            changes=[],
+        )

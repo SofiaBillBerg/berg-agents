@@ -248,9 +248,10 @@ def test_the_declarable_list_is_what_a_file_can_declare() -> None:
         assert name in report["declarable"], (
             f"{name} takes arguments a file can name, so it is declarable"
         )
-    # SubAgents and CapabilityCreation can never be declared: the library
-    # opts out of serialization for them, or their arguments are Python.
-    for name in ("SubAgents", "CapabilityCreation"):
+    # CapabilityCreation can never be declared: its arguments are Python.
+    # SubAgents is gone - berg's coordination is BergSubAgents now, which
+    # IS declarable, so it belongs in the list above rather than here.
+    for name in ("CapabilityCreation",):
         assert name not in report["declarable"]
         assert any(name in entry for entry in report["as_kwargs"])
 

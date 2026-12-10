@@ -50,7 +50,6 @@ override the extension points you need, delegate the rest):
 
 from __future__ import annotations
 
-import asyncio
 import dataclasses
 import logging
 from pathlib import Path

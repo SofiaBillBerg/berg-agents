@@ -70,6 +70,157 @@ export interface PendingApproval {
   delegated?: boolean;
 }
 
+/**
+ * Rebuild approval-requested parts the client lost, from the server's
+ * authoritative `pending`.
+ *
+ * The cards were derived from the client's message list alone, so a card
+ * removed client-side - an approval clicked while the resume did not
+ * fire, a tab reloaded mid-park - was gone for good while the run stayed
+ * parked on it: the run waits on `/api/chat/status`'s `pending`, and
+ * nothing ever put that back on screen. The user saw no card and no way
+ * to answer, on a decision that was still theirs to make.
+ *
+ * The server's list wins: for every pending call that the messages do
+ * not already carry as `approval-requested`, one part is appended to the
+ * last assistant message. A run with nothing pending is untouched.
+ *
+ * @param messages - The restored transcript.
+ * @param pending - `/api/chat/status`'s `pending`, one entry per parked
+ *   call with `tool_call_id`, `tool_name`, `args` and `kind`.
+ * @returns The messages, with the parked calls answerable again.
+ */
+export function withPendingApprovals(
+  messages: readonly UIMessage[],
+  pending: readonly Record<string, unknown>[] | null | undefined,
+): UIMessage[] {
+  if (!Array.isArray(pending) || pending.length === 0) {
+    return messages as UIMessage[];
+  }
+  // The last assistant message, whether or not it still has parts. Two
+  // derivations disagree about scope: `pendingApprovalsFrom` scans every
+  // message, `approvalBatchFrom` reads only the LAST assistant message
+  // and breaks there - even when that one is empty. So a card rebuilt
+  // onto the message that holds the tool call is invisible to the
+  // banner, which is exactly what a journal replay produces: the call
+  // sits in an earlier assistant message behind a trailing empty one.
+  // Rebuild onto the message the banner reads.
+  const target = [...messages]
+    .reverse()
+    .find((m) => m.role === "assistant" && Array.isArray(m.parts));
+  if (!target) return messages as UIMessage[];
+
+  const added: Record<string, unknown>[] = [];
+  // Replacements, keyed by call id, applied immutably when the messages
+  // are rebuilt below.
+  const rewrites = new Map<string, Record<string, unknown>>();
+  for (const call of pending) {
+    const id = typeof call.tool_call_id === "string" ? call.tool_call_id : "";
+    // Only an approval is a card. A question is answered with its
+    // rendered result, and re-presenting it as an approval card would
+    // put an Approve button on something that needs an answer.
+    if (!id || call.kind !== "approval") continue;
+
+    let args: unknown = call.args;
+    // The server sends the arguments as a JSON string; a card reads an
+    // object, and a string leaves it showing a quoted blob.
+    if (typeof args === "string") {
+      try {
+        args = JSON.parse(args);
+      } catch {
+        args = undefined;
+      }
+    }
+
+    // Dedupe by id alone is not enough, and was the bug: the part is
+    // usually ALREADY there, in the state the server last streamed -
+    // `input-available`, a call that has not parked yet. Skipping it by
+    // id left the call exactly as invisible as a missing part, which is
+    // the failure this exists to end. Such a part is PROMOTED to
+    // `approval-requested`, the state a card reads.
+    const existing = target.parts.find(
+      (p) =>
+        typeof p === "object" &&
+        p !== null &&
+        (p as { toolCallId?: unknown }).toolCallId === id,
+    ) as Record<string, unknown> | undefined;
+
+    if (existing) {
+      const state = existing.state;
+      // A decided or completed call is not re-opened: the server would
+      // not list it as pending, so this guards a stale payload rather
+      // than a real case.
+      if (state === "approval-responded") continue;
+      if (String(state).startsWith("output-")) continue;
+      // The state is only half of what a card reads. A journal replay
+      // yields the call in the right state with NO `approval` object,
+      // because the approval identity is the client's, not the journal's
+      // - and both derivations skip a part without `approval.id`. So the
+      // id is backfilled whether or not the state needed promoting.
+      const needsState = state !== "approval-requested";
+      const hasId =
+        typeof (existing.approval as { id?: unknown } | undefined)?.id ===
+        "string";
+      const needsInput = existing.input == null && args != null;
+      if (!needsState && hasId && !needsInput) continue;
+      // REPLACED, never mutated: the SDK freezes the messages it hands
+      // out, and writing to a frozen part throws in strict mode - which
+      // the caller's catch then swallows, leaving the card exactly as
+      // missing as it was before.
+      rewrites.set(id, {
+        ...existing,
+        ...(needsState ? { state: "approval-requested" } : {}),
+        ...(hasId ? {} : { approval: { id } }),
+        ...(needsInput ? { input: args } : {})});
+      continue;
+    }
+
+    const name =
+      typeof call.tool_name === "string" && call.tool_name
+        ? call.tool_name
+        : "tool";
+    added.push({
+      type: `tool-${name}`,
+      toolCallId: id,
+      toolName: name,
+      state: "approval-requested",
+      approval: { id },
+      input: args});
+  }
+
+  const parts =
+    rewrites.size > 0
+      ? target.parts.map((p) => {
+          const callId = (p as { toolCallId?: unknown }).toolCallId;
+          const rewrite =
+            typeof callId === "string" ? rewrites.get(callId) : undefined;
+          return (rewrite ?? p) as unknown as UIMessage["parts"][number];
+        })
+      : [...target.parts, ...added];
+  if (rewrites.size === 0 && added.length === 0) {
+    return messages as UIMessage[];
+  }
+
+  // The same call MOVES here; it is not copied. A journal replay leaves
+  // the tool part in an earlier assistant message behind a trailing one,
+  // and `approvalBatchFrom` reads only the last - so the card has to be
+  // on that one. Leaving the original in place as well produced two parts
+  // for one call: the answer marked the one the card rendered from, the
+  // other stayed `approval-requested`, `waiting` never reached zero, and
+  // the resume never fired. The user's approve was silently dropped.
+  const moved = new Set([
+    ...[...rewrites.keys()],
+    ...added.map((p) => String(p.toolCallId))]);
+  return messages.map((m) => {
+    if (m === target) return { ...m, parts };
+    if (!Array.isArray(m.parts)) return m;
+    const kept = m.parts.filter(
+      (p) => !moved.has(String((p as { toolCallId?: unknown }).toolCallId)),
+    );
+    return kept.length === m.parts.length ? m : { ...m, parts: kept };
+  }) as UIMessage[];
+}
+
 export function pendingApprovalsFrom(
   messages: readonly UIMessage[],
 ): PendingApproval[] {

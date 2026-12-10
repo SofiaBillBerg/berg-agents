@@ -440,11 +440,11 @@
     "models": {
       "complex": {
         "max_tokens": 1000000,
-        "models": [
+        "models": [          "logfare/auto",
+
           "stepfun-ai/step-5-preview",
           "moonshotai/kimi-k3.1-pro",
           "deepseek-v3.2",
-          "logfare/auto",
           "lfm2.5:8b",
           "auto/best-free",
           "auto/free-combo",
@@ -496,8 +496,9 @@
       "standard": {
         "max_tokens": 1000000,
         "models": [
-          "stepfun-ai/step-5-preview",
           "ornith-1.5:9b",
+                    "stepfun-ai/step-5-preview",
+
           "lfm2.5:8b",
           "ssfdre38/gemma4-turbo:latest",
           "bonsai-2:9b",

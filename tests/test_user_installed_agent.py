@@ -278,8 +278,8 @@ capabilities:
     limit: 9
 - WallClockGuard:
     limit_seconds: 45
-- DelegationApprovalGate:
-    enabled: false
+- BergSubAgents:
+    max_nesting_depth: 2
 """
 
 
@@ -300,7 +300,7 @@ agent = build_agent('mine')
 selected = {}
 for c in agent.root_capability.capabilities:
     name = type(c).__name__
-    if name in ('RunawayGuard', 'WallClockGuard', 'DelegationApprovalGate'):
+    if name in ('RunawayGuard', 'WallClockGuard', 'BergSubAgents'):
         selected[name] = c
 out = {
     'built': type(agent).__name__,
@@ -310,8 +310,8 @@ out = {
     if 'RunawayGuard' in selected else None,
     'limit_seconds': selected['WallClockGuard'].limit_seconds
     if 'WallClockGuard' in selected else None,
-    'gate_enabled': selected['DelegationApprovalGate'].enabled
-    if 'DelegationApprovalGate' in selected else None,
+    'max_nesting_depth': selected['BergSubAgents'].max_nesting_depth
+    if 'BergSubAgents' in selected else None,
     # Exactly one of each: berg's own copy must yield, not duplicate.
     'counts': {n: 1 for n in ()}}
 counts = {}
@@ -346,7 +346,7 @@ def test_a_spec_declaring_bergs_own_guards_builds(tmp_path: Path) -> None:
     """
     out = _probe_guard_spec(tmp_path)
     assert out["built"] == "Agent"
-    for name in ("RunawayGuard", "WallClockGuard", "DelegationApprovalGate"):
+    for name in ("RunawayGuard", "WallClockGuard", "BergSubAgents"):
         assert out["counts"].get(name) == 1, (
             f"{name} count: {out['counts'].get(name)}"
         )
@@ -356,7 +356,7 @@ def test_a_spec_declaring_bergs_own_guards_builds(tmp_path: Path) -> None:
     # than berg's default.
     assert out["limit"] == 9
     assert out["limit_seconds"] == pytest.approx(45.0)
-    assert out["gate_enabled"] is False
+    assert out["max_nesting_depth"] == 2
 
 
 def test_the_suite_runs_from_any_directory() -> None:

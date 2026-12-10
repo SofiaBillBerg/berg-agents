@@ -142,7 +142,4 @@ w*.txt
 /scripts/verify.py
 /skylos.json
 /analysis/
-/.berg-agents/
-!/.berg-agents/bergagents.jsonc
-
-!/.berg-agents/mcp.json
+/.berg-agents/**/
