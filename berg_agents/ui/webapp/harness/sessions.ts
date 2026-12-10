@@ -40,6 +40,7 @@ import type { MutableRefObject } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { sanitizeHistory } from "./history";
+import { withPendingApprovals } from "./hitl";
 import {
   forgetStoredSessionId,
   readStoredSessionId,
@@ -118,6 +119,11 @@ export function useServerSessions(deps: UseServerSessionsDeps): ServerSessions {
     async (msgs: unknown[], sessionId?: string | null) => {
       if (!Array.isArray(msgs)) return;
       let paused = false;
+      // The server's authoritative list of parked calls, when the run is
+      // live on one. Cards are rebuilt from it: a card the client dropped
+      // - an approval clicked while the resume did not fire - would
+      // otherwise leave the run parked with nothing answerable on screen.
+      let parkedCalls: unknown = null;
       if (sessionId) {
         try {
           const resp = await fetch(
@@ -139,13 +145,31 @@ export function useServerSessions(deps: UseServerSessionsDeps): ServerSessions {
             paused =
               state?.live === true &&
               (state?.state === "waiting" || state?.state === "running");
+            // The parked calls themselves, re-presented as cards. The
+            // client derived cards from its own message list alone, so
+            // one removed client-side - an approval clicked while the
+            // resume did not fire - left the run parked with no card
+            // and no way to answer. The server's list is the authority
+            // on what is still waiting.
+            parkedCalls = state?.pending;
           }
         } catch {
           // Status unreachable: fall back to the conservative
           // "no live run" assumption rather than blocking restore.
         }
       }
-      const clean = sanitizeHistory(msgs, paused) as unknown as Array<{
+      // The parked calls are rebuilt BEFORE the sanitizer, not after: with
+      // `paused` false the sanitizer rewrites an approval-requested part
+      // to `output-denied`, which is a terminal state nothing downstream
+      // reopens - so a rebuild applied afterwards can only ever see a
+      // call that already looks decided. Rebuilding first means the
+      // server's authoritative `pending` is what the sanitizer is asked
+      // to preserve.
+      const restored = withPendingApprovals(
+        msgs as UIMessage[],
+        parkedCalls as Parameters<typeof withPendingApprovals>[1],
+      );
+      const clean = sanitizeHistory(restored, paused) as unknown as Array<{
         id?: unknown;
       }>;
       const seen = new Set<string>();
