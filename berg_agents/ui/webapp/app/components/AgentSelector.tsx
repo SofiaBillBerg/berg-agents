@@ -45,6 +45,12 @@ import {
   fetchAgents,
   storeActiveAgent} from "@/lib/backendCatalog";
 import { useSessionSelection } from "@/app/hooks/useSessionSelection";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue} from "@/components/ui/select";
 
 /** AgentSelector - header control for the active agent. */
 export default function AgentSelector({
@@ -99,36 +105,30 @@ export default function AgentSelector({
   };
 
   return (
-    <select
+    <Select
       aria-label="Active agent"
-      className="rounded-md border border-border bg-background px-2 py-1 text-sm"
+      className="sm"
+
       id="active-agent"
       name="active-agent"
-      title={
-        active
-          ? `Active agent: ${active} - next message routes to it`
-          : "General"
-      }
+      placeholder="Default chat agent"
       value={shown}
-      onChange={(e) => onChange(e.target.value)}
+      onSelectionChange={(key) => onChange(String(key ?? ""))}
     >
-      <option value="">Default chat agent</option>
-      {agents.map((a) => (
-        <option
-          key={a.name}
-          // A native option cannot hold a nested tooltip, so the
-          // description rides the option's own title: the picker is one
-          // line wide and the description is not.
-          title={`${a.name} — ${a.description || "no description"}`}
-          value={a.name}
-        >
-          {a.name}
-          {/* A user's own agent is marked as theirs in the picker too,
-              not only in the drawer - the two lists should not disagree
-              about which agents are whose. */}
-          {a.source === "spec" ? " (yours)" : ""}
-        </option>
-      ))}
-    </select>
+      <SelectTrigger className="h-8 text-xs" size={"sm"}>
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {agents.map((a) => (
+          <SelectItem key={a.name} value={a.name}>
+            {a.name}
+            {/* A user's own agent is marked as theirs in the picker too,
+                not only in the drawer - the two lists should not disagree
+                about which agents are whose. */}
+            {a.source === "spec" ? " (yours)" : ""}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
   );
 }

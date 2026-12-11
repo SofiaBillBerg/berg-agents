@@ -43,7 +43,6 @@ import {
 import useSWR from "swr";
 
 import { MarkdownRenderer } from "./MarkdownRenderer.tsx";
-import DelegationTaskControls from "./DelegationTaskControls.tsx";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -724,11 +723,6 @@ function ToolTrace({
               isAnimating={isAnimating}
               pluginTools={pluginTools}
             />
-          )}
-          {/* Steering and stopping that task, while it is still running:
-              the controls sit with the work they act on, not the chrome. */}
-          {call.delegatedTask && (
-            <DelegationTaskControls task={call.delegatedTask} />
           )}
         </div>
       ))}

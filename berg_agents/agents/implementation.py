@@ -41,7 +41,7 @@ from berg_agents.agent_utilities.deps import AgentDeps, FileChange
 from berg_agents.capabilities.registry import ToolCatalog
 from berg_agents.config.settings import TOOL_SELECTION_BLOCK
 from berg_agents.providers.models import resolve_model_string
-from berg_agents.providers.tiers import model_for_complexity
+from berg_agents.providers.tiers import model_from_pool
 from pydantic import BaseModel
 from pydantic_ai import RunContext
 from pydantic_ai_harness.file_system import FileEditedEvent, FileWrittenEvent
@@ -305,7 +305,7 @@ def resolve_implementation_model(
     """
     # Complexity maps directly onto its model; None selects the
     # configured default model via the resolver.
-    model_id = model_for_complexity(complexity, cfg)
+    model_id = model_from_pool(complexity, cfg)
     return resolve_model_string(model_id, cfg)
 
 

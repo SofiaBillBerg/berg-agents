@@ -53,6 +53,7 @@ from berg_agents.core.interface import RiskLevel, TaskComplexity
 from pydantic import BaseModel
 from pydantic import Field as PydField
 from pydantic_ai import RunContext
+from pydantic_deep import DeepAgentDeps
 
 logger = logging.getLogger(__name__)
 
@@ -110,12 +111,13 @@ LOW_CONFIDENCE_THRESHOLD = 0.6
 
 
 @dataclass
-class GuardianDeps:
+class GuardianDeps(DeepAgentDeps):
     """Dependency bundle injected into the Guardian agent.
 
     Carries the HITL task-type gates so deployments can
     override them (e.g. from ``hitl_rules`` configuration)
-    without touching module constants.
+    without touching module constants. DeepAgentDeps is the base so a
+    deep-agent-built Guardian satisfies the framework's always-on hooks.
     """
 
     auto_execute: list[str] = dc_field(

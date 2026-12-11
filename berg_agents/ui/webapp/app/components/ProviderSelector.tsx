@@ -234,7 +234,7 @@ export function ProviderSelector({
           }
         }}
       >
-        <SelectTrigger className="h-8 text-xs">
+        <SelectTrigger className="h-8 text-xs" size={"sm"}>
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
