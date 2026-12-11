@@ -39,6 +39,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from berg_agents.config.paths import project_root
+from pydantic_deep import DeepAgentDeps
 
 
 @dataclass
@@ -55,8 +56,18 @@ class FileChange:
 
 
 @dataclass
-class AgentDeps:
+class AgentDeps(DeepAgentDeps):
     """Dependencies injected into every agent run in the tree.
+
+    DeepAgentDeps is the BASE, not a parallel deps object: pydantic-deep's
+    always-on ``_PendingUploads`` capability calls ``deps.write_uploads``
+    at the start of every run, and a deep agent built with berg's own deps
+    otherwise fails with ``AttributeError`` before the model is called.
+    Inheriting satisfies that contract without a shim, and with no uploads
+    queued ``write_uploads`` returns immediately. Berg's own fields below
+    are additive - the workspace root, the conversation's model pick, the
+    complexity tier and the file-change ledger are still the ground truth
+    this tree runs on.
 
     Attributes:
         workspace_root: Workspace directory file tools are bound to.
@@ -104,9 +115,13 @@ class AgentDeps:
         :return: A new deps instance for one delegated run.
         """
         del max_depth  # bounded by construction; see the docstring
+        # ``chat_model`` is deliberately not forwarded. It is the
+        # parent conversation's choice, and a peer is its own agent with
+        # its own model from the config's complexity tiers. A peer
+        # that should run on something else is built that way (the
+        # naming call names it, or its profile's tier does).
         return AgentDeps(
             workspace_root=self.workspace_root,
-            chat_model=self.chat_model,
             complexity=self.complexity,
             task_type=self.task_type,
             changes=[],

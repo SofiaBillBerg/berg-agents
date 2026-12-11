@@ -273,6 +273,17 @@ def resolve_model_instance(
     # falsy-means-default contract of resolve_model.
     key = model_id if model_id and model_id.strip() else None
 
+    # The genai-prices snapshot, loaded once at model construction so the
+    # one-time cost never lands on the event loop. pydantic-ai's own cost
+    # accounting, context-window lookup and usage limits all read it, so
+    # loading it here is what makes those work for berg's models too.
+    # ruff: ignore[import-private-name] - the loader is pydantic-ai's own
+    # public-API gap: it exists so a host can warm the snapshot at model
+    # construction, which is exactly what berg does here.
+    from pydantic_ai._genai_prices import preload_pricing_data
+
+    preload_pricing_data()
+
     # Single source of truth, shared with the string form.
     resolved = resolve_model(key, cfg)
 

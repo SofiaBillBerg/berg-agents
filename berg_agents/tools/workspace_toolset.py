@@ -42,10 +42,9 @@ override the extension points you need, delegate the rest):
 - Dynamic membership: ``read_only`` / ``allow_shell`` constructor flags
   select the registered subset per deployment, and ``call_tool`` is
   the single audit/logging switch for every invocation.
-- The two tools berg still owns alongside it: ``plan_task`` (the
-  staged delegate that writes the plan into the session's todo list)
-  and the ``run_command`` bridge - berg's one shell function until the
-  Shell capability replaces it.
+- The one tool berg still owns alongside it: the ``run_command``
+  bridge - berg's one shell function until the Shell capability replaces
+  it.
 """
 
 from __future__ import annotations
@@ -210,12 +209,12 @@ Workspace tools (toolset `workspace`) - how to work the filesystem:
 - read_file answers with line numbers and a content hash, and writes
   return the new hash. Pass expected_hash to a write when you read the
   file earlier and must not overwrite a change made since.
-- COMPLEX work (multistep plans, refactors, research) starts with
-  plan_task, which writes the plan into this session's todo list (the
-  plan panel the user can see and edit). Then read it back with
-  list_todos and hand its steps to the implementation agent with
-  start_agent; the user approves that start, and the work streams
-  inside its own card so progress stays visible.
+- COMPLEX work (multistep plans, refactors, research) starts with the plan
+  tools, which write the plan into this session's plan panel (the panel
+  the user can see and edit), read it back with the plan tools, and hand
+  its steps to a peer with task(description, subagent_type). The user
+  approves a peer's start, and the peer's work streams inside its own
+  bracket so progress stays visible.
 - The todo list IS the plan. If the user edits it, that edited version
   is what you hand to the delegate — never re-plan over their changes.
   Use the todo tools to update it (add_subtask, complete_todo) instead
@@ -315,8 +314,8 @@ class WorkspaceToolset(WrapperToolset[None]):
     emit capability events, which only a capability may contribute).
     What remains here is what berg still owns: the ``run_command``
     bridge — the one shell function until the Shell capability lands —
-    and the staged ``plan_task`` delegate, plus the stable toolset id,
-    the usage instructions, and the audited call path over both.
+    plus the stable toolset id, the usage instructions, and the audited
+    call path over it.
 
     A dataclass, not a bespoke ``__init__``: the durable machinery swaps
     the wrapped toolset through ``dataclasses.replace``, which needs the
@@ -425,8 +424,8 @@ class WorkspaceToolset(WrapperToolset[None]):
         """Audit-log every staged-tool invocation, then run it.
 
         The single audit switch for the tools berg still owns here
-        (``run_command`` bridge, ``plan_task``); the file tools are
-        audited by the harness's own events on the capability side.
+        (the ``run_command`` bridge); the file tools are audited by the
+        harness's own events on the capability side.
 
         :param name: The tool to run.
         :param tool_args: Its arguments.

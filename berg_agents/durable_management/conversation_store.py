@@ -442,27 +442,31 @@ class SessionStore:
     async def name(
         self, *, source: SessionSummary, title: str, subtitle: str
     ) -> SessionSummary:
-        """Rename a session (and set its subtitle), CAS-guarded."""
+        """Rename a session (and set its subtitle), CAS-guarded.
+
+        ``write_details``, not ``write_record``: the store's UPDATE branch
+        writes revision, head, scope and the record blob but not the
+        ``title`` column the reader answers from - so a rename through
+        ``write_record`` returned the new title and then read back the old
+        one. That is the rename button saving and then losing the title.
+        """
         record = await self._store.read_record(source.id)
         if record is None:
             raise LookupError(source.id)
-        record = dataclasses.replace(
-            record,
-            title=title,
-            metadata=_metadata_for(
-                source,
-                record.metadata.get("message_count", 0)
-                if isinstance(record.metadata, dict)
-                else 0,
-                record.updated_at,
-                subtitle=subtitle,
-            ),
-            updated_at=datetime.now(UTC),
+        metadata = _metadata_for(
+            source,
+            record.metadata.get("message_count", 0)
+            if isinstance(record.metadata, dict)
+            else 0,
+            record.updated_at,
+            subtitle=subtitle,
         )
-        await self._store.write_record(
-            record, new_entries=(), expected_revision=str(record.revision)
+        written = await self._store.write_details(
+            source.id,
+            {"title": title, "metadata": metadata},
+            expected_revision=str(record.revision),
         )
-        return _summary_from_record(record)
+        return _summary_from_record(written)
 
     async def select(
         self,

@@ -1,32 +1,20 @@
 """The one entry point for building an agent.
 
-`build_agent` used to be five functions - `build_chat_agent`,
-`build_planner_agent`, `build_implementation_agent`,
-`build_guardian_agent`, `build_orchestrator_agent` - each assembling the
-same skeleton in its own way, with signatures that had drifted apart. Five
-body copies for one concept, and the drift already cost a turn: the moment
-the turn path had to pass a session id to a non-chat builder, it raised
-`TypeError: unexpected keyword argument`.
-
 This is the one call. It names an agent, and a user-installed agent is as
 valid as a built-in one: both are assembled the same way, so "reviewer.yaml
 the user wrote" and "general, which berg ships" reach the model, the tools
 and the prompt through one path.
 
-`"general"` is the DEFAULT, not a special case. It is the generalist entry
+`"general"` is the default. It is the generalist entry
 in the roster, the agent used when the user has not chosen a specific one -
 which is why the parameter defaults to it rather than to nothing.
-
-Step one of the consolidation, deliberately: this dispatches to the existing
-builders and changes no behaviour. Each agent's duplicated skeleton is then
-absorbed into this one function, one agent at a time, with its builder
-deleted as its behaviour is covered.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 import dataclasses
+from datetime import UTC
 import logging
 import os
 from pathlib import Path
@@ -50,6 +38,7 @@ from berg_agents.agents.planner import (
 )
 from berg_agents.agents.planner import PLANNER_COMPLEXITY, PlannerDeps
 from pydantic_ai.capabilities import AbstractCapability
+from pydantic_ai_harness import AnnounceCurrentTime, ReportStaleFiles
 
 #: The agent used when nothing specific is chosen: the generalist, which
 #: talks with the user and calls on the others. An ordinary roster entry, so
@@ -130,7 +119,7 @@ def _caching_options() -> dict[str, Any]:
         from berg_agents.config.settings import get_settings
 
         block = get_settings().model_dump().get("caching")
-    except Exception:  # ruff: ignore[blind-except] - logged below
+    except Exception:  # ruff: ignore[catch-exception-or-base-exception] - logged below
         return {}
     if not isinstance(block, dict):
         return {}
@@ -195,11 +184,60 @@ def _defer_flag(name: str) -> bool:
 
         block = get_settings().model_dump().get("defer_capabilities")
         configured = dict(block).get(name) if isinstance(block, dict) else None
-    except Exception:  # ruff: ignore[blind-except] - default is the answer
+    except Exception:  # ruff: ignore[catch-exception-or-base-exception] - default is the answer
         configured = None
     if configured is None:
         return _DEFER_DEFAULTS[name]
     return bool(configured)
+
+
+def _checkpoint_capability(root_dir: str) -> list[Any]:
+    """The conversation checkpointer, when the config asks for one.
+
+    ``CheckpointMiddleware`` is an ``AbstractCapability``, so it rides
+    berg's own capability list - and its store is berg's Postgres, beside
+    step persistence and the conversation store
+    (:mod:`berg_agents.durable_management.checkpoints`). One block, read
+    the way the other optional blocks are::
+
+        "checkpoints": {
+          "enabled": true,
+          "frequency": "every_tool",
+          "max_checkpoints": 20
+        }
+
+    OFF unless the config says otherwise, on evidence rather than
+    preference: ``every_tool`` writes a full message-history snapshot to
+    Postgres after every tool call of every turn, and that is a cost the
+    user opts into rather than one berg assumes on their behalf. The
+    rewind tools themselves (``save_checkpoint``, ``list_checkpoints``,
+    ``rewind_to``) come from the library's ``CheckpointToolset``, which
+    berg does not attach - an auto-saved checkpoint with no tool to name
+    one is a snapshot nothing can ask for yet.
+
+    :param root_dir: Workspace root the project resolves from.
+    :return: The capability, or empty when checkpoints are off.
+    """
+    try:
+        from berg_agents.config.settings import get_settings
+
+        block = get_settings().model_dump().get("checkpoints")
+    except Exception:  # ruff: ignore[catch-exception-or-base-exception] - off is the answer
+        return []
+    if not isinstance(block, dict) or not block.get("enabled"):
+        return []
+    from berg_agents.durable_management.checkpoints import checkpoint_capability
+
+    frequency = str(block.get("frequency") or "every_tool")
+    try:
+        max_checkpoints = int(block.get("max_checkpoints") or 20)
+    except (TypeError, ValueError):
+        max_checkpoints = 20
+    return [
+        checkpoint_capability(
+            root_dir, frequency=frequency, max_checkpoints=max_checkpoints
+        )
+    ]
 
 
 #: The catalog line for the web bundle. This is the ONLY thing the model
@@ -224,7 +262,7 @@ def _defer_web_tools() -> bool:
 def _defer_plan_tools() -> bool:
     """Whether the plan bundle loads on demand.
 
-    ALWAYS available by default. The plan store is what makes berg berg,
+    Always available by default. The plan store is what makes berg berg,
     and a model that has to discover it first tends not to: the turn
     then reads as an agent that never planned, which is the whole failure
     this must not create. Deferring is opt-in for someone who wants the
@@ -270,7 +308,7 @@ def _defer_toolsets() -> bool:
         from berg_agents.config.settings import get_settings
 
         block = get_settings().model_dump().get("defer_toolsets")
-    except Exception:  # ruff: ignore[blind-except] - logged below
+    except Exception:  # ruff: ignore[catch-exception-or-base-exception] - logged below
         return True
     if block is None:
         # Default OFF: the plan and shared-context tools are ALWAYS
@@ -321,20 +359,15 @@ def _select_conversation_model(context: Any) -> Any:
     from berg_agents.providers.models import resolve_model_instance
 
     picked = str(getattr(context.deps, "chat_model", "") or "")
-    return resolve_model_instance(picked)
-
-    # NOTE: reason-based routing is OFF. It was wired here briefly and
-    # reverted the same day: it graded a turn from `task_type`, which the
-    # chat path never sets beyond "generic", so an unpicked turn was moved
-    # off its configured default onto a larger tier on the strength of no
-    # evidence at all — the opposite of the resource-efficiency it exists
-    # for. The mechanism for it is still an OPEN choice (`notes/tooling-
-    # and-router.md` §3.1 lists a small classifier such as LLMRouter U-Lab
-    # or liteLLM as *an optional* option, with RL + history + config for
-    # users without the compute) — nothing here presumes which one, and
-    # nothing routes until Sofia has decided. The experiment that
-    # established what a grade needs is `providers/routing.py`, kept
-    # un-wired for exactly that reason.
+    if picked:
+        return resolve_model_instance(picked)
+    # No choice on this run, so the agent keeps the model it was built
+    # with - the tier model its own profile resolved, or the one the
+    # caller named. Collapsing an empty choice to the configured default
+    # flattened every agent onto one model, so a peer could never reach
+    # the advanced model its complexity tier is configured for.
+    return context.model
+    
 
 
 def _delegation_gate_enabled() -> bool:
@@ -408,7 +441,7 @@ def disabled_skills() -> list[str]:
 class AgentProfile:
     """What one agent genuinely contributes to the shared assembly.
 
-    Everything here is a REAL difference between agents, and everything not
+    Everything here is a what difference between agents, and everything not
     here is shared: the model and its request options, the prompt's
     operational blocks, the file and workspace tools, and berg's capability
     list were being repeated in five bodies. That is what this removes.
@@ -456,8 +489,7 @@ class AgentProfile:
     allow_shell: bool = True
     #: The remaining berg capabilities, each off for an agent whose job is
     #: narrow enough that the capability would be noise. Default on: they
-    #: are the BASE, and Sofia's later work restricts per agent from it
-    #: rather than re-deriving what each agent needs.
+    #: are the base
     web_tools: bool = True
     context_capabilities: bool = True
     skills: bool = True
@@ -471,6 +503,176 @@ class AgentProfile:
     #: keeps this agent's own system prompt at their head.
     reinject_prompt: bool = False
     model_retries: bool = True
+
+
+def _deep_agent_for_one_path(
+    agent_kwargs: dict[str, Any],
+    *,
+    profile: Any,
+    session_id: str | None,
+    root_dir: str,
+    inside_delegation: bool = False,
+) -> Any:
+    """Build ANY berg agent through pydantic-deep's entry point.
+
+    One call gives the agent the subagent engine, the team surface and the
+    checkpoint tools wired by the library itself: a team member is a
+    registered subagent, so it has something to run, and both surfaces
+    share one registry and task manager. Berg keeps only the host pieces
+    that the entry point cannot express - its deps, its model, its prompt,
+    its capabilities, its file tools, the approval gate, the Postgres
+    message bus, and the peer factory that builds a full berg agent.
+
+    The deep agent's own todo, plan, filesystem, memory, skills, monitor,
+    history, context-manager and thinking bundles stay OFF: berg has its
+    own plans, shared context, workspace tools, compaction chain, guards
+    and tool search. Checkpointing rides berg's own
+    ``CheckpointMiddleware`` capability, so it is not enabled here a
+    second time.
+
+    :param agent_kwargs: The assembly's already-enumerated constructor
+        arguments - every key is one the constructor names.
+    :param profile: The agent profile, for its two retry budgets.
+    :param session_id: The session this agent runs as.
+    :param root_dir: Workspace root the project resolves from.
+    :return: The configured deep agent.
+    """
+    from berg_agents.coordination.bus import BergMessageBus
+    from berg_agents.coordination.subagents import (
+        berg_default_model,
+        berg_model_ids,
+        peer_factory,
+        register_roster,
+        remember_task_manager,
+        shared_registry,
+    )
+    from pydantic_deep import create_deep_agent
+    from subagents_pydantic_ai.factory import create_agent_factory_toolset
+
+    # One construction path, per-profile flags. A coordinating agent gets
+    # the subagent engine and teams; a peer or a narrow agent gets neither.
+    # That is what the flags are for - not a second Agent(...) branch.
+    coordinating = profile.delegation and not inside_delegation
+    # The native console replaces berg's file tools only on the
+    # coordinating path. Other agents keep berg's WorkspaceFileSystem and
+    # their own event-handler ledger - nothing is removed from them.
+    native_console = not profile.read_only and profile.workspace_tools
+
+    registry = shared_registry()
+    if coordinating:
+        # Berg's whole roster as peers, in the one registry both
+        # coordination surfaces read from.
+        register_roster(session_id or "", root_dir)
+    factory = peer_factory(session_id or "", root_dir)
+    toolsets = list(agent_kwargs.get("toolsets") or [])
+    if coordinating:
+        # The deep agent's subagent toolset runs in task-only mode, so it
+        # does not expose create_agent. The separate factory toolset does -
+        # and it shares the registry, so an agent created at runtime is
+        # immediately addressable by task() and by team members.
+        toolsets.append(
+            create_agent_factory_toolset(
+                registry=registry,
+                allowed_models=berg_model_ids() or None,
+                default_model=berg_default_model() or None,
+                default_agent_factory=factory,
+                id="berg-agent-factory",
+            )
+        )
+
+    # Switch the workspace, do not remove it. Berg already built a real
+    # LocalWorkspace for this run - file tools, commands, plans, memory and
+    # uploads all resolve against it. Hand that exact capability to the
+    # deep agent as its workspace, instead of letting it default to an
+    # in-memory StateWorkspace or disabling it with False. It is removed
+    # from the ordinary capability list only so it is attached once: two
+    # capabilities that both select a workspace for a run are refused by
+    # pydantic-ai ("for_run changed the workspace this run selected").
+    from pydantic_ai.capabilities import LocalWorkspace
+
+    capabilities = list(agent_kwargs.get("capabilities") or [])
+    workspace = next(
+        (c for c in capabilities if isinstance(c, LocalWorkspace)), None
+    )
+    if workspace is not None:
+        capabilities.remove(workspace)
+    # The deep agent's console toolset owns the file tools now. Berg's
+    # WorkspaceFileSystem would define read_file/write_file again, and
+    # CombinedToolset refuses duplicate names. Its changes ledger lives in
+    # the implementation agent's event handlers, not here, so nothing is
+    # lost by removing it from the coordinating agent.
+    from berg_agents.tools.workspace_toolset import WorkspaceFileSystem
+
+    if native_console:
+        capabilities = [
+            c for c in capabilities if not isinstance(c, WorkspaceFileSystem)
+        ]
+
+    agent = create_deep_agent(
+        model=agent_kwargs["model"],
+        deps_type=agent_kwargs["deps_type"],
+        instructions=agent_kwargs.get("system_prompt"),
+        output_type=agent_kwargs.get("output_type"),
+        model_settings=agent_kwargs.get("model_settings"),
+        tool_timeout=agent_kwargs.get("tool_timeout"),
+        tools=list(agent_kwargs.get("tools") or []),
+        toolsets=toolsets,
+        capabilities=capabilities,
+        workspace=workspace,
+        # The entry point binds ``retries`` to an int for its own console
+        # toolset, which also sets both of the agent's retry budgets;
+        # berg's default is 3/3, so this is the same budget. A profile
+        # that separates the two cannot express it through this entry
+        # point, and the capability's own model retries still apply.
+        retries=int(profile.retries.get("tools", 3)),
+        subagent_registry=registry,
+        # The whole roster, including the agent doing the coordinating: a
+        # coordinator asking for a peer of its own kind is normal.
+        # ``max_nesting_depth`` bounds the nesting.
+        include_subagents=coordinating,
+        include_teams=coordinating,
+        include_checkpoints=False,
+        # Native console only where coordination lives; other agents keep
+        # berg's file tools and their own approval path.
+        include_filesystem=native_console,
+        include_execute=native_console and profile.allow_shell,
+        # Native write/edit/execute go through the same approval card as
+        # every other gated call (the library reads the `edit_file` key
+        # for its hashline edit tool).
+        interrupt_on=(
+            {"write_file": True, "edit_file": True, "execute": True}
+            if native_console
+            else {}
+        ),
+        include_todo=False,
+        include_plan=False,
+        include_memory=False,
+        include_skills=False,
+        include_monitoring=False,
+        include_builtin_subagents=False,
+        include_history_archive=False,
+        web_search=False,
+        web_fetch=False,
+        tool_search=False,
+        eviction_token_limit=None,
+        patch_tool_calls=False,
+        stuck_loop_detection=False,
+        # Both default to ON. Off because berg already has its own
+        # compaction chain (FallbackCompaction/CompactOnRequest, plus the
+        # report and warn capabilities), and a second one on the same
+        # conversation is a duplicate; ``thinking`` is a budget nobody
+        # configured.
+        context_manager=False,
+        thinking=False,
+    )
+    # The task manager is the one seam the library exposes for the bus
+    # (``agent._task_manager``); a delegated peer registers on it as
+    # ``subagent-{task_id}`` and steering is delivered through it.
+    manager = getattr(agent, "_task_manager", None)
+    if coordinating and manager is not None:
+        manager.message_bus = BergMessageBus(root_dir=root_dir)
+        remember_task_manager(session_id or "", manager)
+    return agent
 
 
 def build_agent(
@@ -487,7 +689,6 @@ def build_agent(
     extra_instructions: str | None = None,
     spec: Any | None = None,
     plugin_tools: list[Any] | None = None,
-    plan_store_tools: list[Any] | None = None,
     capabilities: list[Any] | None = None,
     agent_models: dict[str, str] | None = None,
     _card: Any | None = None,
@@ -527,6 +728,10 @@ def build_agent(
     :param _card: The registry card that addressed this build, when one did.
         Its ``preferred_complexity`` is the agent's own default, so a caller
         that never named one still gets the card's.
+    :param _inside_delegation: True when this build is a delegated subagent,
+        so the delegation guard is not applied again. The guard is only for
+        the first agent in a delegation tree, so a delegated peer does not
+        pause for approval on its own delegated tasks.
     :return: A configured pydantic-ai ``Agent``.
     :raises TypeError: For a keyword this builder does not name - and that is
         the point. There is no catch-all: ``agent_kwargs`` below is assembled
@@ -537,7 +742,7 @@ def build_agent(
     :raises NotImplementedError: When the name is not a buildable agent.
     """
     if spec is not None:
-        # A user-installed agent is built by the SAME assembly as a built-in
+        # A user-installed agent is built by the same assembly as a built-in
         # one - the spec is the source of its own choices and berg's
         # capabilities are merged with them, which is what makes an installed
         # agent just as valid as general.
@@ -548,7 +753,6 @@ def build_agent(
             instructions=instructions,
             spec=spec,
             plugin_tools=plugin_tools,
-            plan_store_tools=plan_store_tools,
             capabilities=capabilities,
         )
 
@@ -574,7 +778,6 @@ def build_agent(
             instructions=instructions,
             spec=spec,
             plugin_tools=plugin_tools,
-            plan_store_tools=plan_store_tools,
             capabilities=capabilities,
         )
     return builder(
@@ -601,6 +804,7 @@ def build_agent(
 def _shared(**kwargs: Any) -> dict[str, Any]:
     """The kwargs every builder takes, from the ones build_agent was given.
 
+
     Five builders still have four different signatures - the fragmentation
     this whole module exists to remove. Until each is absorbed, the one
     entry point has to adapt, and it does so from their ACTUAL signatures
@@ -613,7 +817,6 @@ def _shared(**kwargs: Any) -> dict[str, Any]:
         "extra_instructions",
         "session_id",
         "plugin_tools",
-        "plan_store_tools",
         "capabilities",
         "active_agent",
         "active_agent_description",
@@ -661,6 +864,13 @@ def _assemble(
     session_id = kwargs.get("session_id")
     instructions = kwargs.get("instructions")
     spec = kwargs.get("spec")
+    # Peers keep ``ask_user``: a park inside a delegated run is raised in
+    # the parent's run by the library (``_execution._suspension_signal``),
+    # so it reaches the same approval card. The library's injected
+    # ``ask_parent`` covers a clarification the delegating agent can answer
+    # itself; this covers one it cannot.
+    inside_delegation = kwargs.get("_inside_delegation")
+    ask_user = profile.ask_user
     # An explicit append wins over the profile's own instructions, because
     # the caller is adding to what THIS agent would say, not to the base.
     extra = kwargs.get("extra_instructions")
@@ -673,11 +883,8 @@ def _assemble(
     cfg = kwargs.get("cfg")
     # Set when this build is the DELEGATE inside a delegation. It drops the
     # delegation capability, so a delegate whose profile carries it builds
-    # nothing further - the guard lives at the call, not in a flag
-    # restriction, so the flag can be flipped freely. The keyword keeps its
-    # underscore (a caller outside berg cannot set it by accident); the
-    # local does not need one, and ruff rejects one.
-    inside_delegation = kwargs.get("_inside_delegation")
+    # nothing further. The keyword keeps its underscore (a caller outside
+    # berg cannot set it by accident).
 
     from pathlib import Path
 
@@ -714,6 +921,7 @@ def _assemble(
         WebFetch,
         WebSearch,
     )
+    from pydantic_ai.messages import DeferredToolRequests
     from pydantic_ai_harness import LabelCrossModelHistory
     from pydantic_ai_harness.ask_user import AskUser
     from pydantic_ai_harness.capability_creation import CapabilityCreation
@@ -753,26 +961,19 @@ def _assemble(
     # stale, and a stale list makes the model send keys the tools reject,
     # which is the stall this replaced. (The file tools themselves are the
     # harness's FileSystem toolset; see tools/workspace_toolset.py.)
-    # The plan store's own tools, keyed by name, for the staged toolset's
-    # plan_task. They reach the MODEL as the PlanTools capability's
-    # toolset - a toolset carries an id, and an id is what a tool filter
-    # can name and what the agent's own list declares - so they are no
-    # longer carried in the plugin list as well.
-    # Built from the capability's own toolset, so the staged plan_task
-    # and the tools the model calls are ONE derivation rather than two
-    # that have to be kept in step.
-    # plan_tools = plan_tools_from( # TODO: should use the planning capability from berg_agents/plans
-    #     list(build_plan_toolset(root_dir).tools.values()) or plugin_tools
-    # )
-    # The staged toolset carries plan_task and run_command; an agent with
-    # no store of its own has no plan_task, so it is not built one.
+    # Plan tools are a capability (berg_agents/plans.PlanTools), attached
+    # to the capability list below - never a parameter of this staged
+    # toolset. On the coordinating path the staged toolset is empty:
+    # plan_task is not registered and run_command is withheld because the
+    # deep agent's native console owns commands. Do not build an empty
+    # wrapper there. Peers and non-delegating agents still get it.
+    native_console = not profile.read_only and profile.workspace_tools
     toolset = (
         WorkspaceToolset.staged(
             root_dir,
             allow_shell=_shell_allowed() if profile.allow_shell else False,
-            # plan_tools=plan_tools, # TODO: should use the planning capability from berg_agents/plans
         )
-        if profile.workspace_tools
+        if profile.workspace_tools and not native_console
         else None
     )
     files = WorkspaceFileSystem(
@@ -828,7 +1029,12 @@ def _assemble(
     # an underspecified call fails validation, is retried verbatim, and the
     # run dies at the retry limit. State the contract explicitly, taken from
     # the harness constants so the text cannot drift from what is enforced.
+    #
+    # Only for agents that carry the tool: naming a contract an agent has
+    # no way to honour invites a call that cannot exist.
     try:
+        if not ask_user:
+            raise RuntimeError("ask_user is off for this profile")
         # Private module: these constants are not re-exported publicly, and
         # binding the prompt to them is what stops the text drifting from what
         # the harness actually enforces.
@@ -883,7 +1089,21 @@ def _assemble(
         "model": model,
         "deps_type": profile.deps_type,
         "system_prompt": system_prompt,
-        "output_type": profile.output_type,
+        # A profile that can park on a deferred call must be able to end
+        # on one. ``create_deep_agent`` unions the library's
+        # ``DeferredToolRequests`` into the output type, but only when the
+        # agent has interrupt tools - and the read-only profiles (the
+        # planner, the guardian) have none, so a peer built from one that
+        # called ``ask_user`` died with "A deferred tool call was
+        # present, but DeferredToolRequests is not among output types".
+        # The union is what makes parking an end state instead of an
+        # error, and it costs nothing on the normal path: a run that
+        # finishes normally still returns its own output type.
+        "output_type": (
+            [profile.output_type, DeferredToolRequests]
+            if ask_user
+            else profile.output_type
+        ),
         "tool_timeout": 30,
         # Two output retries so one malformed tool call gets a
         # recovery chance instead of failing the whole turn.
@@ -997,13 +1217,19 @@ def _assemble(
             # DeferredToolRequests and the answer comes back through the
             # same approval batch as every other user decision - one
             # HITL surface, not a second one.
-            AskUser(answerer=None, id="chat-ask_user"),
-            # A local model writes headers the harness's 25-character
-            # limit rejects, and pydantic-ai's three retries all carry
-            # the same over-long header - so the turn dies as a tool
-            # retry error while the question itself was fine. This
-            # brings such a call inside the harness's own limits instead.
-            AskUserRepair(id="chat-ask_user_repair"),
+            *(
+                [
+                    AskUser(answerer=None, id="chat-ask_user"),
+                    # A local model writes headers the harness's
+                    # 25-character limit rejects, and pydantic-ai's three
+                    # retries all carry the same over-long header - so the
+                    # turn dies as a tool retry error while the question
+                    # itself was fine. This brings such a call inside the
+                    # harness's own limits instead.
+                    AskUserRepair(id="chat-ask_user_repair")]
+                if ask_user
+                else []
+            ),
             # Two-stage check-in so a run cannot go on indefinitely
             # without the user having a say: an advisory reminder at the
             # configured limit, and a forced approval pause at twice it.
@@ -1070,8 +1296,9 @@ def _assemble(
         # authority CapabilityCreation demands, without loosening the
         # workspace root itself.
         LocalWorkspace(
-            root_dir,
+            working_dir=root_dir,
             path_authority={str(authored_capabilities_dir()): "operator"},
+            defer_loading=False,
         ),
         *(
             [
@@ -1098,13 +1325,22 @@ def _assemble(
     # capability compiles its roster by calling this factory, and a
     # delegate that delegates rebuilds itself without exit.
     if profile.delegation and not inside_delegation:
-        from berg_agents.coordination.subagents import BergSubAgents
+        from berg_agents.coordination.gate import gate_capability
 
-        agent_kwargs["capabilities"].append(
-            BergSubAgents.session_capability(
-                session_id=session_id or "", root_dir=root_dir
-            )
-        )
+        # BergSubAgents is not attached here: the deep-agent construction
+        # builds the subagent and team toolsets itself, on one registry and
+        # one task manager. Attaching both would be two coordination
+        # surfaces and a duplicate ``create_agent`` tool name. Its host
+        # pieces - the peer factory, the bus and the live manager - are
+        # wired by ``_deep_agent_for_coordination`` instead.
+        #
+        # The approval gate over the coordination tools, as a capability
+        # rather than a wrapper around the toolset: a coordinating call
+        # parks on the approval card and nothing answers it automatically.
+        # Attached here because it is the agent's rule, not the toolset's -
+        # and because a capability can gate toolsets berg did not build
+        # (see coordination/gate.py).
+        agent_kwargs["capabilities"].append(gate_capability())
     # Tool search over the whole inventory: this agent holds the workspace
     # tools, every skill, the MCP servers and the ask-user surface, and a
     # keyword search tool keeps that list from riding every request whole.
@@ -1118,10 +1354,13 @@ def _assemble(
     # an attempt inside the same request step, so the model never sees a
     # retry prompt and a ModelFallback would take over once these are used.
     agent_kwargs["capabilities"].extend(_config_gated_capabilities(profile))
+    # Conversation checkpoints, over berg's Postgres, when config asks.
+    agent_kwargs["capabilities"].extend(_checkpoint_capability(str(root_dir)))
 
     # The deferred-call handler. A run that parks on an approval ends with
     # DeferredToolRequests only if the schema it runs under admits them,
-    # and a run whose deps carry an output_type that does not ends instead
+    # and a run whose deps carry an output_type that does not ends with
+    # DeferredToolRequests, it ends instead
     # with "A deferred tool call was present, but DeferredToolRequests is
     # not among output types" - a turn that cannot park, so the approval
     # it was waiting for is never answered and the transcript dies there.
@@ -1181,6 +1420,17 @@ def _assemble(
     agent_kwargs["capabilities"].append(
         LabelCrossModelHistory(id="chat-label_cross_model_history")
     )
+    agent_kwargs["capabilities"].append(
+        AnnounceCurrentTime(
+            id="chat-announce_current_time",
+            defer_loading=False,
+            precision="date",
+            timezone=UTC,
+        )
+    )
+    agent_kwargs["capabilities"].append(
+        ReportStaleFiles(id="chat-report_stale_files", defer_loading=False)
+    )
     # from_spec takes the spec first and merges the spec's own
     # capabilities with berg's list above; the model is always berg's
     # provider-registry instance, never a provider-name string.
@@ -1190,7 +1440,7 @@ def _assemble(
     # One call covers both contests a spec can win against berg's kwargs:
     # its own declared fields, and its own declared capabilities.
     kwargs_for_construction = _apply_spec(spec, agent_kwargs)
-    agent = (
+    if spec is not None:
         # The library accepts only its own built-ins in a spec unless the
         # caller names what else may appear there. berg's capabilities -
         # and the library ones berg uses that are not in that built-in
@@ -1198,17 +1448,22 @@ def _assemble(
         # spec is built. Without it a user's YAML naming
         # ``RunawayGuard: {limit: 12}`` fails with "not in the provided
         # custom_capability_types", and the file is unusable.
-        # `# type: ignore[call-overload]` because `**kwargs` cannot satisfy
-        # `from_spec`'s overloads statically - the kwargs are assembled
-        # deliberately above and every key is one the overload names.
-        Agent.from_spec(
+        agent = Agent.from_spec(
             spec,
             custom_capability_types=_spec_capability_types(),
             **kwargs_for_construction,
         )
-        if spec is not None
-        else Agent(**agent_kwargs)
-    )
+    else:
+        # One construction path for every built agent. What differs between
+        # a coordinator, a peer and the implementation agent is a set of
+        # profile flags inside the helper - not a second Agent(...) branch.
+        agent = _deep_agent_for_one_path(
+            agent_kwargs,
+            profile=profile,
+            session_id=session_id,
+            root_dir=str(root_dir),
+            inside_delegation=bool(inside_delegation),
+        )
 
     # The agent's OWN tools, attached after construction so they can close
     # over it. Absent is the ordinary case: most agents add no tools of their
@@ -1257,7 +1512,7 @@ def _drop_spec_declared(
             or getattr(spec, "__fields_set__", None)
             or ()
         )
-    except Exception:  # ruff: ignore[blind-except] - no fields, keep all
+    except Exception:  # ruff: ignore[catch-exception-or-base-exception] - no fields, keep all
         return agent_kwargs
     drop = {
         arg
@@ -1290,7 +1545,7 @@ def _spec_for(agent: str | None) -> Any | None:
         for spec_agent in specs.load_specs() + specs.load_profile_specs():
             if spec_agent.name == agent:
                 return spec_agent.spec
-    except Exception as exc:  # ruff: ignore[blind-except] - naming only
+    except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - naming only
         logger.debug("spec lookup for %s failed: %s", agent, exc)
     return None
 
@@ -1369,7 +1624,7 @@ def _spec_capability_types() -> Sequence[type[AbstractCapability[Any]]]:
         try:
             module = __import__(import_path, fromlist=[name])
             found.append(getattr(module, name))
-        except Exception as exc:  # ruff: ignore[blind-except] - optional dep
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - optional dep
             logger.info("spec capability %s unavailable: %s", name, exc)
     _SPEC_CAPABILITY_TYPES = sorted(found, key=lambda cls: cls.__name__)
     _SPEC_CAPABILITY_TYPES_READY = True
@@ -1394,7 +1649,7 @@ def _spec_declared_names(spec: Any) -> set[str]:
     """
     try:
         entries = getattr(spec, "capabilities", None) or []
-    except Exception:  # ruff: ignore[blind-except] - naming only
+    except Exception:  # ruff: ignore[catch-exception-or-base-exception] - naming only
         return set()
     names: set[str] = set()
     for entry in entries:
@@ -1507,9 +1762,9 @@ def _attach_planner_tools(agent: Any) -> None:
 
 def _planner_model_id(model_id: str | None) -> str | None:
     """The planner's own tier, so an unpicked model is its complexity tier."""
-    from berg_agents.providers.tiers import model_for_complexity
+    from berg_agents.providers.tiers import model_from_pool
 
-    return model_id or model_for_complexity(PLANNER_COMPLEXITY)
+    return model_id or model_from_pool(PLANNER_COMPLEXITY)
 
 
 def _build_planner(model_id: str | None, **kwargs: Any) -> Any:
@@ -1535,14 +1790,14 @@ def _implementation_model_id(
     model_id: str | None, complexity: str | None, card: Any
 ) -> str | None:
     """The implementer's own tier, unless a model or a tier was named."""
-    from berg_agents.providers.tiers import model_for_complexity
+    from berg_agents.providers.tiers import model_from_pool
 
     if model_id:
         return model_id
     # The card's own complexity is the agent's default, so a caller that
     # never named one still gets it; an explicit complexity wins over it.
     tier = complexity or getattr(card, "preferred_complexity", "standard")
-    return model_for_complexity(tier)
+    return model_from_pool(tier)
 
 
 def _build_implementation(model_id: str | None, **kwargs: Any) -> Any:

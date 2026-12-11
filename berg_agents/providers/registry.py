@@ -69,6 +69,8 @@ from typing import Any
 
 from berg_agents.config.paths import project_root
 
+logger = logging.getLogger(__name__)
+
 __all__ = [
     "first_declared_model",
     "list_models",
@@ -83,8 +85,13 @@ _OPTION_KEY_ALIASES: dict[str, str] = {
 #: Matches a whole-string ``{env:VAR}`` / ``${env:VAR}`` placeholder.
 _ENV_PATTERN = re.compile(r"\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)}$")
 
-#: Default endpoint when a provider block omits ``baseURL``.
-_DEFAULT_BASE_URL = "https://api.openai.com/v1"
+# Note: there is deliberately no default endpoint here. A provider block
+# that omits ``baseURL`` - or whose ``${env:VAR}`` placeholder names an
+# unset variable, which expands to an empty string before dotenv loads -
+# used to be pointed silently at ``https://api.openai.com/v1``. A typo'd
+# env var then routed traffic to a paid API instead of failing loudly,
+# and the "keyless local endpoint" normalisation downstream never fired
+# to clean it up. A missing endpoint is a config error and says so.
 
 
 def _expand_value(value: Any) -> Any:
@@ -114,8 +121,8 @@ def _expand_value(value: Any) -> Any:
                 if vals.get(var) is not None:
                     return vals[var]
             except Exception as e:
-                lgogger = logging.getLogger(__name__)
-                lgogger.warning(
+                logger = logging.getLogger(__name__)
+                logger.warning(
                     "Failed to read .env file for variable expansion: %s", e
                 )
             return ""
@@ -162,24 +169,28 @@ def load_providers(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
     return {}
 
 
-def fallback_model_id(cfg: dict[str, Any] | None = None) -> str | None:
-    """The config-named default model, when a provider declares it.
+def declared_default_model(cfg: dict[str, Any] | None = None) -> str | None:
+    """The configured default model, as a provider block declares it.
 
-    Used when a configured tier default cannot be resolved. Deliberately
-    NOT "the first model in the providers block": that is file order, so
-    it handed back whichever provider happens to be listed first — which
-    on this checkout is the 30B unsloth model, silently making a typo
-    resource-expensive. ``defaultModel`` is a deliberate, config-owned
-    choice, so it is the honest fallback.
+    ONE helper for every "which model when none was named" question, so
+    the answer cannot depend on which entry point asked it. Matches the
+    config key and the prefixed spelling the UI shows, since either may be
+    the only one a config declares.
+
+    Not the first model in the providers block: that is file order, which
+    would answer with whichever provider happens to be filed first.
 
     :param cfg: Optional plain configuration dictionary.
-    :return: ``defaultModel`` when declared by some provider, else None.
+    :return: The declared model id, or None when no default resolves.
     """
     if cfg is None:
         from berg_agents.config.settings import get_settings
 
         cfg = get_settings().model_dump()
-    default = cfg.get("defaultModel")
+    # ``default_model`` is the settings field name; ``defaultModel`` in
+    # bergagents.jsonc is mirrored to it. Reading the camel spelling
+    # directly missed a default set only in ``.env``.
+    default = cfg.get("default_model")
     if not isinstance(default, str) or not default.strip():
         return None
     wanted = default.strip()
@@ -193,29 +204,79 @@ def fallback_model_id(cfg: dict[str, Any] | None = None) -> str | None:
     return None
 
 
-def _declared_default(cfg: dict[str, Any] | None = None) -> str | None:
-    """The configured ``defaultModel`` when a provider declares it.
+def resolve_default_model(
+    provider: str = "", cfg: dict[str, Any] | None = None
+) -> dict[str, str]:
+    """The model an unnamed run resolves to, and its provider.
 
-    Kept private: :func:`resolve_model` consults it in its "no explicit
-    id" branch so that branch honours the config choice rather than
-    declaration order.
+    Boot default and per-turn default both call this, so they cannot
+    answer differently. Order: the configured default when it names a
+    declared model (the provider follows it); otherwise the first model
+    under the acting provider's block, never file order; otherwise the
+    first declared model, warned about.
 
-    :param cfg: Optional plain configuration dictionary.
-    :return: ``defaultModel`` when declared, else None.
+    :param provider: The acting provider's name; settings decides when
+        omitted.
+    :param cfg: Optional config dict override.
+    :return: ``{"model": ..., "provider": ...}``.
     """
-    if cfg is None:
+    acting_cfg = cfg
+    if acting_cfg is None:
         from berg_agents.config.settings import get_settings
 
-        cfg = get_settings().model_dump()
-    default = cfg.get("defaultModel")
-    if not isinstance(default, str) or not default.strip():
-        return None
-    wanted = default.strip()
-    for block in load_providers(cfg).values():
-        models = block.get("models") if isinstance(block, dict) else None
-        if isinstance(models, dict) and wanted in models:
-            return wanted
-    return None
+        acting_cfg = get_settings().model_dump()
+    acting = provider or str(acting_cfg.get("provider") or "")
+    asked = declared_default_model(acting_cfg)
+    if asked:
+        try:
+            resolved = resolve_model(asked, acting_cfg)
+            return {
+                "model": str(resolved.get("model") or ""),
+                "provider": str(resolved.get("_provider") or acting)}
+        except KeyError:
+            # Loud, not fatal: a run must still start, and an undeclared
+            # default is a config typo rather than a broken install.
+            logger.warning(
+                "default_model %r is not declared in any provider block; "
+                "using the first model under %r",
+                asked,
+                acting or "(no acting provider)",
+            )
+    if not asked and str(acting_cfg.get("default_model") or ""):
+        # A default is set but resolves to no declared model - a typo, or
+        # a name removed from the providers block. Saying so is the point:
+        # a run starting on something else must say which something.
+        logger.warning(
+            "default_model %r is set but resolves to no declared model; "
+            "using the first model under %r.",
+            str(acting_cfg.get("default_model") or "").strip(),
+            acting or "(no acting provider)",
+        )
+    elif not asked:
+        logger.warning(
+            "No default_model is configured; using the first model "
+            "declared under %r. Set 'defaultModel' in "
+            ".berg-agents/bergagents.jsonc so an unnamed run does not "
+            "depend on provider choice.",
+            acting or "(no acting provider)",
+        )
+    block = load_providers(acting_cfg).get(acting) if acting else None
+    models = block.get("models") if isinstance(block, dict) else None
+    if isinstance(models, dict) and models:
+        return {"model": str(next(iter(models))), "provider": acting}
+    # Nothing usable under the acting provider. Warn, then fall back to file
+    # order so a run still starts: a missing default must be visible, not
+    # fatal.
+    fallback = str(first_declared_model(acting_cfg) or "")
+    logger.warning(
+        "No default_model is configured and provider %r declares no "
+        "model; falling back to the first declared model (%s). Set "
+        "'defaultModel' in .berg-agents/bergagents.jsonc so an unnamed "
+        "run does not depend on provider choice.",
+        acting or "(no acting provider)",
+        fallback or "(none configured at all)",
+    )
+    return {"model": fallback, "provider": ""}
 
 
 def first_declared_model(cfg: dict[str, Any] | None = None) -> str | None:
@@ -223,11 +284,10 @@ def first_declared_model(cfg: dict[str, Any] | None = None) -> str | None:
 
     Last resort only: providers are iterated in config-file order, so a
     setup that lists a large model first gets the large model. Prefer
-    :func:`fallback_model_id`.
+    :func:`resolve_default_model`, which never answers by file order.
 
     :param cfg: Optional plain configuration dictionary.
-    :return: Model id such as ``"ollama/gemma:12b"`` (the provider
-        prefix :func:`resolve_model` expects), or None.
+    :return: Model id as the config declares it, or None.
     """
     for block in load_providers(cfg).values():
         models = block.get("models") if isinstance(block, dict) else None
@@ -242,7 +302,8 @@ def _iter_model_kwargs(
     """Build ``(provider_name, model_id) -> resolved kwargs`` for every model.
 
     Merges provider-level ``options`` with per-model overrides and applies
-    the safe defaults (``api_key=""``, ``baseURL`` fallback).
+    the one safe default (``api_key=""``). There is no endpoint default:
+    a missing ``baseURL`` stays missing, see the module-level note.
 
     :param providers: Raw providers block.
     :return: Mapping of ``(provider, model_id)`` to constructor kwargs
@@ -267,9 +328,12 @@ def _iter_model_kwargs(
                 #: Allow an explicit per-model display/base override key.
                 if entry.get("name"):
                     kwargs["_display_name"] = entry["name"]
-            # Empty string from missing ${env:VAR}/${VAR} should fallback to default (happens before dotenv loads at import time)
-            if not kwargs.get("base_url"):
-                kwargs["base_url"] = _DEFAULT_BASE_URL
+            # An empty base_url is left empty on purpose: it is what a
+            # missing ``${env:VAR}`` produces (before dotenv loads) and
+            # what an omitted ``baseURL`` produces, and both are config
+            # errors. The model builder raises on an empty endpoint, so
+            # the misconfiguration surfaces at the run that needs it
+            # instead of quietly reaching a paid default.
             kwargs.setdefault("api_key", "")
             resolved[pname, model_id] = kwargs
     return resolved
@@ -337,20 +401,20 @@ def resolve_model(
             ".berg-agents/bergagents.jsonc."
         )
 
-    #: No explicit id -> the configured ``defaultModel`` is the default.
-    # Fall back to the
-    # first declared id only when ``defaultModel`` is unset or the
-    # provider block it names is gone.
-    for (pname, mid), kwargs in table.items():
-        if mid == _declared_default(cfg):
-            display = kwargs.pop("_display_name", None)
-            return {
-                "model": mid,
-                "model_provider": "openai",
-                "_provider": pname,
-                "_display_name": display or f"{pname}: {mid}",
-                **kwargs}
-    #: ``defaultModel`` unset or no longer declared: first declared id.
+    # No explicit id -> the shared default rule, so this and the boot
+    # default and a turn default answer alike.
+    chosen = resolve_default_model(cfg=cfg)["model"]
+    if chosen:
+        for (pname, mid), kwargs in table.items():
+            if mid == chosen:
+                display = kwargs.pop("_display_name", None)
+                return {
+                    "model": mid,
+                    "model_provider": "openai",
+                    "_provider": pname,
+                    "_display_name": display or f"{pname}: {mid}",
+                    **kwargs}
+    # Nothing configured at all: file order, after the warning above.
     for (pname, mid), kwargs in table.items():
         display = kwargs.pop("_display_name", None)
         return {
@@ -363,6 +427,53 @@ def resolve_model(
         "No models configured. Declare a 'providers' block with at least "
         "one model in .berg-agents/bergagents.jsonc."
     )
+
+
+def provider_for_model(
+    model_id: str | None, cfg: dict[str, Any] | None = None
+) -> str:
+    """Which provider block in the config declares *model_id*.
+
+    The config is the authority on which provider owns which model, so
+    attribution is READ from it rather than remembered or derived from a
+    process-global "active provider" string. A stale global row is how a
+    run on a model declared under ``nvidia`` came back reported as
+    ``ollama``: the pair disagreed, and the header showed nothing at all
+    because no (provider, model) matched.
+
+    :param model_id: Model id as declared under a provider's ``models``
+        map, or None/"" for the configured default.
+    :param cfg: Optional config dict override.
+    :return: The owning provider's name, or the acting default when the
+        model is declared nowhere - a caller must always get an answer,
+        and an undeclared id is the one case with no owner to name.
+    """
+    asked = str(model_id or "")
+    if not asked:
+        # An empty ask is "the one I picked nothing for", and the answer
+        # to that comes from the one rule for an unnamed run - the same
+        # one the app's boot default and every chat turn use. Reading
+        # the first declared model here made an unnamed run land on
+        # whatever block happened to be filed first.
+        asked = str(resolve_default_model(cfg=cfg)["model"] or "")
+    if not asked:
+        asked = str(first_declared_model(cfg) or "")
+    for entry in list_models(cfg):
+        entry_model = str(entry.get("model") or "")
+        # Match the way `resolve_model` does - the bare config key and the
+        # `provider/model` spelling the UI displays are the same ask. An
+        # exact-key-only match answered the global provider for a prefixed
+        # id, which is the misattribution this function exists to prevent.
+        if entry_model == asked or asked.endswith(f"/{entry_model}"):
+            return str(entry.get("provider") or "")
+    # Undeclared: the configured provider, and nothing invented. An empty
+    # answer is honest - a provider nobody declared is better than a name
+    # this file made up, which is how a paid block came back as local.
+    if cfg is None:
+        from berg_agents.config.settings import get_settings
+
+        cfg = get_settings().model_dump()
+    return str(cfg.get("provider") or "")
 
 
 def list_models(cfg: dict[str, Any] | None = None) -> list[dict[str, Any]]:
@@ -380,5 +491,11 @@ def list_models(cfg: dict[str, Any] | None = None) -> list[dict[str, Any]]:
             "provider": pname,
             "model": mid,
             "base_url": kwargs.get("base_url"),
-            "display_name": display or f"{pname}: {mid}"})
+            "display_name": display or f"{pname}: {mid}",
+            # Per-model options, carried through so a caller can read a
+            # model's own settings - a price override among them - without
+            # re-deriving the merge. This is the same
+            # ``options`` map the config already documents as the
+            # per-model override, not a second place to configure.
+            "options": kwargs})
     return models

@@ -34,6 +34,10 @@ from berg_agents.config.settings import get_settings
 
 COMPLEXITY_LEVELS = ["trivial", "standard", "complex", "critical"]
 DEFAULT_COMPLEXITY = "standard"
+#: How a tier's pool is ordered when ``model_routing.pick`` names nothing:
+#: the config's own list, head first. ``"cheapest"`` is the alternative,
+#: and which one a project uses is its configuration to set.
+DEFAULT_PICK = "head"
 
 
 def model_for_complexity(
@@ -56,6 +60,148 @@ def model_for_complexity(
         level = DEFAULT_COMPLEXITY
     models = _level_models(cfg, level)
     return str(models[0]) if models else None
+
+
+def price_context_for(cfg: dict[str, Any]) -> dict[str, str]:
+    """The per-model price overrides your config declares, as a context.
+
+    An override lives where the config already puts per-model settings -
+    ``providers.<name>.models.<id>.options`` - because that is the merge
+    the registry already performs, not a second place to configure the
+    same thing. The keys are the names ``genai_prices`` resolves: its
+    price *variants* are matched on context values, so a model with free
+    usage or a non-standard rate is a variant of that model's data rather
+    than a berg invention.
+
+    :param cfg: Plain configuration dictionary.
+    :return: ``{model_id: context value}`` for every model that names one.
+    """
+    blocks = (cfg.get("providers") or {}) if isinstance(cfg, dict) else {}
+    out: dict[str, str] = {}
+    for block in blocks.values():
+        models = (block or {}).get("models") or {}
+        for model_id, entry in models.items():
+            options = (entry or {}).get("options") or {}
+            context = options.get("price_context")
+            if context:
+                out[str(model_id)] = str(context)
+    return out
+
+
+def _unit_price(
+    model_id: str, provider: str, base_url: str | None, context: dict[str, str]
+) -> Any:
+    """One input token's price for a model, or None when unknown.
+
+    Read from ``genai_prices``, the same snapshot pydantic-ai uses for its
+    own cost accounting - never a copy of the data in this file. A model
+    the snapshot does not know prices at None, which is a fact to rank on
+    rather than an error to raise: the caller keeps config order among the
+    unknowns.
+
+    :param model_id: Model id as declared in the config.
+    :param provider: The provider block that owns it.
+    :param base_url: The provider's endpoint, a sharper lookup key.
+    :param context: The config's per-model price overrides.
+    :return: The input price, or None when it cannot be resolved.
+    """
+    try:
+        from genai_prices.data_snapshot import get_snapshot
+        from genai_prices.types import Usage
+
+        snapshot = get_snapshot()
+        variants = (context or {}).get(model_id)
+        for kwargs in (
+            {"provider_api_url": base_url},
+            {"provider_id": provider},
+            {},
+        ):
+            try:
+                prov, info = snapshot.find_provider_model(
+                    model_id,
+                    None,
+                    kwargs.get("provider_id"),
+                    kwargs.get("provider_api_url"),
+                )
+            except LookupError:
+                continue
+            try:
+                return info.calc_price(
+                    Usage(input_tokens=1), prov, price_context=variants
+                ).input_price
+            except Exception:  # ruff: ignore[catch-exception-or-base-exception] - unpriced model
+                return None
+        return None
+    except Exception:  # ruff: ignore[catch-exception-or-base-exception] - no snapshot, no price
+        return None
+
+
+def model_from_pool(
+    complexity: str, cfg: dict[str, Any] | None = None
+) -> str | None:
+    """The model a complexity tier runs on, ordered the way you configured.
+
+    ``model_routing.pick`` decides it, and the default is the head of the
+    tier's own list - your order, read from bergagents.jsonc, with no
+    second copy of it in this file. ``"cheapest"`` reorders the same pool
+    by unit price from ``genai_prices``, using the overrides your config
+    declares; a model the snapshot has no price for keeps its place
+    rather than being dropped, because an unpriced model is a fact about
+    the data and not a reason to refuse the tier.
+
+    :param complexity: Complexity level, e.g. ``"standard"``.
+    :param cfg: Optional config dict override.
+    :return: The chosen model id, or None when the tier is unknown.
+    """
+    if cfg is None:
+        cfg = get_settings().model_dump()
+    level = (complexity or DEFAULT_COMPLEXITY).strip().lower()
+    if level not in COMPLEXITY_LEVELS:
+        level = DEFAULT_COMPLEXITY
+    models = _level_models(cfg, level)
+    if not models:
+        return None
+    pick = (
+        str((cfg.get("model_routing") or {}).get("pick") or DEFAULT_PICK)
+        .strip()
+        .lower()
+    )
+    if pick != "cheapest":
+        return str(models[0])
+
+    from berg_agents.providers.registry import list_models
+
+    owners = {
+        str(entry.get("model") or ""): (
+            str(entry.get("provider") or ""),
+            entry.get("base_url"),
+        )
+        for entry in list_models(cfg)
+    }
+    context = price_context_for(cfg)
+    priced: list[tuple[Any, int, str]] = []
+    # Models the snapshot has no price for, in config order. They compete:
+    # dropping them once anything is priced would let a cheap model displace
+    # the tier's head, which is the configured ordering - and a model the
+    # snapshot cannot price is a fact about the data, not a reason to skip it.
+    unpriced: list[str] = []
+    for index, model in enumerate(models):
+        provider, base_url = owners.get(model, ("", None))
+        price = _unit_price(model, provider, base_url, context)
+        if price is None:
+            unpriced.append(str(model))
+        else:
+            priced.append((price, index, str(model)))
+    if not priced:
+        # Nothing is priced: the config's own order is the only rule there is.
+        return str(models[0])
+    # Stable: a tie keeps the config's order, and the unpriced models stay
+    # behind the priced ones in their own order.
+    priced.sort(key=lambda row: (row[0], row[1]))
+    for _, _, model in priced:
+        if model in models:
+            return model
+    return str(models[0])
 
 
 def _level_models(cfg: dict[str, Any], level: str) -> list[str]:

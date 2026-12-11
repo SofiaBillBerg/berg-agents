@@ -46,6 +46,7 @@ from berg_agents.core.interface import (
     TaskContext,
 )
 from pydantic_ai import RunContext
+from pydantic_deep import DeepAgentDeps
 
 logger = logging.getLogger(__name__)
 
@@ -147,8 +148,12 @@ class Subtask:
 
 
 @dataclass
-class PlannerDeps:
-    """Dependencies injected into planner tool runs."""
+class PlannerDeps(DeepAgentDeps):
+    """Dependencies injected into planner tool runs.
+
+    DeepAgentDeps is the base so a deep-agent-built planner satisfies the
+    framework's always-on hooks; berg's own fields stay additive.
+    """
 
 
 def estimate_complexity(
