@@ -16,34 +16,28 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://gnu.org/licenses/agpl.html>.
 
-r"""Normalize and repair ``ask_user_question`` calls the local model writes.
+r"""Repair ``ask_user_question`` arguments a local model writes out of spec.
 
-Two failures, one root: the harness's ask_user tool ADVERTISES
-``options: ["str", ...]`` in the schema the model sees, while its runtime
-signature wants ``[{"label": ...}, ...]``. A model that follows the
-advertised schema writes strings, and the call-time check (which
-validates against the advertised schema) passes. Then:
+The harness's schema IS its runtime signature: ``Question.options`` is
+``tuple[QuestionOption, ...]`` and the model config is ``extra='forbid'``
+(``ask_user/_types.py``), so the tool's advertised schema and the answer
+path's validation agree - there is no shape mismatch to bridge.
 
-1. the ANSWER path re-validates against the real function signature and
-   rejects the strings — ``question answer skipped for <id>: 5 validation
-   errors`` — so the run cannot continue past the question; and
-2. the UI's card, reading the parked call's recorded arguments, cannot
-   parse options it was never promised.
+What a local model does get wrong is VALUES: a header past its cap, a
+question written into the header field with ``question`` omitted, options
+past the maximum, or a duplicate label. pydantic-ai retries a rejected
+call three times with the same arguments and then kills the turn, so a
+repairable error costs the user their turn.
 
-This capability covers both sides of the seam:
+:meth:`AskUserRepair.on_tool_validate_error` is the one repair path. It
+is bound to the harness's own constants, so it cannot enforce a number
+the harness does not, and anything with no honest repair re-raises the
+original error rather than being invented - a question the model cannot
+be brought to ask properly is reported to it, not papered over.
 
-- :meth:`AskUserRepair.wrap_tool_validate` runs on EVERY call and
-  normalizes the SHAPE (an option string becomes an option object), so
-  the answer path validates and the run continues;
-- :meth:`AskUserRepair.on_tool_validate_error` remains the repair for the
-  values themselves (an over-long header — the harness caps it at 25
-  characters and counting is not something generation reliably does
-  — which pydantic-ai retries
-  three times before killing the turn).
-
-Both are bound to the harness's own constants, so neither can enforce a
-number or a shape the harness does not; anything with no honest repair
-re-raises rather than being silently invented.
+An option count below the minimum is NOT repaired: there is no honest way
+to name a choice the model declined to name, and a filler would put words
+in the question the user is then asked to answer.
 """
 
 from __future__ import annotations
@@ -63,7 +57,6 @@ from pydantic_ai_harness.ask_user._types import (  # ruff: ignore[import-private
     MAX_LABEL_LENGTH,
     MAX_OPTIONS,
     MAX_QUESTION_LENGTH,
-    MIN_OPTIONS,
 )
 
 logger = logging.getLogger(__name__)
@@ -134,15 +127,10 @@ def _repair_options(raw_options: Any) -> list[dict[str, Any]]:
         if repaired is None or repaired["label"] in seen_labels:
             continue
         options.append(repaired)
-    # Below the minimum, a neutral choice keeps the question answerable;
-    # above the maximum, the first ones are the model's own ordering, so
-    # the tail is what goes.
-    while len(options) < MIN_OPTIONS:
-        filler = _clip(f"Other {len(options) + 1}", MAX_LABEL_LENGTH)
-        if filler in seen_labels:
-            break
-        seen_labels.add(filler)
-        options.append({"label": filler})
+    # Above the maximum, the first ones are the model's own ordering,
+    # so the tail is what goes. Below the minimum the list is left short
+    # on purpose: inventing a choice the model declined to name would put
+    # words in a question the user is asked to answer.
     return options[:MAX_OPTIONS]
 
 
@@ -245,61 +233,12 @@ def repair_questions(raw: Any) -> dict[str, Any] | None:
     return {"questions": repaired}
 
 
-def _normalize_shapes(raw: Any) -> dict[str, Any] | None:
-    """Bring an ask_user call's SHAPE inside the runtime signature.
-
-    The harness advertises ``options: ["str", ...]`` to the model, so a
-    compliant model writes strings — and its runtime signature wants
-    ``[{"label": ...}]`` objects, which the ANSWER path enforces. This
-    rewrites the option shape only (a string becomes that string's
-    label, description intact when the model wrote an object); the
-    value-level repair (lengths, counts) stays in
-    :func:`_repair_questions`, reached through the error hook.
-
-    :param raw: The tool's raw arguments (a JSON string or an object).
-    :return: Normalized arguments, or None when there is nothing to
-        rewrite (which lets the original arguments through untouched).
-    """
-    parsed: Any = raw
-    if isinstance(raw, str):
-        try:
-            parsed = json.loads(raw or "{}")
-        except ValueError:
-            return None
-    if not isinstance(parsed, dict):
-        return None
-    questions = parsed.get("questions")
-    if not isinstance(questions, list) or not questions:
-        return None
-
-    normalized: list[dict[str, Any]] = []
-    changed = False
-    for question in questions:
-        if not isinstance(question, dict):
-            return None
-        options = question.get("options")
-        if not isinstance(options, list):
-            return None
-        rewritten: list[Any] = []
-        for option in options:
-            if isinstance(option, str):
-                # The string IS the label, as the advertised schema says.
-                rewritten.append({"label": option})
-                changed = True
-            else:
-                rewritten.append(option)
-        normalized.append({**question, "options": rewritten})
-    if not changed:
-        return None
-    return {"questions": normalized}
-
-
 class AskUserRepair(AbstractCapability):
-    """Repair ask_user_question arguments instead of failing the turn.
+    """Repair an out-of-spec ask_user_question call instead of failing the turn.
 
-    Registered on the chat agent (and any agent offering the tool),
-    because a local model will occasionally write a header the harness
-    rejects, and a rejected header should not cost the user the turn.
+    Registered on every agent offering the tool, because a local model
+    will occasionally write a header the harness rejects, and a rejected
+    header should not cost the user the turn.
     """
 
     def __init__(
@@ -315,40 +254,6 @@ class AskUserRepair(AbstractCapability):
             so an unnamed capability cannot be recorded.
         """
         self.id = id
-
-    @staticmethod
-    async def wrap_tool_validate(
-        ctx: Any, *, call: Any, tool_def: Any, args: Any, handler: Any
-    ) -> dict[str, Any]:
-        """Normalize the option shape before the lifecycle validates it.
-
-        Runs on EVERY call, so a model that followed the advertised
-        schema (string options) reaches the runtime signature as
-        objects and the ANSWER path validates — the turn continues
-        past the question instead of ``question answer skipped``.
-
-        :param ctx: The run context (unused; the rewrite is context-free).
-        :param call: The tool call.
-        :param tool_def: The tool's definition.
-        :param args: The raw arguments the model wrote.
-        :param handler: The rest of the validation lifecycle.
-        :return: The validated arguments (of the rewritten call when a
-            rewrite applied).
-        """
-        if getattr(tool_def, "name", "") != ASK_USER_TOOL_NAME:
-            return await handler(args)
-        normalized = _normalize_shapes(args)
-        if normalized is None:
-            # Nothing to rewrite: the ordinary lifecycle, unchanged.
-            return await handler(args)
-        try:
-            return await handler(normalized)
-        except Exception:
-            # A rewritten call that still fails is reported on the
-            # model's OWN arguments, so the error it sees is about what
-            # it actually wrote — and the error hook's value repair
-            # still applies to the original.
-            return await handler(args)
 
     @staticmethod
     async def on_tool_validate_error(

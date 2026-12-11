@@ -756,19 +756,61 @@ def build_memory_capability(root_dir: Path) -> Any:
         return None
 
 
+def workspace_backend(directory: str | Path) -> Any:
+    """The ONE place a directory becomes a workspace backend.
+
+    A thin factory over the harness's ``LocalWorkspaceBackend``, whose
+    job is to be the single place berg says "this directory is the
+    workspace" for the two sites that are NOT the run itself.
+
+    ``agents/build.py`` holds the run's ``LocalWorkspace`` capability —
+    that is the workspace a run's file tools act on, and it is the only
+    construction that decides the run's root. Two other sites need a
+    workspace with no run in flight: memory's store (below) and the UI's
+    ``/api/tool/execute`` seam (``ui/route_handlers/tools.py``). Each
+    built its own ``LocalWorkspaceBackend`` inline, which is how "the
+    workspace" came to have three answers.
+
+    This function is the shared answer for the out-of-run sites ONLY. It
+    deliberately does NOT choose the directory — that stays with the
+    caller's own resolver, because the two sites legitimately pin
+    DIFFERENT directories: the memory notebook lives in the resolved
+    config dir (``.berg-agents/memory/``, outside the run workspace on
+    purpose — see :func:`build_file_store`), while the seam serves the
+    harness root the UI resolves everywhere else. What is shared is the
+    CONSTRUCTION: one call, with the same normalization the run's
+    capability relies on — ``~`` is expanded by the backend, and its
+    ``ref.id`` is the absolute pin a relative ``'.'`` would otherwise
+    leave to the current directory.
+
+    :param directory: The directory to pin the backend to.
+    :return: A ``LocalWorkspaceBackend`` rooted at that directory.
+    """
+    from pydantic_ai.workspaces import LocalWorkspaceBackend
+
+    return LocalWorkspaceBackend(str(directory))
+
+
 def build_file_store(config_dir: Path) -> Any:
     """Build a ``FileMemoryStore`` rooted at the config dir on this machine.
 
-    ``FileMemoryStore('.', workspace=LocalWorkspaceBackend(dir))`` is the
+    ``FileMemoryStore('.', workspace=workspace_backend(dir))`` is the
     documented shape for keeping memory in a chosen directory while the
     agent works elsewhere; ``'.'`` then resolves inside that workspace.
     The store root is the config dir and the capability's scope supplies
     the ``memory`` segment, so files land at ``<config>/memory/*.md``.
 
+    The config dir is NOT the run workspace and must not become it: the
+    notebook is per-project state under ``.berg-agents/``, outside the
+    directory the model's own file tools can write (the authored-
+    capabilities dir is outside on purpose for the same reason). The
+    directory therefore stays exactly where it is; only the backend
+    construction goes through :func:`workspace_backend`, the one helper
+    the UI's tool seam calls too, so "what a workspace is" is said once.
+
     :param config_dir: Resolved config directory (``.berg-agents``).
     :return: A configured ``FileMemoryStore``.
     """
-    from pydantic_ai.workspaces import LocalWorkspaceBackend
     from pydantic_ai_harness.memory import FileMemoryStore
 
     return FileMemoryStore(
@@ -781,7 +823,7 @@ def build_file_store(config_dir: Path) -> Any:
         # the project, where nothing reads it, and every write reported
         # success.)
         ".",
-        workspace=LocalWorkspaceBackend(str(config_dir)),
+        workspace=workspace_backend(config_dir),
     )
 
 

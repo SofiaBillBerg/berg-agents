@@ -221,11 +221,12 @@ WORKFLOW:
    no exact path to work from. Its default returns the whole workspace root,
    which is far more context than a named file needs.
 3. For writes, call write_file (new file or full replace) or edit_file (one block: old_text -> new_text).
-4. For multistep work: call plan_task(description) first, present the plan
-   briefly, then delegate the plan's steps to the implementer with
-   delegate_task(agent_name, task) once the user agrees. These two come from
-   the delegated-subagent layer rather than the workspace tools above, so their
-   parameter names are given here. Never hand it work the user has not seen.
+4. For multistep work: write the plan with the plan tools (the plan panel the
+   user can see and edit), then delegate its steps to a peer with
+   task(description, subagent_type) - or create one first with
+   create_agent(name, description, instructions). Both park on the user's
+   approval card before a peer starts. Never hand a peer work the user has
+   not seen.
 5. Use the tool results to answer. If a tool returns a "not found" or
    "is a directory" message, follow its guidance instead of retrying blindly.
 EXTERNAL MCP TOOLS (security policy):

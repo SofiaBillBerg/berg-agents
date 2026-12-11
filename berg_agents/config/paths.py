@@ -314,6 +314,22 @@ def project_dir(project_id: str) -> Path:
     return projects_dir() / project_id
 
 
+def project_id_of(root_dir: str | Path | None) -> str:
+    """The project id a workspace root's durable rows are scoped by.
+
+    The TWO-step the durable stores each used to spell for themselves -
+    ``project_name`` then ``project_id_for`` - in ONE function, so a row
+    is scoped the same way whichever store wrote it. Two copies of the
+    two-step is how two stores quietly disagree about what "this project"
+    means, and a row then lands under a project nobody chose.
+
+    :param root_dir: Workspace root; None resolves from the working
+        directory.
+    :return: Folder-safe project id such as ``berg-agents``.
+    """
+    return project_id_for(project_name(root_dir))
+
+
 #: Characters collapsed to a single dash in a project id.
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 #: Longest project id, so path names stay usable.
