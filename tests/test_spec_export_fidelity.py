@@ -92,7 +92,7 @@ def _declarable_names() -> dict[str, Any]:
                 continue
             try:
                 name = getter()
-            except Exception as exc:  # ruff: ignore[blind-except] - unnameable is not a name
+            except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - unnameable is not a name
                 logger.debug("%s is not nameable: %s", candidate.__name__, exc)
                 continue
             if name:
@@ -395,6 +395,13 @@ def test_an_export_from_a_built_agent_carries_its_plugins(
     agent through ``exportable`` must reach the profile lookup as a NAME:
     handing it the Agent object instead reported "no profile" and wrote
     an empty file for an agent with fourteen capabilities.
+
+    The bound is a floor, not a census: it exists so "no profile" answers
+    empty rather than wrong. It went from fourteen-plus to eleven when
+    the library's own ``Thinking`` capability was switched off
+    (``context_manager=False, thinking=False`` - it was a duplicate of
+    berg's own compaction chain and a thinking budget nobody chose), and
+    one FEWER exports is the honest number now.
     """
     import yaml
 
@@ -405,8 +412,12 @@ def test_an_export_from_a_built_agent_carries_its_plugins(
 
     built = build_module.build_agent("general")
     report = se.exportable("general", built=built)
-    # The name survived the walk: fourteen capabilities, not none.
-    assert len(report["declarable"]) >= 12, report["declarable"]
+    # The name survived the walk: eleven capabilities, not none.
+    assert len(report["declarable"]) >= 11, report["declarable"]
+    # Thinking is not one of them any more, and that is the fix: berg has
+    # its own compaction chain and guards, so the library's Thinking and
+    # ContextManager defaults are switched off rather than duplicated.
+    assert "Thinking" not in report["declarable"], report["declarable"]
     text = se.spec_text(report["spec"])
     spec = AgentSpec.model_validate(yaml.safe_load(text))
     spec.model = "ollama:bonsai-2:9b"

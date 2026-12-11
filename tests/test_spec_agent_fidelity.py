@@ -53,9 +53,13 @@ import pytest
 
 
 #: A config whose provider declares one model, so a spec can name it.
+#: ``baseURL`` is declared on purpose: a provider block without an
+#: endpoint used to be pointed silently at api.openai.com, and that
+#: silent paid default is gone - a missing endpoint is now the loud
+#: config error it always should have been.
 _CONFIG = """
 {
-  "providers": { "testprov": { "models": { "test-model": { "name": "test-model" } } } }
+  "providers": { "testprov": { "models": { "test-model": { "name": "test-model" } }, "options": { "baseURL": "http://localhost:11434/v1" } } }
 }
 """
 
