@@ -89,6 +89,7 @@ agent-deps = [
     "subagents-pydantic-ai>=0.2.25",
     "typer>=0.28.0",
     "typesafe-sdk>=0.7.4",
+    "tzdata>=2026.6",
     "uvicorn[standard]>=0.52.1"]
 docs = [
     "pydoctor>=25.10.1",

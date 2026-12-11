@@ -143,3 +143,5 @@ w*.txt
 /skylos.json
 /analysis/
 /.berg-agents/**/
+/.berg-agents/.*
+/.berg-agents/active_session
