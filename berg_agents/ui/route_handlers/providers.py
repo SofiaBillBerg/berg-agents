@@ -26,6 +26,7 @@ from __future__ import annotations
 from typing import Any
 
 from berg_agents.agent_utilities.agent_card import DEFAULT_AGENT
+from berg_agents.providers.registry import provider_for_model
 from berg_agents.ui.schemas import (
     ActiveProvider,
     ModelTier,
@@ -117,14 +118,16 @@ def register_provider_routes(
         """Get the currently active provider/model pair.
 
         The model is the CHAT agent's row: the session's own choice when
-        it has made one, else the project's persisted default.
+        it has made one, else the project's persisted default. The
+        PROVIDER is read from the config for that model, never from the
+        process-global row - the two disagreed, and a run on a model
+        declared under one block was reported as another, which left the
+        header unable to name a (provider, model) pair at all.
 
         :return: Active provider response.
         """
-        return ActiveProvider(
-            provider=sessions.active_provider,
-            model=sessions.agent_model(DEFAULT_AGENT),
-        )
+        model = sessions.agent_model(DEFAULT_AGENT)
+        return ActiveProvider(provider=provider_for_model(model), model=model)
 
     @router.get("/api/providers/resolve")
     async def resolve_provider_model(model: str = "") -> ResolvedModel:

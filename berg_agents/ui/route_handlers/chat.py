@@ -31,13 +31,12 @@ import logging
 from typing import Any
 
 from berg_agents.agent_utilities.agent_card import DEFAULT_AGENT
-from berg_agents.agents.implementation import resolve_write_approval
 from berg_agents.capabilities.ask_user_repair import repair_questions
 from berg_agents.core.harness import Harness
 from berg_agents.durable_management.gate import StaleAnswerError
 from berg_agents.durable_management.projects import resolve_project
 from berg_agents.durable_management.transcripts import ensure_transcript
-from berg_agents.plans import plan_tools
+from berg_agents.ui import delegation_stream
 from berg_agents.ui.delegation_stream import build_delegation_event_stream
 from berg_agents.ui.live_run import LiveRun, last_status
 from berg_agents.ui.live_run import get as live_run_for
@@ -140,7 +139,7 @@ def _recorded_tool_returns(session_id: str, root_dir: str) -> dict[str, Any]:
             if found:
                 return found
         return {}
-    except Exception as exc:  # ruff: ignore[blind-except] - logged
+    except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - logged
         logger.warning("Recorded tool returns unreadable: %s", exc)
         return {}
 
@@ -511,21 +510,24 @@ async def encode_run_stream(
         return
         yield  # pragma: no cover - makes this an async generator
 
-    # The encoder is the delegation-aware one: the harness's `sub_agents`
-    # events (a delegated task's own stream, bracketed by its start and
-    # end) fall through a plain VercelAIEventStream's `handle_event`
-    # match silently, so without this a delegated run shows an empty
-    # delegate_task card. Reading them here also means the subagent's
-    # frames come from one encoder in run order - no side channel.
+    # The encoder comes from the delegation seam: a peer agent's own
+    # stream reaches this turn through an `event_stream_handler`, and the
+    # delegation_stream module owns that seam. The relay is bound for the
+    # duration of the stream, because the handler runs inside a peer's own
+    # run in the same turn and finds it through a context variable.
     stream = build_delegation_event_stream(sdk_version=6)
-    async for frame in _with_heartbeat(
-        stream.encode_stream(
-            stream.transform_stream(
-                cap_tool_results(_wire_events(events)), on_cancel=_on_cancel
+    token = delegation_stream.bind_relay(stream.relay)
+    try:
+        async for frame in _with_heartbeat(
+            stream.encode_stream(
+                stream.transform_stream(
+                    cap_tool_results(_wire_events(events)), on_cancel=_on_cancel
+                )
             )
-        )
-    ):
-        yield frame
+        ):
+            yield frame
+    finally:
+        delegation_stream.reset_relay(token)
 
 
 async def _with_heartbeat(
@@ -701,7 +703,7 @@ async def _durable_step(
     # turn restart-resumable rather than a fresh message list.
     try:
         run.conversation = await store.conversation(session_id)
-    except Exception as exc:  # ruff: ignore[blind-except] - logged
+    except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - logged
         logger.warning("conversation load skipped: %s", exc)
     if run.conversation is not None:
         # A turn interrupted mid-tool-loop leaves calls with no answer,
@@ -756,7 +758,7 @@ async def _durable_step(
                         parts=[SystemPromptPart(content=verification_note)]
                     )
                 )
-        except Exception as exc:  # ruff: ignore[blind-except] - logged
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - logged
             logger.warning("tool-call close-out skipped: %s", exc)
     # The session's own choice is recorded here, at the turn that made it:
     # its agent and the model each agent in the tree runs on. The map is
@@ -768,8 +770,14 @@ async def _durable_step(
             **sessions.agent_models,
             DEFAULT_AGENT: model_id or sessions.agent_model(DEFAULT_AGENT)},
     )
+    # root_dir, explicitly. Without it `_assemble` falls back to "." and the
+    # run's LocalWorkspace pins the server process's cwd, which agrees with
+    # `settings.root_dir` only because the server is started from the project
+    # root - a cwd accident, not a rule. The gated rebuild at line 1415 passes
+    # it; these two must too, or the same turn pins its workspace differently
+    # on its first pass and its second.
     agent_obj = await build_agent(
-        session_id=session_id, agent=agent, model_id=model_id
+        session_id=session_id, agent=agent, model_id=model_id, root_dir=root_dir
     )
     run.deps = await _turn_deps(sessions, session_id, model_id)
     run.start(
@@ -779,6 +787,63 @@ async def _durable_step(
         agent_name=agent or DEFAULT_AGENT,
     )
     return run, minted
+
+
+def configured_default_model() -> str:
+    """The configured default model, from ``bergagents.jsonc``.
+
+    The config is the authority on what a session runs when the user has
+    configured nothing for it. The process-global "active" row is NOT:
+    it holds whatever the newest WebUI pick wrote, so reading it as the
+    default made one session's choice the default for every fresh
+    session - a paid model included.
+
+    One rule, shared with ``server.py``'s boot default: both call
+    ``resolve_default_model``, so the app cannot boot on one model while
+    a fresh turn lands on another. The configured model wins when it is
+    declared (it may live under another provider block, and the provider
+    follows the model); otherwise the first model under the acting
+    provider is used, with a warning naming what was wrong with the
+    configured default.
+
+    :return: The model id, or "" when the acting provider declares no
+        model at all.
+    """
+    from berg_agents.providers.registry import resolve_default_model
+
+    return resolve_default_model()["model"]
+
+
+async def _recorded_model(sessions: Any, request: Any) -> str:
+    """The model THIS session already runs on, or "" when it has none.
+
+    The session's own record is the bound a resumed conversation is
+    promised: opening it runs what it ran. Reading it here - before any
+    global row is consulted - is what makes that true, because the
+    global row is only the default a FRESH chat starts from.
+
+    :param sessions: Session manager (workspace root).
+    :param request: The streaming request, whose body names the session.
+    :return: The recorded model, or "" for a session that has none.
+    """
+    try:
+        body = await request.json()
+    except Exception:  # ruff: ignore[catch-exception-or-base-exception] - no body, no record
+        return ""
+    raw = body.get("sessionId") if isinstance(body, dict) else None
+    if not isinstance(raw, str) or not raw.strip():
+        return ""
+    try:
+        from berg_agents.durable_management import conversation_store
+
+        root_dir = str(sessions._harness_root_dir())
+        store = conversation_store.get_store(root_dir)
+        view = await store.get(conversation_id=raw.strip())
+        return str(getattr(view.summary, "model", "") or "")
+    except Exception:  # ruff: ignore[catch-exception-or-base-exception] - unreadable record
+        # A missing or unreadable record is the fresh-session case: the
+        # caller falls back on configuration, which is the right answer.
+        return ""
 
 
 def _answers_from_deferred(deferred: Any) -> dict[str, dict[str, Any]]:
@@ -1110,6 +1175,10 @@ async def _adopt_session(
         body = await request.json()
         root_dir = sessions._harness_root_dir()
         store = conversation_store.get_store(root_dir)
+        # Resolved once and bound to both writes: the session record and
+        # its transcript header must name the same model, and resolving
+        # twice invites the two halves to disagree.
+        default_model = model_id or configured_default_model()
         await conversation_store.ensure_session(
             store,
             session_id,
@@ -1117,16 +1186,14 @@ async def _adopt_session(
             subtitle=conversation_store.first_user_text(
                 body.get("messages") if isinstance(body, dict) else None
             ),
-            model=model_id or sessions.agent_model(DEFAULT_AGENT),
+            model=default_model,
         )
         conversation_store.set_active_session(root_dir, session_id)
         # Durable append-only transcript: create the project record and
         # the session header line (idempotent — created_at is never
         # rewritten, so it survives restarts and renames).
         ensure_transcript(
-            session_id,
-            resolve_project(root_dir),
-            model=model_id or sessions.agent_model(DEFAULT_AGENT),
+            session_id, resolve_project(root_dir), model=default_model
         )
         # Refine the generated title with the intent once the first user
         # text is in hand: the session is created before any message
@@ -1220,7 +1287,7 @@ async def _resume_parked_turn(
     store = conversation_store.get_store(root_dir)
     try:
         conversation = await store.conversation(session_id)
-    except Exception as exc:  # ruff: ignore[blind-except] - logged
+    except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - logged
         logger.warning("parked turn load skipped: %s", exc)
         return None
     parked = getattr(conversation, "deferred_tool_requests", None)
@@ -1248,8 +1315,14 @@ async def _resume_parked_turn(
     run = register_live_run(LiveRun(session_id))
     run.root_dir = root_dir
     run.conversation = conversation
+    # root_dir, explicitly. Without it `_assemble` falls back to "." and the
+    # run's LocalWorkspace pins the server process's cwd, which agrees with
+    # `settings.root_dir` only because the server is started from the project
+    # root - a cwd accident, not a rule. The gated rebuild at line 1415 passes
+    # it; these two must too, or the same turn pins its workspace differently
+    # on its first pass and its second.
     agent_obj = await build_agent(
-        session_id=session_id, agent=agent, model_id=model_id
+        session_id=session_id, agent=agent, model_id=model_id, root_dir=root_dir
     )
     run.deps = await _turn_deps(sessions, session_id, model_id)
     run.resume(
@@ -1292,7 +1365,7 @@ async def _turn_deps(
         store = conversation_store.get_store(str(sessions._harness_root_dir()))
         view = await store.get(conversation_id=session_id)
         chosen = getattr(view.summary, "model", "") or model_id
-    except Exception as exc:  # ruff: ignore[blind-except] - the request's pick stands
+    except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - the request's pick stands
         logger.warning("recorded model read skipped: %s", exc)
     return AgentDeps(
         workspace_root=str(sessions._harness_root_dir()), chat_model=chosen
@@ -1300,7 +1373,12 @@ async def _turn_deps(
 
 
 async def _build_turn_agent(
-    sessions: SessionManager, *, session_id: str, agent: str, model_id: str
+    sessions: SessionManager,
+    *,
+    session_id: str,
+    agent: str,
+    model_id: str,
+    root_dir: str | None = None,
 ) -> Any:
     """Build the agent one turn runs under.
 
@@ -1321,7 +1399,11 @@ async def _build_turn_agent(
     :param model_id: Model override for this turn.
     :return: A configured pydantic-ai ``Agent``.
     """
-    root_dir = str(sessions._harness_root_dir())
+    # The root the turn asks for wins; otherwise resolve it from the
+    # session manager. Either way it is explicit before it reaches the
+    # assembly, so the run's LocalWorkspace never pins the server's cwd
+    # by accident.
+    root_dir = str(root_dir or sessions._harness_root_dir())
     from plugin_system.chat_integration import get_plugin_tools_for
 
     # The plan store is BERG'S OWN now (berg_agents.plans), so it is
@@ -1331,18 +1413,13 @@ async def _build_turn_agent(
     plugin_tools = await get_plugin_tools_for(
         "chat", root_dir=root_dir, session_id=session_id
     )
-    # The plan store's tools are a capability now (berg_agents.plans.
-    # capability), so they are NOT listed here. What still flows through is the
-    # same store, keyed by name, for the staged toolset's plan_task -
-    # which writes the plan through create_todo/add_subtask.
-    plan_store_tools = list(plan_tools(root_dir))
-
     # ONE path to build an agent: the registry card, whatever the selection.
     # The default chat agent used to be built by calling its builder
     # directly, which was a second construction path the card's own
     # capabilities - coordination among them - never saw. The card adds the
     # Peers capability for whichever agent is built, so both halves of the
     # selection reach the same agents and the same foundation.
+
     def _build() -> Any:
         return (
             _harness()
@@ -1351,7 +1428,6 @@ async def _build_turn_agent(
                 model_id=model_id or None,
                 root_dir=root_dir,
                 plugin_tools=plugin_tools,
-                plan_store_tools=plan_store_tools,
                 session_id=session_id,
                 # No StepPersistence here: it is a per-RUN observer, and a
                 # cached agent would hand the second pass the first pass's
@@ -1406,7 +1482,7 @@ async def _session_selection(session_id: str) -> dict[str, Any]:
     try:
         store = conversation_store.get_store()
         view = await store.get(conversation_id=session_id)
-    except Exception:  # ruff: ignore[blind-except] - no record means no selection
+    except Exception:  # ruff: ignore[catch-exception-or-base-exception] - no record means no selection
         return {"agent": "", "agent_models": {}}
     return {
         "agent": getattr(view.summary, "agent", "") or "",
@@ -1505,7 +1581,7 @@ def _authored_capabilities(app_state: Any) -> list[Any]:
         return []
     try:
         return list(loader.load_active())
-    except Exception as exc:  # ruff: ignore[blind-except] - a broken authored file is not a dead chat
+    except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a broken authored file is not a dead chat
         logger.warning("Authored capabilities not loaded: %s", exc)
         return []
 
@@ -1584,49 +1660,6 @@ def _track_context_usage(agent: Any) -> None:
         logger.warning(f"Context usage gauge unavailable: {exc}")
 
 
-async def _answer_delegated_approval(request: Request) -> Response:
-    """Answer a delegated child's gated write from the user's decision.
-
-    The approval card renders through berg's ordinary approval surface,
-    but it is answered here rather than in the deferred batch: the
-    pending call belongs to a *child* run the parent's batch cannot
-    reach, which is why the click previously left the write pending
-    forever. The decision travels to the resolver awaiting it inside
-    the child's run, and the write then executes normally.
-
-    :param request: FastAPI request; body is
-        ``{"call_id": str, "approved": bool}``. No ``?session=``: the
-        pending write is keyed on the call id, which is unique across
-        the process.
-    :return: Success dict, or a JSON error response.
-    """
-    try:
-        body = await request.json()
-    except Exception:
-        return JSONResponse(
-            status_code=400,
-            content={"detail": "Body must be JSON: {call_id, approved}"},
-        )
-    call_id = str((body or {}).get("call_id", "") or "")
-    approved = bool((body or {}).get("approved", False))
-    if not call_id:
-        return JSONResponse(
-            status_code=400, content={"detail": "call_id is required"}
-        )
-    if resolve_write_approval(call_id, approved=approved):
-        return JSONResponse(content={"resolved": True, "callId": call_id})
-    # Nothing waiting means the decision is spent: the run ended, the
-    # call was answered already, or the task was stopped underneath
-    # the card. Say so rather than reporting a success that changes
-    # nothing.
-    return JSONResponse(
-        status_code=409,
-        content={
-            "detail": "No delegated task is waiting on that call",
-            "stale": True},
-    )
-
-
 def _live_delegation_run(session_id: str | None) -> Any:
     """The session's live run while it can still take a delegation act.
 
@@ -1645,160 +1678,6 @@ def _live_delegation_run(session_id: str | None) -> Any:
     return run
 
 
-async def _answer_delegated_question(request: Request) -> Response:
-    """Answer the question a delegated task is waiting on, or say why not.
-
-    A delegated task that calls ``ask_parent`` blocks and is backgrounded;
-    the harness's own ``answer_task`` tool is the model-facing route to
-    answering it. This is the user-facing one, so the answer does not
-    depend on the chat model choosing to forward it - the question is
-    already on the wire as a ``data-delegation-question`` chunk, and this
-    is what the card it renders calls.
-
-    It is a separate request rather than a deferred-resume on
-    ``/api/chat/stream`` on purpose: the parent run is still LIVE and
-    streaming while the task waits, so a resume body would be read as
-    steering instead. Stale is a 409, not a silent success: the run may
-    have ended between the card being drawn and the user answering, and
-    the client then expires the card.
-
-    :param request: FastAPI request; body is
-        ``{"task_id": str, "answer": str}`` and ``?session=`` names the
-        session.
-    :return: Success dict, or a JSON error response.
-    """
-    session_id = request.query_params.get("session")
-    run = _live_delegation_run(session_id)
-    try:
-        body = await request.json()
-    except Exception:
-        return JSONResponse(
-            status_code=400,
-            content={"detail": "Body must be JSON: {task_id, answer}"},
-        )
-    task_id = str((body or {}).get("task_id", "") or "")
-    answer = str((body or {}).get("answer", "") or "")
-    if not task_id:
-        return JSONResponse(
-            status_code=400, content={"detail": "task_id is required"}
-        )
-    if run is None:
-        return JSONResponse(
-            status_code=409,
-            content={
-                "detail": "No live run is holding that question",
-                "stale": True},
-        )
-    if not await run.answer_delegated_question(task_id, answer):
-        return JSONResponse(
-            status_code=409,
-            content={
-                "detail": "That task is no longer waiting for an answer",
-                "stale": True},
-        )
-    # A Response on every branch, so the route needs no response_model and
-    # FastAPI never tries to build one from a union of a Response and a dict.
-    return JSONResponse(content={"answered": True, "taskId": task_id})
-
-
-async def _delegated_task_action(request: Request, action: str) -> Response:
-    """Steer or stop a delegated task, or say why not.
-
-    The shared body of the two delegated-task endpoints, because both do
-    the same three things: read the live run, find the task, act. They
-    differ only in the action, and a separate route each is what keeps
-    the two verbs honest on the wire.
-
-    Both act on the owner directly rather than through the chat model, for
-    the same reason the answer endpoint does: the parent run is live and
-    streaming while the task works, so anything routed through the model
-    would arrive a step late or not at all.
-
-    :param request: FastAPI request; body is ``{"task_id": str}`` plus
-        ``message`` for steering, and ``?session=`` names the session.
-    :param action: ``"message"`` or ``"cancel"``.
-    :return: Success or a JSON error response.
-    """
-    session_id = request.query_params.get("session")
-    run = _live_delegation_run(session_id)
-    try:
-        body = await request.json()
-    except Exception:
-        expected = "message" if action == "message" else "force"
-        return JSONResponse(
-            status_code=400,
-            content={"detail": f"Body must be JSON: {{task_id, {expected}}}"},
-        )
-    task_id = str((body or {}).get("task_id", "") or "")
-    if not task_id:
-        return JSONResponse(
-            status_code=400, content={"detail": "task_id is required"}
-        )
-    if run is None:
-        return JSONResponse(
-            status_code=409,
-            content={"detail": "No live run holds that task", "stale": True},
-        )
-
-    if action == "message":
-        message = str((body or {}).get("message", "") or "")
-        if not message.strip():
-            return JSONResponse(
-                status_code=400, content={"detail": "message is required"}
-            )
-        if not await run.message_delegated_task(task_id, message):
-            return JSONResponse(
-                status_code=409,
-                content={
-                    "detail": "That task is not running, so it cannot be steered",
-                    "stale": True},
-            )
-        return JSONResponse(content={"steered": True, "taskId": task_id})
-
-    # A graceful stop lets the current step finish; force interrupts it.
-    # The force flag is opt-in so a mis-click does not tear a half-written
-    # file.
-    force = bool((body or {}).get("force", False))
-    if not await run.cancel_delegated_task(task_id, force=force):
-        return JSONResponse(
-            status_code=409,
-            content={
-                "detail": "That task is not running, so there is nothing to stop",
-                "stale": True},
-        )
-    return JSONResponse(
-        content={"cancelled": True, "taskId": task_id, "force": force}
-    )
-
-
-def register_delegation_routes(router: APIRouter) -> None:
-    """Register the routes that act on a delegated task, not on the run.
-
-    A delegated task outlives the tool call that started it, so these
-    three verbs - answer its question, steer it, stop it - are separate
-    requests rather than part of a resume body. Each body lives in
-    :func:`_answer_delegated_question` or :func:`_delegated_task_action`,
-    so this is a routing table and nothing else.
-
-    :param router: Router to attach endpoints to.
-    """
-
-    @router.post("/api/chat/delegation-answer")
-    async def chat_delegation_answer(request: Request) -> Response:
-        """Answer a delegated task's question from the user's card."""
-        return await _answer_delegated_question(request)
-
-    @router.post("/api/chat/delegation-message")
-    async def chat_delegation_message(request: Request) -> Response:
-        """Steer a running delegated task with a message from the user."""
-        return await _delegated_task_action(request, "message")
-
-    @router.post("/api/chat/delegation-cancel")
-    async def chat_delegation_cancel(request: Request) -> Response:
-        """Stop a running delegated task (``force`` interrupts its step)."""
-        return await _delegated_task_action(request, "cancel")
-
-
 def register_chat_routes(
     router: APIRouter, *, harness: Harness, sessions: SessionManager
 ) -> None:
@@ -1808,10 +1687,6 @@ def register_chat_routes(
     :param harness: Shared harness (single instance per app).
     :param sessions: Session store (active provider/model + root dir).
     """
-    # The delegated-task routes are their own registration: they act on a
-    # task rather than on the run, and keeping them together is what keeps
-    # this function under the complexity ceiling.
-    register_delegation_routes(router)
 
     @router.post("/api/chat/stream")
     async def chat_stream(request: Request) -> Response:
@@ -1844,16 +1719,28 @@ def register_chat_routes(
             and ``accept`` header to pick the protocol and parse messages.
         :return: StreamingResponse with SSE chunks in Vercel AI protocol.
         """
-        # Model override via query param (the body is consumed by the adapter).
+        # Model resolution, in the order that matters: an explicit
+        # `?model=` override, then this session's own record, then the
+        # configured default.
+        #
+        # The middle step is what was missing. The old order read the
+        # process-global row first - which holds whatever the newest
+        # WebUI pick wrote - so a session that had chosen a model ran
+        # whatever the latest settings drawer set, and a fresh session
+        # inherited that pick too. The session's record is the bound the
+        # whole design promises, so it is read before anything global.
         model_id = (
             request.query_params.get("model")
-            or sessions.agent_model(DEFAULT_AGENT)
+            or await _recorded_model(sessions, request)
+            or configured_default_model()
             or ""
         )
 
         # A durable session's id is its task id: an id the client holds is
         # one it adopted from an earlier turn's response header, and a
-        # fresh chat mints nothing until its run exists to name.
+        # fresh chat mints nothing until its run exists to name. Tracking
+        # runs after the model is resolved, so the session's own record
+        # can be one of the things that resolved it.
         session_id, _conversation = await _track_chat_session(
             request, sessions, model_id, mint=False
         )
@@ -1873,12 +1760,18 @@ def register_chat_routes(
                 body=body,
                 agent=active_agent or "",
                 model_id=model_id,
-                build_agent=lambda *, session_id, agent, model_id: (
+                # This lambda is the seam `_durable_step` calls with the
+                # turn's root as well as its session/agent/model. Leaving
+                # `root_dir` out of the signature made every live chat
+                # turn fail with TypeError while the unit tests passed -
+                # they never came through this lambda.
+                build_agent=lambda *, session_id, agent, model_id, root_dir=None: (
                     _build_turn_agent(
                         sessions,
                         session_id=session_id,
                         agent=agent,
                         model_id=model_id,
+                        root_dir=root_dir,
                     )
                 ),
             )
@@ -1950,11 +1843,6 @@ def register_chat_routes(
             return {"stopped": False}
         run.cancel("stopped by user")
         return {"stopped": True}
-
-    @router.post("/api/chat/delegation-approval")
-    async def chat_delegation_approval(request: Request) -> Response:
-        """Answer a delegated child's gated write from the user's card."""
-        return await _answer_delegated_approval(request)
 
     @router.get("/api/chat/status")
     async def chat_status(request: Request) -> dict[str, Any]:

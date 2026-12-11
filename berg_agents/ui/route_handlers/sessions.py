@@ -38,6 +38,13 @@ from berg_agents.ui.schemas import (
 from berg_agents.ui.sessions import SessionManager
 from fastapi import APIRouter, HTTPException
 
+# Registered here as well as at app boot: this is the module that reads
+# stored sessions, and the warning fires on deserialization. A class the
+# registry does not know falls back to ``UnknownCapabilityPart``, so the
+# part is imported by the reader too - it cannot depend on something else
+# having been imported first.
+from pydantic_ai_harness.peers import PeerMessagePart, read_peer_message  # ruff: ignore[unused-import] - registration, not use
+
 logger = logging.getLogger(__name__)
 
 
@@ -280,13 +287,151 @@ async def _recover_transcript(
     recovered = _read_transcript_messages(sessions, session_id, root)
     if not recovered:
         return []
-    if not recovered:
-        return []
     try:
         await store.save(summary=saved.summary, messages=recovered)
-    except Exception as exc:  # ruff: ignore[blind-except] - logged
+    except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - logged
         logger.warning("transcript backfill skipped: %s", exc)
     return recovered
+
+
+async def _session_runs(sessions: Any, session_id: str) -> dict[str, Any]:
+    """The runs a session is coordinating, live and durable.
+
+    LIVE comes from this process's task managers: their handles carry a
+    child's own ``conversation_id`` and its current status, which is the
+    only place a running peer's status exists.
+
+    DURABLE comes from step persistence, NOT from the message bus. A bus
+    receiver is ``subagent-{task_id}`` (or ``parent``/``task_manager``) -
+    never a conversation - so treating one as a child session invented ids
+    the sidebar then tried to open. The real link is the harness's
+    ``RunRecord``: the session's own runs share its ``conversation_id``,
+    and each child run names its parent in ``parent_run_id``, which the
+    peer's recorder makes sure a delegated run actually leaves.
+
+    A session that coordinated nothing answers with an empty list rather
+    than an error: no traffic is the common case, not a failure.
+
+    :param sessions: Session manager (workspace root the store resolves).
+    :param session_id: The session to read from.
+    :return: ``{"parent", "runs"}``, each run carrying ``child_session``
+        so a UI can open the peer's own session.
+    """
+    from berg_agents.coordination.subagents import live_managers
+    from berg_agents.durable_management.step_store import step_store
+
+    runs: list[dict[str, Any]] = []
+    for manager in live_managers(session_id):
+        try:
+            handles = manager.task_manager.handles
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a manager is optional
+            # Logged, not swallowed: a manager that cannot be read is why
+            # a run is missing from the tree, and that should be visible
+            # rather than looking like no work happened.
+            logger.info("session runs read skipped: %s", exc)
+            continue
+        for handle in (handles or {}).values():
+            child = str(getattr(handle, "conversation_id", "") or "")
+            if not child or child == session_id:
+                continue
+            runs.append({
+                "task_id": str(getattr(handle, "task_id", "") or ""),
+                "agent": str(getattr(handle, "subagent_name", "") or ""),
+                "description": str(getattr(handle, "description", "") or ""),
+                "status": str(getattr(handle, "status", "") or ""),
+                "conversation_id": child,
+                "run_id": str(getattr(handle, "run_id", "") or "")})
+
+    try:
+        store = step_store()
+        # The session's own passes; each child run points back at one of
+        # them. This is the library's own lineage, not a second index.
+        parents = await store.list_runs(conversation_id=session_id)
+        for parent in parents:
+            for child_run in await store.list_runs(parent_run_id=parent.run_id):
+                child = str(getattr(child_run, "conversation_id", "") or "")
+                if not child or child == session_id:
+                    continue
+                runs.append({
+                    "task_id": "",
+                    "agent": str(getattr(child_run, "agent_name", "") or ""),
+                    "description": "",
+                    "status": "recorded",
+                    "conversation_id": child,
+                    "run_id": str(getattr(child_run, "run_id", "") or "")})
+    except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a tree outlives its recorder
+        # An unavailable pool or table must not make the tree unavailable:
+        # live runs are still readable, and the durable half is an
+        # addition, not the only source.
+        logger.info("session runs durable read skipped: %s", exc)
+
+    # A child whose conversation id the library minted names no session
+    # record, so the sidebar's link adopts it into an empty conversation.
+    # Record it here, once, and the link opens the peer's own session.
+    await _record_peer_sessions(
+        sessions, session_id, [run.get("conversation_id", "") for run in runs]
+    )
+
+    # One row per peer, on the key the frontend reads, with the live
+    # entry winning over its recorded counterpart.
+    deduped: dict[str, dict[str, Any]] = {}
+    for run in runs:
+        child = str(
+            run.get("conversation_id") or run.get("child_session") or ""
+        )
+        if not child or child == session_id:
+            continue
+        entry = {**run, "child_session": child}
+        prior = deduped.get(child)
+        if prior is None or (
+            prior.get("status") == "recorded"
+            and entry.get("status") != "recorded"
+        ):
+            deduped[child] = entry
+    return {"parent": session_id, "runs": list(deduped.values())}
+
+
+async def _record_peer_sessions(
+    sessions: Any, parent_session: str, children: list[str]
+) -> None:
+    """Give every peer in a run tree a session record of its own.
+
+    A peer's conversation id is whatever the library gave its run, which
+    is a bare uuid when the call named no chat trace. Such an id is a
+    valid session id but has no record, so following it from the tree
+    lands on a conversation the client has to invent. This creates the
+    record the link needs, named after the peer that owns it.
+
+    :param sessions: Session manager (workspace root the store resolves).
+    :param parent_session: The session that coordinated the peers.
+    :param children: The child conversation ids the tree read.
+    :return: None.
+    """
+    from berg_agents.durable_management import conversation_store
+
+    root = sessions._harness_root_dir()
+    store = conversation_store.get_store(root)
+    workspace = conversation_store.project_name(root)
+    for child in dict.fromkeys(children):
+        if not child or child == parent_session:
+            continue
+        try:
+            await store.get(conversation_id=child)
+            continue
+        except LookupError:
+            pass
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - one peer does not block the tree
+            logger.info("peer session %s not read: %s", child, exc)
+            continue
+        try:
+            await conversation_store.ensure_session(
+                store,
+                child,
+                workspace=workspace,
+                subtitle=f"peer of {parent_session}",
+            )
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a record is an addition, not the link
+            logger.info("peer session %s not recorded: %s", child, exc)
 
 
 async def record_session_selection(
@@ -346,6 +491,38 @@ async def record_session_selection(
             sessions._harness_root_dir(), session_id, bool(discoverable)
         )
     return conversation_store.summary_to_dict(updated)
+
+
+def register_coordination_routes(
+    router: APIRouter, *, sessions: SessionManager
+) -> None:
+    """Register the endpoints that read a session's delegated runs.
+
+    Separate from `register_session_routes`, which is already at the
+    complexity limit: a route added there is a route the linter refuses.
+    One register function per concern, which is also how the URL tree
+    reads - `/api/sessions/<id>/runs` belongs to coordination.
+
+    :param router: The router to add to.
+    :param sessions: Session manager (workspace root).
+    """
+
+    @router.get("/api/sessions/{session_id}/runs")
+    async def get_session_runs(session_id: str) -> dict[str, Any]:
+        """The delegated runs a session started, as a tree a UI can draw.
+
+        Every child carries its own ``conversation_id`` and its
+        ``parent_run_id`` - that link already exists on the task handle -
+        and `StepPersistence` records it, so the tree outlives the turn
+        that started it. Reading it here is what makes a peer's session
+        reachable from its parent's: following a run rather than being
+        told about one.
+
+        :param session_id: The session to read from.
+        :return: ``{"parent", "runs"}``, each run carrying its own
+            ``child_session`` so a UI can link to it.
+        """
+        return await _session_runs(sessions, session_id)
 
 
 def register_session_routes(

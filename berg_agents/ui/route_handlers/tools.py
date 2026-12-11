@@ -349,8 +349,9 @@ _SEAM_TOOL_DESCRIPTIONS: dict[str, str] = {
 def _file_toolset() -> Any:
     """The harness FileSystem toolset, built once and reused.
 
-    Stateless — every call passes its own LocalWorkspaceBackend, so one
-    instance serves every root. All ten tools are registered (reads,
+    Stateless — every call passes its own workspace backend (built by
+    ``workspace_backend``, the one shared construction), so one instance
+    serves every root. All ten tools are registered (reads,
     writes, edits, searches, listings) so the seam is not a subset that
     later has to grow; which ones the route serves is
     :data:`_SEAM_FILE_TOOLS` plus the ``run_command`` bridge.
@@ -420,12 +421,21 @@ async def _run_file_tool(tool: str, args: dict[str, Any], root_dir: str) -> str:
     (``settings.root_dir`` — bergagents.jsonc / BERG_AGENT_ROOT_DIR — via
     ``SessionManager._harness_root_dir``), never a hardcoded path.
 
+    This route has no run in flight to inherit a workspace from - the agent
+    is rebuilt per request - so the harness's documented out-of-run shape
+    is what serves the seam, and there is no run workspace to take here.
+    What it CAN do is not decide the workspace on its own: the backend
+    comes from :func:`~berg_agents.capabilities.context_capabilities.workspace_backend`,
+    the one construction memory's store uses too, so the directory each
+    site pins is still its own resolver's answer while "what a workspace
+    is" is said in one place rather than inline at every call.
+
     :param tool: The seam tool name.
     :param args: The arguments as the caller sent them.
     :param root_dir: The resolved workspace root.
     :return: The tool's output.
     """
-    from pydantic_ai.workspaces import LocalWorkspaceBackend
+    from berg_agents.capabilities.context_capabilities import workspace_backend
 
     toolset = _file_toolset()
     if toolset is None:
@@ -435,8 +445,7 @@ async def _run_file_tool(tool: str, args: dict[str, Any], root_dir: str) -> str:
         raise LookupError(f"unknown workspace tool {tool!r}")
     return str(
         await method(
-            workspace=LocalWorkspaceBackend(root_dir),
-            **_harness_args(tool, args),
+            workspace=workspace_backend(root_dir), **_harness_args(tool, args)
         )
     )
 

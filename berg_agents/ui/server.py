@@ -37,12 +37,28 @@ from berg_agents.agent_utilities.agent_card import DEFAULT_AGENT
 from berg_agents.config.paths import web_dist
 from berg_agents.config.settings import get_settings
 from berg_agents.core.harness import Harness, shared_harness
+from berg_agents.providers.registry import resolve_default_model
 from berg_agents.ui.routes import create_router
 from berg_agents.ui.sessions import SessionManager
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+
+# The ``Peers`` capability's message part, imported before any other berg
+# import: a stored message that carries one deserializes through a registry
+# that must already know the class, and pydantic-ai caches a serializer built
+# before the class existed - so a late import is silently too late. Importing
+# ahead of `routes` (which builds serializers) is what makes the class known
+# from the first read, not only after one.
+from pydantic_ai_harness.peers import PeerMessagePart, read_peer_message  # ruff: ignore[unused-import] - registration, not use
+
+#: The ``Peers`` capability's message part, imported at app construction
+#: so it is registered before anything deserializes a stored message.
+#: A session that received a peer message holds one, and without the
+#: class in the registry pydantic-ai falls back to
+#: ``UnknownCapabilityPart`` and warns on every read - which is what the
+#: sessions endpoint did for every transcript that had been messaged.
 
 logger = logging.getLogger(__name__)
 
@@ -223,7 +239,7 @@ async def _lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             from berg_agents.durable_management import postgres
 
             await postgres.stop()
-        except Exception as exc:  # ruff: ignore[blind-except] - logged
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - logged
             logger.warning("Postgres shutdown: %s", exc)
 
 
@@ -288,34 +304,16 @@ def create_app(
     # exact failure ("one app held two agent lists"); this call site
     # reintroduced it.
     resolved_harness = harness or shared_harness(enable_inference=True)
-    resolved_provider = active_provider or settings.provider or "ollama"
-    # Default model: the configured default wins when it names a
-    # declared model (it may live under a different provider block,
-    # in which case the provider follows the model); otherwise the
-    # first model under the active provider is used.
-    if settings.default_model:
-        try:
-            from berg_agents.providers.registry import (
-                resolve_model as _resolve_model,
-            )
-
-            resolved = _resolve_model(settings.default_model)
-            resolved_provider = resolved["_provider"]
-            resolved_model = resolved["model"]
-        except KeyError:
-            logger.warning(
-                "default_model %r is not declared in 'providers'; "
-                "falling back to the first model under %r",
-                settings.default_model,
-                resolved_provider,
-            )
-            block = (settings.providers or {}).get(resolved_provider) or {}
-            models = block.get("models") or {}
-            resolved_model = next(iter(models)) if models else ""
-    else:
-        block = (settings.providers or {}).get(resolved_provider) or {}
-        models = block.get("models") or {}
-        resolved_model = next(iter(models)) if models else ""
+    resolved_provider = active_provider or settings.provider
+    # Default model: the one rule, the same one every chat turn resolves
+    # the unnamed case with (``resolve_default_model``). The configured
+    # default wins when it names a declared model - it may live under a
+    # different provider block, and the provider follows the model -
+    # otherwise the first model under the acting provider is used.
+    # Boot and a turn therefore always agree on what an unnamed run is.
+    resolved = resolve_default_model(provider=resolved_provider)
+    resolved_model = resolved["model"]
+    resolved_provider = resolved["provider"] or resolved_provider
     # Provider list: explicit override wins, else every registry pair.
     if providers is not None:
         resolved_providers = providers
@@ -415,7 +413,7 @@ def create_app(
             harness=app.state.harness,
             base_url=f"http://127.0.0.1:{web_port}",
         )
-    except Exception as exc:  # ruff: ignore[blind-except] - a protocol must not stop the app
+    except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a protocol must not stop the app
         # Failure-isolated like the plugin warmup above: the web UI, chat and
         # workflow host keep serving even if the A2A surface cannot start.
         logger.warning("A2A agent surface not mounted: %s", exc)
