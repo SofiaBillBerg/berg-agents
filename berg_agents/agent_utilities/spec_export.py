@@ -252,7 +252,7 @@ def _carried(agent: str | Any) -> list[tuple[str, Any]]:
             from berg_agents.agents.build import build_agent
 
             agent_obj: Any = build_agent(agent)
-        except Exception as exc:  # ruff: ignore[blind-except] - export never breaks
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - export never breaks
             logger.warning(
                 "agent %s could not be built for export: %s", agent, exc
             )
@@ -322,7 +322,7 @@ def _builds(name: str, args: dict[str, Any]) -> bool:
             custom_capability_types=_spec_capability_types(),
         )
         ok = True
-    except Exception:  # ruff: ignore[blind-except] - the point is the failure
+    except Exception:  # ruff: ignore[catch-exception-or-base-exception] - the point is the failure
         ok = False
     _PROBED[key] = ok
     return ok
@@ -634,18 +634,18 @@ def _boot_for_export() -> None:
             from plugin_system import ensure_plugin_system_ready
 
             await ensure_plugin_system_ready()
-        except Exception as exc:  # ruff: ignore[blind-except] - best effort
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - best effort
             logger.info("export: plugin system not warmed: %s", exc)
         try:
             from berg_agents.durable_management import postgres
 
             await postgres.start()
-        except Exception as exc:  # ruff: ignore[blind-except] - best effort
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - best effort
             logger.info("export: Postgres not started: %s", exc)
 
     try:
         asyncio.run(_boot())
-    except Exception as exc:  # ruff: ignore[blind-except] - never fail an export
+    except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - never fail an export
         logger.info("export: warm-up skipped: %s", exc)
 
 
@@ -684,7 +684,7 @@ def _own_tool_names(agent: str) -> list[str]:
             from berg_agents.agents.build import build_agent
 
             agent_obj = build_agent(agent)
-        except Exception as exc:  # ruff: ignore[blind-except] - naming only
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - naming only
             logger.info("own tools unavailable for %s: %s", agent, exc)
             return []
     names: set[str] = set()

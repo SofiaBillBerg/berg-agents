@@ -224,6 +224,6 @@ async def rehydrate() -> dict[str, list[dict[str, Any]]]:
         await ensure()
         for kind in KINDS:
             history[kind] = await load(kind)
-    except Exception as exc:  # ruff: ignore[blind-except] - dashboard must start
+    except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - dashboard must start
         logger.warning("outcome history not loaded: %s", exc)
     return history

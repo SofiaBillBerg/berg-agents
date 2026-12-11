@@ -84,7 +84,7 @@ def _schedule_records(rows: tuple[tuple[str, dict[str, Any]], ...]) -> None:
         ) -> None:
             try:
                 await outcomes.record(kind, payload)
-            except Exception as exc:  # ruff: ignore[blind-except] - analytics only
+            except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - analytics only
                 logger.warning("outcome row not persisted (%s): %s", kind, exc)
 
         task = loop.create_task(_write())

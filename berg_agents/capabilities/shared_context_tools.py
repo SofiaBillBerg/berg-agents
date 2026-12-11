@@ -119,7 +119,7 @@ class SharedContextTools(AbstractCapability[Any]):
     def from_spec(
         cls,
         root_dir: str | Path | None = None,
-        id: str | None = "chat-shared_context",  # ruff: ignore[builtin-argument-shadowing] - the capability API's name
+        id: str | None = "chat-shared_context",  # ruff: ignore[builtin-parameter-shadowing] - the capability API's name
         defer_loading: bool = False,
         description: Any | None = None,
     ) -> SharedContextTools:

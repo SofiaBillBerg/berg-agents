@@ -152,7 +152,7 @@ def _configured_root_dir() -> str | None:
                     )
                     or ""
                 )
-            except Exception as exc:  # ruff: ignore[blind-except] - unreadable config
+            except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - unreadable config
                 logger.debug("Config %s unreadable: %s", candidate, exc)
                 continue
             value = value.strip()

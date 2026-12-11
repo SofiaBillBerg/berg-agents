@@ -55,7 +55,7 @@ def _block() -> dict[str, Any]:
 
         raw = get_settings().model_dump().get(_BLOCK)
         return dict(raw) if isinstance(raw, dict) else {}
-    except Exception as exc:  # ruff: ignore[blind-except] - logged
+    except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - logged
         logger.warning("permissions config unreadable: %s", exc)
         return {}
 
@@ -248,6 +248,6 @@ def build_permissions_capability() -> Any | None:
             ask_commands=_list(block, "ask_commands"),
             deny_commands=_list(block, "deny_commands"),
         )
-    except Exception as exc:  # ruff: ignore[blind-except] - logged
+    except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - logged
         logger.warning("permissions capability not built: %s", exc)
         return None

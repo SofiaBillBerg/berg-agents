@@ -156,7 +156,7 @@ def register_agent_routes(
                 agent=agent_name,
                 model_id=sessions.agent_model(agent_name),
             )
-        except Exception as exc:  # ruff: ignore[blind-except] - 404 is honest
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - 404 is honest
             logger.info(
                 "agent %s could not be built for export: %s", agent_name, exc
             )

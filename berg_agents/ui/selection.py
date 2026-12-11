@@ -58,7 +58,7 @@ def _project_selection_path(root_dir: str | Path | None) -> Path | None:
         )
 
         return selection_path(project_id_for(project_name(root_dir)))
-    except Exception:  # ruff: ignore[blind-except] - no project, no path
+    except Exception:  # ruff: ignore[catch-exception-or-base-exception] - no project, no path
         return None
 
 

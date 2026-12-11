@@ -121,7 +121,7 @@ def grade(deps: Any, requested_complexity: str | None = None) -> str | None:
         grader = Agent(model, output_type=_Grade)
         result = grader.run_sync(prompt)
         level = _normalise(str(getattr(result.output, "level", "") or ""))
-    except Exception as exc:  # ruff: ignore[blind-except] - routing must not fail a turn
+    except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - routing must not fail a turn
         logger.info("complexity grade unavailable: %s", exc)
         return None
 
@@ -160,7 +160,7 @@ def _grade_prompt(deps: Any) -> str:
         learnings = SharedContext.resolve(
             getattr(deps, "workspace_root", None)
         ).read("learnings")
-    except Exception as exc:  # ruff: ignore[blind-except] - context is optional
+    except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - context is optional
         logger.debug("learnings unreadable for grading: %s", exc)
     if learnings.strip():
         blocks.append(f"Project learnings:\n{learnings.strip()}")

@@ -305,7 +305,7 @@ class AskUserRepair(AbstractCapability):
     def __init__(
         self,
         *,
-        # ruff: ignore[builtin-argument-shadowing] - the capability API's name
+        # ruff: ignore[builtin-parameter-shadowing] - the capability API's name
         id: str | None = None,
     ) -> None:
         """Store the durable identity this capability binds under.

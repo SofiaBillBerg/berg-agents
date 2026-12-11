@@ -277,14 +277,14 @@ def user_disabled_servers() -> set[str]:
         from plugin_system.chat_integration import get_plugin_manager
 
         manager = get_plugin_manager()
-    except Exception:  # ruff: ignore[blind-except] - no manager, no choice
+    except Exception:  # ruff: ignore[catch-exception-or-base-exception] - no manager, no choice
         # Not warmed yet (a standalone call, a test, an import): the
         # config is then the only readable expression of the choice, so
         # fall back to reading it directly rather than assuming "on".
         return _config_disabled_servers()
     try:
         entries = manager.registry.list_plugins()
-    except Exception:  # ruff: ignore[blind-except] - registry unreadable
+    except Exception:  # ruff: ignore[catch-exception-or-base-exception] - registry unreadable
         return _config_disabled_servers()
     off: set[str] = set()
     for entry in entries:
@@ -308,7 +308,7 @@ def _config_disabled_servers() -> set[str]:
     """
     try:
         config = _load_config()
-    except Exception:  # ruff: ignore[blind-except] - unreadable config
+    except Exception:  # ruff: ignore[catch-exception-or-base-exception] - unreadable config
         return set()
     return {
         str(name)

@@ -257,7 +257,7 @@ class BergAgentExecutor(AgentExecutor):
         await updater.add_artifact([Part(text=answer)])
         await updater.complete(_message([Part(text=answer)]))
 
-    # ruff: ignore[no-self-use]
+    # ruff: ignore[unused-self]
     async def cancel(
         self, context: RequestContext, event_queue: EventQueue
     ) -> None:

@@ -174,7 +174,7 @@ def _short_args(call: Any) -> str:
 
     try:
         raw = json.dumps(getattr(call, "args", None) or {}, default=str)
-    except Exception:  # ruff: ignore[blind-except] - naming only
+    except Exception:  # ruff: ignore[catch-exception-or-base-exception] - naming only
         raw = "{...}"
     if len(raw) > _MAX_NAMED_ARGS_CHARS:
         return f"{raw[: _MAX_NAMED_ARGS_CHARS - 3]}..."
@@ -345,7 +345,7 @@ def _describe_model(model_id: str) -> str:
                 "check the ${env:VAR} spelling and that the variable is set"
             )
         return f'model "{model_id}" via provider "{resolved.get("_provider") or resolved.get("provider") or "openai"}"{location}'
-    except Exception as exc:  # ruff: ignore[blind-except] - naming only
+    except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - naming only
         # An unresolvable model is the most useful failure of all: it
         # means no provider declares this id.
         return (
@@ -401,7 +401,7 @@ def _retry_note(exc: Exception) -> str:
         return ""
     try:
         from berg_agents.agents.build import _retry_attempts, _retry_max_delay
-    except Exception:  # ruff: ignore[blind-except] - naming only
+    except Exception:  # ruff: ignore[catch-exception-or-base-exception] - naming only
         return ""
     attempts = _retry_attempts()
     return (
@@ -565,7 +565,7 @@ class LiveRun:
                     self.push(event)
         except asyncio.CancelledError:
             raise
-        except Exception as exc:  # ruff: ignore[blind-except] - recorded
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - recorded
             self.state = "failed"
             await self._persist_failure(
                 _failure_detail(exc, model_id, self.session_id),
@@ -615,7 +615,7 @@ class LiveRun:
             recording = step_store.persistence_capability(
                 self.agent_name or "general"
             )
-        except Exception as exc:  # ruff: ignore[blind-except] - a turn outlives its recorder
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a turn outlives its recorder
             logger.warning("step recording unavailable this pass: %s", exc)
             return []
         return [recording] if recording is not None else []
@@ -679,7 +679,7 @@ class LiveRun:
                         self.push(event)
             except asyncio.CancelledError:
                 raise
-            except Exception as exc:  # ruff: ignore[blind-except] - recorded
+            except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - recorded
                 self.state = "failed"
                 # The turn that just died is written before anything else:
                 # this is the only moment its messages exist anywhere but
@@ -889,7 +889,7 @@ class LiveRun:
 
             store = conversation_store.get_store(self.root_dir)
             await store.save_conversation_state(self.session_id, conversation)
-        except Exception as exc:  # ruff: ignore[blind-except] - logged
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - logged
             logger.warning("conversation state skipped: %s", exc)
 
     async def _persist(self) -> None:
@@ -916,7 +916,7 @@ class LiveRun:
             await conversation_store.record_turn(
                 store, self.session_id, self.history
             )
-        except Exception as exc:  # ruff: ignore[blind-except] - logged
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - logged
             logger.warning("session persist skipped: %s", exc)
 
     async def _persist_failure(
@@ -985,7 +985,7 @@ class LiveRun:
             logger.error(
                 "failed turn persisted for the record: %s", self.session_id
             )
-        except Exception as store_exc:  # ruff: ignore[blind-except] - logged
+        except Exception as store_exc:  # ruff: ignore[catch-exception-or-base-exception] - logged
             # The original failure is the news; this one is secondary,
             # but it is still logged, because a turn that cannot be
             # written at all is a second loss.
@@ -1043,7 +1043,7 @@ class LiveRun:
             store = conversation_store.get_store(self.root_dir)
             view = await store.get(conversation_id=self.session_id)
             self.deps.chat_model = getattr(view.summary, "model", "") or ""
-        except Exception:  # ruff: ignore[blind-except] - a read blip keeps the current model
+        except Exception:  # ruff: ignore[catch-exception-or-base-exception] - a read blip keeps the current model
             return
 
     # -- the run's acts ----------------------------------------------------
@@ -1096,7 +1096,7 @@ class LiveRun:
         if run is not None and hasattr(run, "enqueue"):
             try:
                 run.enqueue(text)
-            except Exception as exc:  # ruff: ignore[blind-except] - logged
+            except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - logged
                 logger.warning("steer not delivered mid-turn: %s", exc)
         self._steers.append(text)
         return True
@@ -1249,7 +1249,7 @@ def _fabricated_tool_results(result: Any) -> list[str]:
         if callable(getter):
             try:
                 messages = list(getter())
-            except Exception:  # ruff: ignore[blind-except] - guarded
+            except Exception:  # ruff: ignore[catch-exception-or-base-exception] - guarded
                 messages = []
             break
     invented: list[str] = []

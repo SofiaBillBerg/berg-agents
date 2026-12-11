@@ -469,7 +469,7 @@ class Planner(AbstractAgent):
 
     # Instance method required by the AbstractAgent contract;
     # scoring is a pure function of the task dict.
-    # ruff: ignore[no-self-use]
+    # ruff: ignore[unused-self]
     def can_handle(self, task: dict[str, Any]) -> float:
         """Score confidence for handling a task.
 
@@ -492,7 +492,7 @@ class Planner(AbstractAgent):
         return 0.5
 
     # Instance method required by the AbstractAgent contract.
-    # ruff: ignore[no-self-use]
+    # ruff: ignore[unused-self]
     def execute(
         self, task: dict[str, Any], context: TaskContext, model: Any = None
     ) -> AgentResult:
@@ -523,7 +523,7 @@ class Planner(AbstractAgent):
             metadata={"plan_depth": plan["plan_depth"]},
         )
 
-    # ruff: ignore[no-self-use]
+    # ruff: ignore[unused-self]
     def build_agent(self, **kwargs: Any) -> Any:
         """The planner's runnable pydantic-ai agent.
 
