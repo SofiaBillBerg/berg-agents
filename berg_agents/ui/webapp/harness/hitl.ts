@@ -47,9 +47,7 @@ import {
   ASK_USER_TOOL_NAME,
   isQuestionAnswerPayload,
   parseQuestionCall} from "./askUser";
-import { partToolName, delegatedApprovalIds } from "./messageParts";
-
-import { apiFetch } from "@/envConfig";
+import { partToolName } from "./messageParts";
 
 /** One approval card: a tool call the user decides on. */
 export interface PendingApproval {
@@ -64,10 +62,6 @@ export interface PendingApproval {
   decided?: boolean;
   /** User's denial reason, when rejected with one. */
   reason?: string;
-  /** True when the call belongs to a delegated task rather than to this
-        run, so it is answered through the delegation endpoint instead of
-        the resume batch. */
-  delegated?: boolean;
 }
 
 /**
@@ -253,11 +247,7 @@ export function pendingApprovalsFrom(
         pendingApprovals.push({
           id: approvalId,
           toolName,
-          args,
-          // A delegated task's approvals cannot be answered
-          // through the run's resume batch, so they are told
-          // apart here from the bracket the relay already scans.
-          delegated: delegatedApprovalIds(msg).has(approvalId)});
+          args});
       }
     }
   }
@@ -315,13 +305,6 @@ export function approvalBatchFrom(
       const decided = p.state === "approval-responded";
       const reason =
         typeof approval?.reason === "string" ? approval.reason : undefined;
-      if (delegatedApprovalIds(msg).has(approvalId)) {
-        // A delegated task's write is answered inside its own card,
-        // not in this top-level batch: the run cannot resolve it,
-        // so showing it here would offer a click that does
-        // nothing.
-        continue;
-      }
       if (!approvalBatch.some((a) => a?.id === approvalId)) {
         approvalBatch.push({ id: approvalId, toolName, args, decided, reason });
       }
@@ -481,9 +464,6 @@ export interface HitlResponderDeps {
 export interface HitlResponders {
   respondToApproval: (id: string, approved: boolean, reason?: string) => void;
   respondToAllApprovals: (approved: boolean, reason?: string) => Promise<void>;
-  /** Answer a delegated task's gated write. The run's batch cannot, so
-        this is a separate route to the child. */
-  resolveDelegatedApproval: (id: string, approved: boolean) => Promise<void>;
   editApprovalArgs: (id: string, args: unknown) => void;
   revertApproval: (id: string) => void;
   respondToQuestion: (
@@ -529,15 +509,6 @@ export function createHitlResponders(deps: HitlResponderDeps): HitlResponders {
       );
       return;
     }
-    // A delegated task's write is not the run's to answer: the SDK
-    // would throw on an id it does not hold, so it goes to the
-    // endpoint that reaches the child instead. Same decision, one
-    // more door - which is why the two paths sit together here.
-    const delegated = pendingApprovalsFrom(messages).find((a) => a?.id === id);
-    if (delegated?.delegated) {
-      await resolveDelegatedApproval(id, approved);
-      return;
-    }
     try {
       await addToolApprovalResponse({ id, approved, reason });
     } catch (err) {
@@ -558,19 +529,6 @@ export function createHitlResponders(deps: HitlResponderDeps): HitlResponders {
     // bound to the click, so on a batch the final card still saw two
     // pending parts and sent nothing.
     await answerDirectly?.();
-  };
-
-  // Answer a delegated task's gated write. Lives in the hook so the
-  // decision travels the one path the run cannot.
-  const resolveDelegatedApproval = async (id: string, approved: boolean) => {
-    try {
-      await apiFetch("/api/chat/delegation-approval", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ call_id: id, approved })});
-    } catch (error) {
-      console.warn("[useAISDKChat] delegated approval failed:", error);
-    }
   };
 
   // Answer EVERY pending approval at once (batch convenience).
@@ -717,7 +675,6 @@ export function createHitlResponders(deps: HitlResponderDeps): HitlResponders {
   return {
     respondToApproval,
     respondToAllApprovals,
-    resolveDelegatedApproval,
     editApprovalArgs,
     revertApproval,
     respondToQuestion,

@@ -112,7 +112,7 @@ export interface MessageListProps {
   isAnimating?: boolean;
   /** Answer a delegated task's gated write. Absent means the caller has
         no such surface (export, tests), and the buttons are not drawn. */
-  onResolveDelegatedApproval?: (callId: string, approved: boolean) => void;
+  onAnswerApproval?: (callId: string, approved: boolean) => void;
 }
 
 /**
@@ -500,12 +500,12 @@ function StartedAgentSessionLink({ call }: { call: MessageToolCall }) {
 function SubagentRow({
   call,
   isAnimating,
-  onResolveDelegatedApproval,
+  onAnswerApproval,
   pluginTools}: {
   call: MessageToolCall;
   /** Whether the turn is still streaming. */
   isAnimating?: boolean;
-  onResolveDelegatedApproval?: (callId: string, approved: boolean) => void;
+  onAnswerApproval?: (callId: string, approved: boolean) => void;
   /** Tool names that belong to a plugin surface. */
   pluginTools: ReadonlySet<string>;
 }) {
@@ -564,7 +564,7 @@ function SubagentRow({
             isAnimating={isAnimating}
             parts={call.children}
             pluginTools={pluginTools}
-            onResolveDelegatedApproval={onResolveDelegatedApproval}
+            onAnswerApproval={onAnswerApproval}
           />
         ) : liveWaiting && preview ? (
           /* The agent parked on a gate and its work did not stream
@@ -625,12 +625,12 @@ function SubagentRow({
 function ToolTraceGroup({
   calls,
   isAnimating,
-  onResolveDelegatedApproval,
+  onAnswerApproval,
   pluginTools}: {
   calls: NonNullable<ChatMessage["toolCalls"]>;
   /** Whether the turn is still streaming. */
   isAnimating?: boolean;
-  onResolveDelegatedApproval?: (callId: string, approved: boolean) => void;
+  onAnswerApproval?: (callId: string, approved: boolean) => void;
   /** Tool names that belong to a plugin surface. */
   pluginTools: ReadonlySet<string>;
 }) {
@@ -643,7 +643,7 @@ function ToolTraceGroup({
         calls={calls}
         isAnimating={isAnimating}
         pluginTools={pluginTools}
-        onResolveDelegatedApproval={onResolveDelegatedApproval}
+        onAnswerApproval={onAnswerApproval}
       />
     );
   }
@@ -671,7 +671,7 @@ function ToolTraceGroup({
           calls={calls}
           isAnimating={isAnimating}
           pluginTools={pluginTools}
-          onResolveDelegatedApproval={onResolveDelegatedApproval}
+          onAnswerApproval={onAnswerApproval}
         />
       </TraceCollapsibleContent>
     </TraceCollapsible>
@@ -691,12 +691,12 @@ function ToolTraceGroup({
 function ToolTrace({
   calls,
   isAnimating,
-  onResolveDelegatedApproval,
+  onAnswerApproval,
   pluginTools}: {
   calls: NonNullable<ChatMessage["toolCalls"]>;
   /** Whether the turn is still streaming. */
   isAnimating?: boolean;
-  onResolveDelegatedApproval?: (callId: string, approved: boolean) => void;
+  onAnswerApproval?: (callId: string, approved: boolean) => void;
   /** Tool names that belong to a plugin surface. */
   pluginTools: ReadonlySet<string>;
 }) {
@@ -715,7 +715,7 @@ function ToolTrace({
               call={call}
               isAnimating={isAnimating}
               pluginTools={pluginTools}
-              onResolveDelegatedApproval={onResolveDelegatedApproval}
+              onAnswerApproval={onAnswerApproval}
             />
           ) : (
             <ToolLine
@@ -738,7 +738,7 @@ function ToolTrace({
 function SubagentWork({
   parts,
   isAnimating,
-  onResolveDelegatedApproval,
+  onAnswerApproval,
   pluginTools}: {
   /** The agent's streamed work, when any came back. An agent
       run whose parts never streamed into this call (it runs as its own
@@ -746,7 +746,7 @@ function SubagentWork({
   parts?: MessageParts;
   /** Whether the turn is still streaming (thinking shown open by default). */
   isAnimating?: boolean;
-  onResolveDelegatedApproval?: (callId: string, approved: boolean) => void;
+  onAnswerApproval?: (callId: string, approved: boolean) => void;
   /** Tool names that belong to a plugin surface. */
   pluginTools: ReadonlySet<string>;
 }) {
@@ -771,10 +771,10 @@ function SubagentWork({
           pluginTools={pluginTools}
         />
       )}
-      {/* A delegated task's gated write, decided in place. It sits
-                with the work it belongs to rather than in the run's
-                approval batch, which cannot answer it. */}
-      {onResolveDelegatedApproval &&
+      {/* A gated call made inside a peer's run. It answers through the same
+                resume batch every other approval does, and sits with the
+                work it belongs to rather than in the run's strip. */}
+      {onAnswerApproval &&
         (parts?.toolCalls ?? [])
           .filter((c) => c.state === "approval-requested")
           .filter((c) => Boolean(c.toolCallId))
@@ -803,7 +803,7 @@ function SubagentWork({
                   size="sm"
                   variant="default"
                   onPress={() =>
-                    onResolveDelegatedApproval(call.toolCallId as string, true)
+                    onAnswerApproval(call.toolCallId as string, true)
                   }
                 >
                   ✅ Approve
@@ -813,7 +813,7 @@ function SubagentWork({
                   size="sm"
                   variant="secondary"
                   onPress={() =>
-                    onResolveDelegatedApproval(call.toolCallId as string, false)
+                    onAnswerApproval(call.toolCallId as string, false)
                   }
                 >
                   ❌ Reject
@@ -835,7 +835,7 @@ function SubagentWork({
 export function MessageList({
   history = [],
   isAnimating,
-  onResolveDelegatedApproval}: MessageListProps) {
+  onAnswerApproval}: MessageListProps) {
   const pluginTools = usePluginToolNames();
 
   /**
@@ -933,7 +933,7 @@ export function MessageList({
                   calls={toolCalls}
                   isAnimating={isAnimating}
                   pluginTools={pluginTools}
-                  onResolveDelegatedApproval={onResolveDelegatedApproval}
+                  onAnswerApproval={onAnswerApproval}
                 />
               )}
             </MessageContent>

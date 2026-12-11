@@ -152,7 +152,6 @@ function ChatContent() {
     approvalBatch,
     respondToApproval,
     respondToAllApprovals,
-    resolveDelegatedApproval,
     editApprovalArgs,
     revertApproval,
     questionBatch,
@@ -924,7 +923,7 @@ function ChatContent() {
                       isExecuting={isStreaming}
                       toolResults={toolResults}
                       transcript={transcriptWithAnswers}
-                      onResolveDelegatedApproval={resolveDelegatedApproval}
+                      onAnswerApproval={respondToApproval}
                     />
                   </div>
                   {/*
@@ -991,7 +990,7 @@ function ChatContent() {
                   isExecuting={isStreaming}
                   toolResults={toolResults}
                   transcript={transcriptWithAnswers}
-                  onResolveDelegatedApproval={resolveDelegatedApproval}
+                  onAnswerApproval={respondToApproval}
                 />
               )}
               {/* Input bar - always visible at the bottom. shrink-0 so a

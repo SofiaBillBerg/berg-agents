@@ -66,7 +66,7 @@ export interface ChatTranscriptProps {
   /** Whether the assistant turn is currently streaming (animates code blocks). */
   isAnimating?: boolean;
   /** Answer a delegated task's gated write from its own card. */
-  onResolveDelegatedApproval?: (callId: string, approved: boolean) => void;
+  onAnswerApproval?: (callId: string, approved: boolean) => void;
   /** Optional tool results to display as collapsible cards */
   toolResults?: ToolResult[];
 }
@@ -95,7 +95,7 @@ export function ChatTranscript({
   hitlRequest,
   onExport,
   toolResults,
-  onResolveDelegatedApproval}: ChatTranscriptProps) {
+  onAnswerApproval}: ChatTranscriptProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
 
   // Follow the live edge only while the reader is AT it.
@@ -192,7 +192,7 @@ export function ChatTranscript({
             <MessageList
               history={transcript}
               isAnimating={isAnimating}
-              onResolveDelegatedApproval={onResolveDelegatedApproval}
+              onAnswerApproval={onAnswerApproval}
             />
 
             {/* HITL Pending Notice */}
