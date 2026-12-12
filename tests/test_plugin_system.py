@@ -15,15 +15,12 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://gnu.org/licenses/agpl-3.0.html>.
 
-"""The plugin system discovers, loads and serves its plugins.
+"""The plugin system discovers, loads and enables the plugins it is given.
 
-Consolidated from three earlier scratch files that each covered part of
-this and asserted nothing: they logged progress and swallowed every
-exception, so they passed whether or not discovery worked. Two of them
-also wrote todo files into the repository instead of a temp directory.
-
-This file covers the same ground with assertions, and writes only to
-``tmp_path``.
+The fixture plugin is built inside ``tmp_path`` for every test, so the
+suite asserts the general contract - manifest, discovery, load, enable,
+capability registration - without depending on any plugin this checkout
+happens to ship.
 """
 
 from __future__ import annotations
@@ -36,66 +33,121 @@ from typing import Any
 import pytest
 
 
-#: The checkout's plugin directory, from this file's location.
-PLUGINS_DIR = Path(__file__).parent.parent / "berg_plugins"
+#: The id the fixture plugin declares.
+FIXTURE_ID = "berg-plugin-fixture"
 
-#: The plugin every other test in the tree depends on.
-SHARED_TODO_ID = "berg-plugin-shared-todo"
+#: The fixture manifest. Identity, one tool capability, auto-enable.
+_MANIFEST = """
+id: "berg-plugin-fixture"
+version: "0.0.1"
+name: "Fixture Plugin"
+description: "A minimal plugin for the plugin-system tests."
+entry_point: "fixture_pkg.fixture:FixturePlugin"
+capabilities:
+  - type: tool
+    id: "fixture"
+    name: "Fixture"
+    description: "Echo one string."
+    tools: ["echo"]
+lifecycle:
+  auto_enable: true
+"""
+
+#: The fixture's Python. One tool, no settings, no lifecycle work.
+_MODULE = '''
+"""The fixture plugin's entry point."""
+
+from pydantic_ai.tools import Tool
+
+from plugin_system.lifecycle.bergplugin import BergPlugin
+from plugin_system.plugin_context import PluginContext
+from plugin_system.plugin_contract import ToolCapability
 
 
-def test_discovery_finds_the_shared_todo_plugin() -> None:
-    """Discovery finds the plugin the rest of the app is built on.
+def echo(text: str) -> str:
+    """Return ``text`` unchanged.
 
-    Shared-todo is the plan store berg's agents read and write, so
-    discovery failing for it would be a outage, not a detail. Asserted by
-    id rather than by a count, so "found three things, none of them ours"
+    :param text: The string to return.
+    :return: The same string.
+    """
+    return text
+
+
+class FixturePlugin(BergPlugin):
+    """One tool capability, so registration has something to prove."""
+
+    async def on_load(self, context: PluginContext) -> None:
+        """Accept the load; this plugin has nothing to read.
+
+        :param context: Plugin context (unused).
+        """
+        _ = context
+
+    def get_capabilities(self) -> list:
+        """The plugin's one tool.
+
+        :return: A single ``ToolCapability`` wrapping ``echo``.
+        """
+        return [
+            ToolCapability(
+                type="tool",
+                tool=Tool(echo, name="echo"),
+                risk_level="low",
+            )
+        ]
+'''
+
+
+@pytest.fixture
+def plugin_root(tmp_path: Path) -> Path:
+    """A plugin directory holding the fixture plugin.
+
+    :param tmp_path: The test's own temporary directory.
+    :return: Directory to hand to discovery.
+    """
+    package = tmp_path / "plugins" / "fixture" / "fixture_pkg"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    (package / "fixture.py").write_text(_MODULE, encoding="utf-8")
+    (package.parent / "plugin.yaml").write_text(_MANIFEST, encoding="utf-8")
+    return tmp_path / "plugins"
+
+
+def test_discovery_finds_a_plugin_declared_on_a_search_path(
+    plugin_root: Path,
+) -> None:
+    """Discovery reports the plugin whose manifest sits on the path.
+
+    Asserted by id rather than by a count, so "found something, not this"
     cannot pass.
     """
     from plugin_system.discovery.discovery_process import PluginDiscovery
 
-    discovered = asyncio.run(PluginDiscovery().discover_all([PLUGINS_DIR]))
+    discovered = asyncio.run(PluginDiscovery().discover_all([plugin_root]))
     ids = {meta.id for meta in discovered}
-    assert SHARED_TODO_ID in ids, f"not discovered: {sorted(ids)}"
+    assert FIXTURE_ID in ids, f"not discovered: {sorted(ids)}"
 
 
-def test_the_shared_todo_manifest_declares_its_identity() -> None:
-    """plugin.yaml parses and names the plugin discovery reports.
+def test_the_manifest_is_parsed_into_the_declared_identity(
+    plugin_root: Path,
+) -> None:
+    """The manifest is the source of the id and entry point discovery uses.
 
-    The manifest is the source of the id and version discovery answers
-    with, so a manifest that no longer parses is a plugin that silently
-    stops being discoverable.
+    :param plugin_root: Directory holding the fixture plugin.
     """
-    import yaml
+    from plugin_system.discovery.discovery_process import load_manifest
 
-    manifest = PLUGINS_DIR / "shared-todo" / "plugin.yaml"
-    data: dict[str, Any] = yaml.safe_load(manifest.read_text(encoding="utf-8"))
-    assert data["id"] == SHARED_TODO_ID
-    assert data["name"]
-    assert data["entry_point"]
-
-
-def test_the_shared_todo_plugin_contributes_no_capabilities() -> None:
-    """The plan store's tools are berg's own, so the plugin registers none.
-
-    The tools used to live here, and ``get_plan_store_tools`` had to
-    resolve them for every agent while IGNORING the manifest's role
-    list, because a manifest edit had silently taken the plan store away
-    from a turn. They moved to ``berg_agents.plans``; registering them
-    here as well would be a second registration of one tool set, which
-    is the near-duplicate the project rule removes - and two
-    capabilities sharing a native tool id is a construction failure.
-    """
-    from shared_todo import SharedToDoPlugin
-
-    assert SharedToDoPlugin().get_capabilities() == []
+    metadata = load_manifest(plugin_root / "fixture" / "plugin.yaml")
+    assert metadata.id == FIXTURE_ID
+    assert metadata.entry_point == "fixture_pkg.fixture:FixturePlugin"
+    assert metadata.path == plugin_root / "fixture"
 
 
-def test_the_plugin_manager_loads_and_enables_shared_todo() -> None:
-    """The manager reaches ENABLED for the plugin, not merely discovers it.
+def test_the_manager_loads_and_enables_the_plugin(plugin_root: Path) -> None:
+    """The manager reaches ENABLED, not merely discovery.
 
     Discovery is not loading; a plugin that discovers and never enables
-    answers with no tools at all, which is what the log-only version of
-    this test could not see.
+    contributes no tools to a turn.
     """
     from plugin_system import PluginManager
 
@@ -106,37 +158,25 @@ def test_the_plugin_manager_loads_and_enables_shared_todo() -> None:
             self.name = "test-app"
 
     class _Harness:
+        """The harness surface the manager is constructed against."""
+
         def __init__(self) -> None:
             self.name = "test-harness"
 
     manager = PluginManager(_App(), _Harness())
-    asyncio.run(_drive(manager))
+    asyncio.run(_drive(manager, plugin_root))
 
 
-async def _drive(manager: Any) -> None:
-    """Initialize, discover, load and enable, then report the final state.
+async def _drive(manager: Any, plugin_root: Path) -> None:
+    """Initialize, discover, load and enable, then assert the state.
 
     :param manager: The manager under test.
+    :param plugin_root: Directory holding the fixture plugin.
     :raises AssertionError: When the plugin does not reach ENABLED.
     """
     await manager.initialize()
-    await manager.discover_plugins([PLUGINS_DIR])
+    await manager.discover_plugins([plugin_root])
     await manager.load_all()
     await manager.enable_all()
     states = {p["id"]: p["state"] for p in await manager.list_plugins()}
-    assert states.get(SHARED_TODO_ID) == "enabled", states
-
-
-@pytest.mark.parametrize(
-    "tool_name", ["create_todo", "list_todos", "complete_todo", "add_subtask"]
-)
-def test_the_plan_tools_are_importable(tool_name: str) -> None:
-    """The tool names berg binds by are importable from BERG.
-
-    They moved out of the plugin and into ``berg_agents.plans``, so the
-    import that matters is berg's own - and a plan store that only
-    existed inside a plugin would keep failing here.
-    """
-    from berg_agents.plans import tools
-
-    assert callable(getattr(tools, tool_name))
+    assert states.get(FIXTURE_ID) == "enabled", states
