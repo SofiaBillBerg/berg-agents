@@ -128,8 +128,8 @@ const runtimeGlobals = {
   }};
 
 await esbuild.build({
-  entryPoints: [path.join(pkgRoot, "ui", "TodoSurface.tsx")],
-  outfile: path.join(pkgRoot, "ui", "dist", "todo-surface.js"),
+  entryPoints: [path.join(pkgRoot, "ui", "SurfacePanel.tsx")],
+  outfile: path.join(pkgRoot, "ui", "dist", "surface.js"),
   bundle: true,
   format: "esm",
   platform: "browser",
@@ -186,7 +186,7 @@ time.
 The reference plugin keeps a small helper:
 
 ```ts
-// berg_plugins/shared-todo/ui/runtime.ts
+// berg_plugins/my-plugin/ui/runtime.ts
 export function apiBase(): string {
   return String(window.BergRuntime?.apiBase ?? "");
 }
@@ -220,7 +220,7 @@ bundle instead would freeze it at build time and break under
 4. **It renders your component** with a fixed props contract:
 
 ```ts
-interface PluginSurfaceProps {
+interface SurfaceProps {
   view: "panel" | "canvas"; // docked vs wide
   refreshKey: number; // bump → refetch
   onClose?: () => void;
@@ -238,9 +238,11 @@ A plugin that
 both declares tools and renders them can omit the list --- the host
 falls back to counting the plugin's own tools.
 A surface-only plugin
-declares no tools, so without the list it would never refresh: that is
-why a surface rendering berg's own data (shared-todo's Todos panel
-over `berg_agents/plans`) names those tools in its manifest.
+declares no tools, so without the list it would never refresh: a surface
+that renders data its own tools do not produce names those tools in its
+manifest's `refresh_tools`.
+Berg's native Todos panel takes the same list from `GET /api/plans`
+rather than from a manifest.
 `onCount` feeds the badge on the host's
 toolbar button.
 
@@ -259,7 +261,7 @@ URL stable and rebuild freely.
 
 ## A complete example
 
-Place this in your plugin package as `ui/TodoSurface.tsx`:
+Place this in your plugin package as `ui/SurfacePanel.tsx`:
 
 ```tsx
 "use client";
@@ -268,22 +270,29 @@ import {useEffect, useState} from "react";
 import {Button, Card} from "@heroui/react";
 import {apiFetch} from "./runtime";
 
-export interface TodoSurfaceProps {
+export interface SurfacePanelProps {
   view: "panel" | "canvas";
   refreshKey: number;
   onClose?: () => void;
 }
 
-export function TodoSurface({view, refreshKey, onClose}: TodoSurfaceProps) {
+export function SurfacePanel({view, refreshKey, onClose}: SurfacePanelProps) {
   const [todos, setTodos] = useState<string[]>([]);
 
   useEffect(() => {
-    // Reach the host's backend through the runtime-provided base. The
-    // plan store is berg's own, so a surface reads it through berg's
+    // Reach the host's backend through the runtime-provided base. What
+    // this surface shows is berg's plan store, read through berg's own
     // endpoint — the plugin dispatch path is for tools a plugin owns.
-    void apiFetch("/api/plans/tools/list_todo_items")
+    void apiFetch("/api/plans/tools/list_todo_items", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: "{}"})
       .then((r) => r.json())
-      .then((d) => setTodos((d.todos ?? []).map((t: {title: string}) => t.title)))
+      .then((d) =>
+        setTodos(
+          (d.result ?? []).map((t: {title: string}) => t.title),
+        ),
+      )
       .catch(() => undefined);
   }, [refreshKey]);
 
@@ -299,18 +308,19 @@ export function TodoSurface({view, refreshKey, onClose}: TodoSurfaceProps) {
   );
 }
 
-export default TodoSurface;
+export default SurfacePanel;
 ```
 
 Then in `plugin.yaml`:
 
 ```yaml
 ui:
-  entry: "ui/dist/todo-surface.js"
-  export: "TodoSurface"
+  entry: "ui/dist/surface.js"
+  export: "SurfacePanel"
   placement: "side-panel"
   label: "📋 My Plugin"
   width: 340
+  refresh_tools: ["list_todo_items"]
 ```
 
 Run `bun run build:ui`, restart the server, and your plugin's button
@@ -323,15 +333,14 @@ appears in the toolbar.
 - [ ] React / ReactDOM / component library are esbuild externals
 - [ ] Backend calls go through `window.BergRuntime.apiBase`
 - [ ] Your component exports the name named in `ui.export`
-- [ ] You accept `PluginSurfaceProps` and honor `refreshKey`
+- [ ] You accept `SurfaceProps` and honor `refreshKey`
 
 ## Known gaps
 
-- **Static import only.** The host maps plugin ids to components in
-  `app/plugins/registry.tsx`, so a new plugin needs one entry there to
-  be *listed*.
-  Everything after that is runtime --- but that one line is
-  host code, and making it fully data-driven is not done yet.
+- **Bundles must be built ahead of time.** The host lists a plugin as
+  soon as `GET /api/plugins` reports its `ui:` block, but a bundle that
+  does not exist yet reports `entry_built: false` and renders a reason
+  instead of the panel.
 - **Standalone dev mode.** Running a plugin's `next dev` in isolation
   is possible but has no documented workflow yet.
 - **`FallbackCompaction`** and `WarnNearLimits` are part of the harness

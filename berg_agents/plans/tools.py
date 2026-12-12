@@ -15,22 +15,17 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://gnu.org/licenses/agpl-3.0.html>.
 
-"""The plan store: one Markdown todo list per session, written by both.
+"""The plan store: one Markdown todo list per project, written by both.
 
 A plan is the substrate the whole collaborative loop runs on - the chat
 agent and the planner author it, the implementer works through it step by
 step, and the user edits the same file by hand. That is berg's own
-product, so these tools are berg's own: they used to live in the
-shared-todo plugin, and ``get_plan_store_tools`` had to resolve them for
-every agent while IGNORING the plugin manifest's role list, because a
-manifest edit had silently taken the plan store away from a turn. Core
-capability in a plugin's registry needed a bypass to stay reachable; here
-there is no registry to bypass.
+product, so these tools are berg's own.
 
 Every tool takes ``todo_path`` and defaults it to ``./sharedtodos/``.
 That parameter is not for the model: :mod:`berg_agents.plans.store` binds
-it to the session's own directory and removes it from the schema, so a
-model cannot redirect the store and two sessions keep different plans.
+it to the project's own directory and removes it from the schema, so a
+model cannot redirect the store.
 """
 
 from __future__ import annotations
@@ -681,3 +676,21 @@ def rename_subtask(
         f"Renamed subtask #{index} on '{todo_id}' "
         f"from '{previous}' to '{text.strip()}'."
     )
+
+
+#: Every tool the plan store offers, in one list. The session binding and
+#: the panel's refresh list both read it, so neither can drift from what
+#: this module actually defines.
+TOOLS: tuple[Any, ...] = (
+    add_subtask,
+    complete_todo,
+    create_todo,
+    delete_subtask,
+    delete_todo,
+    list_subtasks,
+    list_todo_items,
+    list_todos,
+    rename_subtask,
+    set_subtask_done,
+    update_todo,
+)

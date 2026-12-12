@@ -1,10 +1,12 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import type { SurfaceProps } from "@/app/surfaces/types";
+
+import React, { useEffect, useState } from "react";
 import { Streamdown } from "streamdown";
+import useSWR from "swr";
 
-import { apiFetch, sessionId } from "./runtime";
-
+import { apiFetch } from "@/envConfig";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -32,60 +34,31 @@ export interface TodoItem {
   file: string;
 }
 
-export interface TodoPanelProps {
-  /** Side-panel (narrow) or canvas (wide) presentation. */
-  view: "panel" | "canvas";
-  /** Bump to force a refetch (e.g. after an agent todo tool call). */
-  refreshKey: number;
-  /** Report the open-todo count for the host tool-bar badge. */
-  onCount?: (open: number) => void;
-  /** Switch between panel and canvas views. */
-  onToggleView?: () => void;
-  /** Close the surface. */
-  onClose?: () => void;
-  /** Layout classes from the parent (width). */
-  className?: string;
-  /** Inline style from the host (e.g. manifest width). */
-  style?: React.CSSProperties;
-}
-
 type TodoFilter = "all" | "open" | "done";
 
 async function callTool(
   tool: string,
   args: Record<string, unknown> = {},
 ): Promise<unknown> {
-  const sid = sessionId();
-  const body = sid ? { ...args, sessionId: sid } : args;
-  // Berg's own plan store endpoint. The tools used to live in this
-  // plugin and were reached through the plugin system's generic
-  // dispatch; they moved into berg_agents.plans, so the panel talks to
-  // berg directly and the plugin system is no longer in the path at all.
+  // The plan store's own endpoint (see berg_agents/ui/route_handlers/plans.py).
   const resp = await apiFetch(`/api/plans/tools/${tool}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body)});
+    body: JSON.stringify(args)});
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
     throw new Error(
       typeof data?.detail === "string" ? data.detail : `HTTP ${resp.status}`,
     );
   }
-  // The tool's own return value, NOT a string of it. Berg's plan
-  // endpoints answer {"result": ...} where the result is structured -
-  // a list of todo objects for list_todo_items. Stringifying an array
-  // gives "[object Object],..." and the panel could never read it back,
-  // which is why the panel rendered an empty list against a store that
-  // had the todos in it.
+  // The endpoint returns the tool's value unchanged, so list_todo_items
+  // arrives as a structured array rather than a string of one.
   return data.result;
 }
 
 function parseTodoItems(listResult: unknown): TodoItem[] {
-  // The endpoint's result is already the structured list, so the parse
-  // the old code did - find the first "[" and JSON.parse from there -
-  // only ever ran against a stringification that had already destroyed
-  // the objects. Take the list directly, and still accept a JSON string
-  // for a tool that answers in text.
+  // list_todo_items answers with a list; the JSON-string branch covers a
+  // text-form answer without stringifying structured results.
   if (Array.isArray(listResult)) return listResult as TodoItem[];
   if (typeof listResult !== "string") return [];
   const start = listResult.indexOf("[");
@@ -111,11 +84,26 @@ export function TodoSurface({
   onToggleView,
   onClose,
   className,
-  style}: TodoPanelProps) {
-  const [todos, setTodos] = useState<TodoItem[]>([]);
+  style}: SurfaceProps) {
+  // One reader for the list: SWR owns the fetch, the 15s poll and the
+  // revalidation an agent's plan-tool call triggers through refreshKey.
+  // refreshKey is part of the KEY, not an effect dependency, so a bump
+  // re-reads without a second state machine beside the data.
+  const {
+    data,
+    error: loadError,
+    isLoading,
+    mutate} = useSWR(
+    ["plan-todos", refreshKey],
+    async () => parseTodoItems(await callTool("list_todo_items")),
+    { refreshInterval: 15000, keepPreviousData: true },
+  );
+  const todos = data ?? [];
   const [filter, setFilter] = useState<TodoFilter>("all");
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  /** A failed action (create, rename, …); a read failure comes from SWR. */
+  const [actionError, setActionError] = useState<string | null>(null);
+  const error = actionError ?? (loadError ? String(loadError) : null);
+  const loading = isLoading;
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [creating, setCreating] = useState(false);
@@ -126,27 +114,6 @@ export function TodoSurface({
   const [renamingTodo, setRenamingTodo] = useState<string | null>(null);
   const [todoTitleDraft, setTodoTitleDraft] = useState("");
   const [todoDescDraft, setTodoDescDraft] = useState("");
-
-  const fetchTodos = useCallback(async () => {
-    try {
-      setTodos(parseTodoItems(await callTool("list_todo_items")));
-      setError(null);
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    setLoading(true);
-    void fetchTodos();
-  }, [fetchTodos, refreshKey]);
-
-  useEffect(() => {
-    const timer = window.setInterval(() => void fetchTodos(), 15000);
-    return () => window.clearInterval(timer);
-  }, [fetchTodos]);
 
   const openCount = todos.filter((t) => t.status !== "done").length;
   useEffect(() => {
@@ -169,9 +136,9 @@ export function TodoSurface({
         description});
       setTitle("");
       setDescription("");
-      await fetchTodos();
+      await mutate();
     } catch (e) {
-      setError(String(e));
+      setActionError(String(e));
     } finally {
       setCreating(false);
     }
@@ -182,9 +149,9 @@ export function TodoSurface({
     setBusyId(todo.id);
     try {
       await callTool("update_todo", { todo_id: todo.id, status });
-      await fetchTodos();
+      await mutate();
     } catch (e) {
-      setError(String(e));
+      setActionError(String(e));
     } finally {
       setBusyId(null);
     }
@@ -195,9 +162,9 @@ export function TodoSurface({
     setBusyId(todo.id);
     try {
       await callTool("delete_todo", { todo_id: todo.id });
-      await fetchTodos();
+      await mutate();
     } catch (e) {
-      setError(String(e));
+      setActionError(String(e));
     } finally {
       setBusyId(null);
     }
@@ -211,9 +178,9 @@ export function TodoSurface({
         todo_id: todo.id,
         index,
         done});
-      await fetchTodos();
+      await mutate();
     } catch (e) {
-      setError(String(e));
+      setActionError(String(e));
     } finally {
       setBusyId(null);
     }
@@ -229,9 +196,9 @@ export function TodoSurface({
         index,
         text});
       setRenamingSub(null);
-      await fetchTodos();
+      await mutate();
     } catch (e) {
-      setError(String(e));
+      setActionError(String(e));
     } finally {
       setBusyId(null);
     }
@@ -253,9 +220,9 @@ export function TodoSurface({
         title: nextTitle,
         description: todoDescDraft});
       setRenamingTodo(null);
-      await fetchTodos();
+      await mutate();
     } catch (e) {
-      setError(String(e));
+      setActionError(String(e));
     } finally {
       setBusyId(null);
     }
@@ -268,9 +235,9 @@ export function TodoSurface({
     try {
       await callTool("add_subtask", { todo_id: todo.id, text });
       setSubDrafts((prev) => ({ ...prev, [todo.id]: "" }));
-      await fetchTodos();
+      await mutate();
     } catch (e) {
-      setError(String(e));
+      setActionError(String(e));
     } finally {
       setBusyId(null);
     }
@@ -281,9 +248,9 @@ export function TodoSurface({
     setBusyId(`${todo.id}:sub${index}`);
     try {
       await callTool("delete_subtask", { todo_id: todo.id, index });
-      await fetchTodos();
+      await mutate();
     } catch (e) {
-      setError(String(e));
+      setActionError(String(e));
     } finally {
       setBusyId(null);
     }
@@ -317,7 +284,7 @@ export function TodoSurface({
           aria-label="Refresh todos"
           size="sm"
           variant="secondary"
-          onPress={() => void fetchTodos()}
+          onPress={() => void mutate()}
         >
           ↻
         </Button>

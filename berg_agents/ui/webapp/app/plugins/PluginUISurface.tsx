@@ -31,8 +31,7 @@
 
 "use client";
 
-import type { ComponentType } from "react";
-import type { PluginSurfaceProps } from "./registry.tsx";
+import type { SurfaceComponent, SurfaceProps } from "../surfaces/types";
 
 import { useEffect, useState } from "react";
 
@@ -41,7 +40,7 @@ import { loadPluginSurface } from "./registry.tsx";
 import { Card } from "@/components/ui/card";
 import { Spinner } from "@/components/ui/spinner";
 
-export interface PluginUISurfaceProps extends PluginSurfaceProps {
+export interface PluginUISurfaceProps extends SurfaceProps {
   /** Plugin id to render (from `/api/plugins`). */
   pluginId: string;
   /** Declared `ui:` block from the plugin manifest. */
@@ -55,7 +54,7 @@ interface LoadedSurface {
   /** Which `ui:` block this answer belongs to. */
   ui?: Record<string, unknown> | null;
   /** The mounted surface, or null when the load found none. */
-  component: ComponentType<PluginSurfaceProps> | null;
+  component: SurfaceComponent | null;
   /** Why the surface could not be mounted, when it could not. */
   error: string | null;
 }
@@ -127,7 +126,7 @@ export function PluginUISurface({
     );
   }
 
-  const Surface = component as ComponentType<PluginSurfaceProps>;
+  const Surface = component as SurfaceComponent;
   return <Surface {...rest} />;
 }
 

@@ -18,15 +18,10 @@
 """Bind the plan store to a directory, and keep that directory the user's.
 
 A plan is Markdown the user reads and edits, so it lives at project scope
-where she looks for it. What the binding buys is not the scope but the
-PIN: ``todo_path`` is bound to one directory and removed from the
+where the user looks for it. What the binding buys is not the scope but
+the PIN: ``todo_path`` is bound to one directory and removed from the
 model-visible schema, so a model cannot point the store somewhere else.
-That is the whole safety property, and it holds at any scope.
-
-It is written here rather than imported from the plugin system because
-the plan store is core: a core capability reaching into a plugin
-manifest for its own storage binding would put a declaration in charge of
-where berg keeps its plans.
+That is the whole safety property.
 """
 
 from __future__ import annotations
@@ -41,13 +36,8 @@ from berg_agents.config.paths import resolve_data_dir
 
 logger = logging.getLogger(__name__)
 
-#: The subdirectory a session's plan lives in, under the project folder.
+#: The subdirectory the project's plan lives in, under the project folder.
 SUBDIR = "todos"
-
-#: The directory a session with no id (or an unusable one) reads and
-#: writes. A sessionless turn still has to land somewhere stable; naming
-#: it keeps two such turns on one list rather than scattering them.
-DEFAULT_KEY = "_default"
 
 #: The parameter every plan tool carries and berg binds away.
 PARAMETER = "todo_path"
@@ -61,50 +51,19 @@ def plan_tools(root_dir: str | Path | None) -> list[Any]:
     :param root_dir: Project root, which resolves the project folder.
     :return: Ready-to-use tools, every one with ``todo_path`` bound.
     """
-    from berg_agents.plans.tools import (
-        add_subtask,
-        complete_todo,
-        create_todo,
-        delete_subtask,
-        delete_todo,
-        list_subtasks,
-        list_todo_items,
-        list_todos,
-        rename_subtask,
-        set_subtask_done,
-        update_todo,
-    )
+    from berg_agents.plans.tools import TOOLS
 
     directory = plan_dir(root_dir)
-    return bind(
-        [
-            add_subtask,
-            complete_todo,
-            create_todo,
-            delete_subtask,
-            delete_todo,
-            list_subtasks,
-            list_todo_items,
-            list_todos,
-            rename_subtask,
-            set_subtask_done,
-            update_todo],
-        directory,
-    )
+    return bind(list(TOOLS), directory)
 
 
 def plan_dir(root_dir: str | Path | None) -> Path:
     """The directory this project's plan lives in.
 
-    PROJECT scope, which is where it started and where it belongs: a plan
-    is Markdown the user reads and edits by hand, so it sits where she
-    looks for it rather than under a session key she never typed. It was
-    session-scoped for a while on the reasoning that two conversations
-    must not read each other's list — but that was never the safety
-    property. The property is the binding: ``todo_path`` is pinned and
-    stripped from the model-visible schema, so a model cannot redirect
-    the store whichever directory it points at. Scope decides whose
-    plan it is, not whether it can be stolen.
+    A plan is Markdown the user reads and edits by hand, so it lives at
+    project scope where the user looks for it. The safety property is the
+    binding, not the scope: ``todo_path`` is pinned and stripped from the
+    model-visible schema, so a model cannot redirect the store.
 
     WHERE it lives is not this module's to decide: ``resolve_data_dir``
     owns the rule, so a named root gives
@@ -121,19 +80,15 @@ def plan_dir(root_dir: str | Path | None) -> Path:
 
 
 def unbound_dir(root_dir: str | Path | None) -> Path:
-    """The plan directory when no session is in play.
+    """The plan directory, without creating it.
 
-    Used by the paths and diagnostics surfaces, which need to name a
-    directory without building tools for one.
+    Used by the diagnostics endpoint, which needs to name the directory
+    the tools read and write without building tools for it.
 
-    Same rule as :func:`plan_dir`, from the same
-    ``resolve_data_dir`` - the point of the centralized resolver is that
-    this module does not hold a second copy of the fallback.
-
-    :param root_dir: Project root, or ``None``.
+    :param root_dir: Project root, or ``None`` when no project is known.
     :return: Absolute path (not created here).
     """
-    return resolve_data_dir(SUBDIR, root_dir) / DEFAULT_KEY
+    return resolve_data_dir(SUBDIR, root_dir)
 
 
 def bind(tools: list[Any], directory: Path) -> list[Any]:
@@ -217,30 +172,7 @@ def _pin(function: FunctionType, directory: Path) -> FunctionType:
     return pinned
 
 
-def _safe_segment(raw: str, *, fallback: str) -> str:
-    """One path segment, safe to join under the project folder.
-
-    A session id is opaque text; it can carry ``..``, a slash or a NUL,
-    and a session named ``../../etc`` must not be able to walk out of the
-    project directory. Anything unusable falls back rather than raising -
-    a turn's storage path is not the place to fail a turn.
-
-    :param raw: Session id, possibly empty or hostile.
-    :param fallback: Segment to use instead.
-    :return: A single safe path segment.
-    """
-    cleaned = "".join(
-        character
-        for character in raw.strip()
-        if character.isalnum() or character in "-_."
-    ).lstrip(".")
-    if not cleaned or cleaned in {".", ".."}:
-        return fallback
-    return cleaned[:120]
-
-
 __all__ = [
-    "DEFAULT_KEY",
     "PARAMETER",
     "SUBDIR",
     "bind",

@@ -628,7 +628,7 @@ class PluginManager:
             module_path, class_name = entry.metadata.entry_point.split(":")
 
             # Ensure the plugin directory is importable so local
-            # plugins (e.g. berg_plugins/shared-todo) resolve without
+            # plugins (e.g. berg_plugins/my-plugin) resolve without
             # requiring an installed distribution.
             plugin_dir = entry.metadata.path
             if plugin_dir is not None:

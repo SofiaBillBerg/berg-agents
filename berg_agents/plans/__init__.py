@@ -15,7 +15,7 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://gnu.org/licenses/agpl-3.0.html>.
 
-"""Berg's own plan store: the tools, and the session binding for them.
+"""Berg's own plan store: the tools, and the project binding for them.
 
 One call for a turn, one for the UI, from one place:
 :func:`berg_agents.plans.store.plan_tools`. The tools themselves are plain
@@ -25,7 +25,6 @@ reason the format is Markdown and not a database row nobody can open.
 """
 
 from berg_agents.plans.store import (
-    DEFAULT_KEY,
     PARAMETER,
     SUBDIR,
     bind,
@@ -35,7 +34,6 @@ from berg_agents.plans.store import (
 )
 
 __all__ = [
-    "DEFAULT_KEY",
     "PARAMETER",
     "SUBDIR",
     "bind",

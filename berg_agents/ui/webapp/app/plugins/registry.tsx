@@ -40,32 +40,12 @@
 
 "use client";
 
-import type { ComponentType } from "react";
-
-import React from "react";
+import type { SurfaceComponent } from "../surfaces/types";
 
 import { installBergRuntime } from "../runtime/berg-runtime";
 
 if (typeof window !== "undefined") {
   installBergRuntime();
-}
-
-/** Props the host passes to any plugin surface. */
-export interface PluginSurfaceProps {
-  /** Side-panel (docked) or canvas (wide) presentation. */
-  view: "panel" | "canvas";
-  /** Bump to force a refetch (e.g. after an agent tool call). */
-  refreshKey: number;
-  /** Close the surface. */
-  onClose?: () => void;
-  /** Switch between panel and canvas views. */
-  onToggleView?: () => void;
-  /** Report a headline count for the host tool-bar badge. */
-  onCount?: (n: number) => void;
-  /** Layout classes from the host (e.g. width). */
-  className?: string;
-  /** Inline style from the host (e.g. manifest width). */
-  style?: React.CSSProperties;
 }
 
 /** The UI declaration a plugin's manifest provides, as served. */
@@ -81,7 +61,7 @@ export interface PluginUIDeclaration {
 
 /** One loaded surface, ready to render. */
 export interface LoadedPluginSurface {
-  component: ComponentType<PluginSurfaceProps>;
+  component: SurfaceComponent;
 }
 
 /** Cache of already-imported bundles (module URL → named export). */
@@ -139,7 +119,7 @@ export async function loadPluginSurface(
       );
       return null;
     }
-    return { component: component as ComponentType<PluginSurfaceProps> };
+    return { component: component as SurfaceComponent };
   } catch (error) {
     console.error(
       `Failed to load plugin UI bundle for ${pluginId} (${ui.entry_url}):`,
@@ -147,15 +127,4 @@ export async function loadPluginSurface(
     );
     return null;
   }
-}
-
-/**
- * Tool names a plugin surface should refresh on, derived from the
- * plugin's own tool list — the host never enumerates them itself.
- *
- * @param tools - Tool names reported for the plugin.
- * @returns The same list as a Set.
- */
-export function pluginRefreshTools(tools: string[] | undefined): Set<string> {
-  return new Set(tools ?? []);
 }

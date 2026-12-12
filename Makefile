@@ -146,18 +146,11 @@ run-build-plugin-system: ## Run the makefile for the plugin_system package
 	@echo "Running the makefile for the plugin_system package"
 	@make -C plugin_system uv-build-plugin-system
 
-# ======= Shared-ToDo plugin targets =======
-run-make-shared-todo-plugin: run-build-plugin-system ## Install uv dependencies for the plugin
-	@echo "Running make file for the Shared-ToDo plugin package"
-	@make -C berg_plugins/shared-todo hatchling-build-shared-todo-plugin
-
 # ======= General targets =======
-run-all-build: ## Run all bun and uv build commands for the Berg-Agents package and the Shared-ToDo plugin
-	@echo "Running all build commands for the Berg-Agents package and the Shared-ToDo plugin"
+run-all-build: ## Run all bun and uv build commands for the Berg-Agents package
+	@echo "Running all build commands for the Berg-Agents package"
 	@make build-ui
 	@make run-build-plugin-system
-	@make run-make-shared-todo-plugin
-	@.venv/bin/uv pip install ./berg_plugins/shared-todo
 	@make uv-build
 
 
@@ -193,7 +186,7 @@ run-berg-agents-web: ## Start the WHOLE app: PostgreSQL + Python backend + Next 
 # so either can be started alone when debugging one side.
 run-backend: ## Start only the Python backend (API, sessions, agents, etc.) — expects the UI to be started separately
 	@echo "Starting the Berg-Agents backend on port $(BERG_BACKEND_PORT)"
-	@.venv/bin/uv run berg_agents --web --reload --include-dirs=[berg_agents, plugin_system, berg_plugins/shared-todo, .berg-agents/agents, .berg-agents/bergagents.jsonc] --debug --log-level=info --port $(BERG_BACKEND_PORT)
+	@.venv/bin/uv run berg_agents --web --reload --include-dirs=[berg_agents, plugin_system, .berg-agents/agents, .berg-agents/bergagents.jsonc] --debug --log-level=info --port $(BERG_BACKEND_PORT)
 
 run-ui: ## Start only the Next UI (expects the backend already running)
 	@echo "Starting the Berg-Agents UI on port $(BERG_UI_PORT)"
@@ -219,7 +212,7 @@ run-ui-dev: ## Start only the Next UI in dev mode (hot reload)
 
 make-social-cheatsheet-app-dev: ## Add social-cheatsheet-app as root-dir to run berg-agents in that project
 	@BERG_AGENT_ROOT_DIR=/home/sofiabillberg/code-projects/social-cheatsheet-app/
-	@.venv/bin/uv  run berg_agents --web --reload --include-dirs=[berg_agents, plugin_system, berg_plugins/shared-todo] --debug --log-level=info --port 8007
+	@.venv/bin/uv  run berg_agents --web --reload --include-dirs=[berg_agents, plugin_system] --debug --log-level=info --port 8007
 
 run-social-cheatsheet-app-dev: ## Start dev environment with custom backend target
 	@echo "Starting Berg Agents Development Environment, open http://localhost:3000 in your browser to access the dev web-ui"
@@ -228,21 +221,35 @@ run-social-cheatsheet-app-dev: ## Start dev environment with custom backend targ
 
 run-backend-dev: ## Start the Python backend on a different port (8007) for side-by-side dev
 	@echo "Running the Berg-Agents backend on port 8007"
-	@.venv/bin/uv  run berg_agents --web --reload --include-dirs=[berg_agents, plugin_system, berg_plugins/shared-todo] --debug --log-level=info --port 8007
+	@.venv/bin/uv  run berg_agents --web --reload --include-dirs=[berg_agents, plugin_system] --debug --log-level=info --port 8007
 
 run-frontend-dev: ## Start the Next UI in dev mode, proxying to the :8007 backend
 	@echo "Starting Berg Agents UI dev server on port $(BERG_UI_PORT), backend on :8007"
 	@BERG_BACKEND_URL=http://127.0.0.1:8007 bun --cwd berg_agents/ui/webapp next dev -p $(BERG_UI_PORT)
 
-run-berg-agents-dev: postgres-start ## Dev environment: Python backend + Next dev server, hot reload on both
+run-berg-agents-dev: ## Dev environment: Python backend + Next dev server, hot reload on both
 	@echo "Starting Berg Agents Dev Environment — open http://localhost:$(BERG_UI_PORT)"
-	@# postgres-start FIRST, as in run-berg-agents-web: the Next server loads the
-	@# workflow world's instrumentation hook at boot, and without berg's database
-	@# on :5434 the dev server exits with code 1 right after printing "Ready".
-	@# Dev reads its config per request rather than baking it into a build, so the
-	@# backend port comes from the environment here and no build record is
-	@# involved — which is why this target needs no stale-build check.
-	@BERG_BACKEND_URL=http://127.0.0.1:8007 $(MAKE) -j 2 run-frontend-dev run-backend-dev
+	@# One shell owns the whole lifecycle, so an exit — normal, SIGINT from a
+	# Ctrl-C, or SIGTERM — stops what THIS run started. postgres-start used to
+	# be a prerequisite, and make has no hook that undoes a prerequisite: the
+	# dev target ended with berg's PostgreSQL still listening with no owner.
+	@# postgres starts FIRST, as in run-berg-agents-web: the Next server loads
+	@# the workflow world's instrumentation hook at boot, and without berg's
+	@# database on :5434 the dev server exits with code 1 right after printing
+	@# "Ready". Dev reads its config per request rather than baking it into a
+	@# build, so the backend port comes from the environment here and no build
+	@# record is involved — which is why this target needs no stale-build check.
+	@already=no; \
+	if ss -ltn 2>/dev/null | grep -q ":$(BERG_PG_PORT) "; then already=yes; fi; \
+	if [ "$$already" = yes ]; then \
+		echo "PostgreSQL already listening on :$(BERG_PG_PORT)"; \
+	else \
+		trap 'echo "Stopping PostgreSQL started by this run"; \
+			$(MAKE) --no-print-directory postgres-stop' EXIT; \
+		trap 'echo "Dev environment interrupted"; exit 130' INT TERM; \
+		$(MAKE) --no-print-directory postgres-start; \
+	fi; \
+	BERG_BACKEND_URL=http://127.0.0.1:8007 $(MAKE) -j 2 run-frontend-dev run-backend-dev
 stop-berg-agents: ## Find process that might be related to the Berg-Agents web-ui, list then and let the user chose
 					# which ones to stop, if any
 	# Search for any ports that the Berg-Agents web-ui might be running on
@@ -250,7 +257,10 @@ stop-berg-agents: ## Find process that might be related to the Berg-Agents web-u
 	# list processes, and ask for confirmation before stopping - ensure user can see what processes are running
 	# and confirm before stopping them and chose individual processes
 	@echo "Found the following possible Berg-Agents web-ui processes:"
-	@lsof -i :8000-9000 | grep LISTEN
+	@# :5434 as well as the application ports: `postgres-start` can outlive the
+	# run that started it, and a process list that never shows it leaves the
+	# operator with no way to stop it from here.
+	@lsof -i :$(BERG_PG_PORT) -i :8000-9000 | grep LISTEN
 	# Ask which processes to stop, if any - let the user choose by process id, and confirm before stopping
 	@read -p "Enter the process ID(s) to stop (separated by spaces), or press Enter to skip: " pids; \
 	if [ -n "$$pids" ]; then \

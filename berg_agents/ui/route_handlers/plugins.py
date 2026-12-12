@@ -43,7 +43,7 @@ async def _run_plugin_tool(
     root_dir: str,
     session_id: str | None = None,
 ) -> Any:
-    """Run a loaded plugin's tool by name (no todo/shared-todo naming).
+    """Run a loaded plugin's tool by name.
 
     The dispatch resolves the live plugin instance from the warmed
     plugin manager, finds the named tool among the capabilities it

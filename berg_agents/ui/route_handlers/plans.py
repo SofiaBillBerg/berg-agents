@@ -17,17 +17,12 @@
 
 """The plan store's own endpoint — one list, read by the model and the user.
 
-The Todos panel used to reach the plan through the plugin system's
-generic dispatch (``POST /api/plugins/{id}/tools/{name}``), because the
-tools lived in a plugin. Now that the plan store is berg's own, the panel
-talks to berg directly and the plugin system is not in the path at all.
-
-What matters is that this endpoint and the agent's tools resolve the SAME
-tools for the SAME session: both call
+The Todos panel calls this directly; the plugin system is not in the
+path. What matters is that this endpoint and the agent's tools resolve
+the SAME tools for the SAME project: both call
 :func:`berg_agents.plans.store.plan_tools`, which binds ``todo_path`` to
-the session's directory. A panel that read a different directory than the
-model writes to would show the user a list nobody is working on, which is
-the exact failure the old dispatch endpoint's docstring warned about.
+the project's directory. A panel that read a different directory than the
+model writes to would show the user a list nobody is working on.
 """
 
 from __future__ import annotations
@@ -36,6 +31,7 @@ import logging
 from typing import Any
 
 from berg_agents.plans import plan_tools
+from berg_agents.plans.surface import surface
 from berg_agents.ui.sessions import SessionManager
 from fastapi import APIRouter, HTTPException
 
@@ -55,33 +51,29 @@ def register_plan_routes(
 
     @router.get("/api/plans")
     async def plan_dir_endpoint() -> dict[str, Any]:
-        """Where this project's plans live, for diagnostics and the UI.
+        """Where this project's plans live, plus the panel's declaration.
 
-        :return: The project's plan directory and its session subdirectory.
+        :return: The project's plan directory and the Todos surface
+            descriptor the web app mounts.
         """
         from berg_agents.plans import unbound_dir
 
-        return {"directory": str(unbound_dir(sessions._harness_root_dir()))}
+        return {
+            "directory": str(unbound_dir(sessions._harness_root_dir())),
+            "surface": surface()}
 
     @router.post("/api/plans/tools/{tool_name}")
     async def plan_tool_endpoint(
         tool_name: str, args: dict[str, Any] | None = None
     ) -> dict[str, Any]:
-        """Run one plan tool against the session's own store.
-
-        The session is named by the CALL, not by the connection: the
-        panel follows whichever session the host is displaying, and it
-        changes without a reload.
+        """Run one plan tool against this project's store.
 
         :param tool_name: Plan tool to run (``create_todo``, ``list_todos``…).
-        :param args: Arguments for the tool. A ``sessionId`` key is read
-            and removed rather than passed through: the plan is the
-            project's, so the session does not scope the tools anymore.
+        :param args: Arguments for the tool, passed through unchanged.
         :return: ``{"result": <the tool's return value>}``.
         :raises HTTPException: 404 for an unknown tool, 400 for a bad call.
         """
         body = dict(args or {})
-        body.pop("sessionId", None)
 
         tools = plan_tools(sessions._harness_root_dir())
         for tool in tools:

@@ -54,9 +54,9 @@ def _project_config_dir() -> Path:
 def plugin_slug(plugin_id: str) -> str:
     """Short config name for a plugin id.
 
-    ``berg-plugin-shared-todo`` -> ``shared_todo``, matching the
+    ``berg-plugin-my-plugin`` -> ``my_plugin``, matching the
     directory convention under ``.berg-agents/``
-    (``.berg-agents/.shared_todo/config.yaml``).
+    (``.berg-agents/.my_plugin/config.yaml``).
 
     :param plugin_id: Full plugin identifier.
     :return: Slug with underscores.

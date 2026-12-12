@@ -2,27 +2,7 @@
 SHELL := $(SHELL)
 .SHELLFLAGS := -c
 
-# Makefile for the project, providing targets for installing dependencies and building the Shared ToDo plugin package for Berg-Agents thourgh bun and uv.
-
-# .PHONY: bun-install-plugin build-ui-plugin eslint-fix-plugin uv-format-plugin uv-install-plugin uv-build-plugin uv-lock-plugin
-# .default-goal := help
-
-
-#bun-install-plugin: ## Install bun dependencies plugin app
-#	@echo "Installing bun dependencies"
-#	@bun install
-#
-#build-ui-plugin: bun-install-plugin ## Use bun to build the UI
-#	@echo "Building UI"
-#	@bun run build:ui
-#
-#tsc-lint-plugin: ## Use bun to lint the UI
-#	@echo "Linting UI"
-#	@bun run tsc --noEmit --skipLibCheck
-
-#eslint-fix-plugin: ## Use bun to fix eslint issues in the UI
-#	@echo "Fixing eslint issues in the UI"
-#	@bunx eslint --fix
+# Makefile for the plugin-system package: formatting, dependency management and building.
 
 uv-format-plugin-system: ## Use uv to format the plugin-system package code
 	@echo "Formatting the plugin code with uv"

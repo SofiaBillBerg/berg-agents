@@ -18,20 +18,18 @@
  */
 
 /*
- * Plugin surfaces (side-panel + canvas views), driven entirely by
- * what the plugins declare in their manifests. The host holds no
- * knowledge of any plugin's domain: it learns "this plugin has a
- * surface, here is how to mount it" from GET /api/plugins.
+ * Side surfaces (side-panel + canvas views): berg's own panels and the
+ * ones plugins declare in their manifests.
  *
- * It is a machine of its own - which surface is open, how it is
- * presented, how wide, and when it must re-fetch - so it lives as a hook
- * rather than eight `useState`s in the layout component. Moved
- * byte-identical: only the API base became a dependency and the dead
- * `activeLabel` (derived, never rendered) was dropped.
+ * Which surface is open, how it is presented, how wide, and when it must
+ * re-fetch is one machine, so it lives here rather than as a set of
+ * `useState`s in the layout component. A native surface arrives from
+ * GET /api/plans; a plugin surface arrives from GET /api/plugins with
+ * the `ui:` block its manifest declares.
  */
 
 import type { ChatMessage } from "@/harness";
-import type { PluginInfo } from "@/lib/backendCatalog";
+import type { NativeSurface, PluginInfo } from "@/lib/backendCatalog";
 
 import React, {
   useCallback,
@@ -44,34 +42,36 @@ import useSWR from "swr";
 import {
   CATALOG_KEYS,
   CATALOG_SWR_OPTIONS,
+  fetchPlans,
   fetchPlugins} from "@/lib/backendCatalog";
 
 /** What the hook needs from the layout component. */
-export interface UsePluginSurfaceDeps {
-  /** Base URL of the Berg Agents API. */
-  apiBase: string;
+export interface UseSurfacesDeps {
   /** The live transcript: completed tool calls refresh an open surface. */
   messages: readonly ChatMessage[];
 }
 
-/** One plugin that declared a UI surface. */
-export interface PluginSurfaceEntry {
-  pluginId: string;
+/** One surface the host can offer in the tool bar. */
+export interface SurfaceEntry {
+  /** Native surface id or plugin id. */
+  id: string;
+  /** Declared `ui:` block (label, refresh tools) or null. */
   ui: Record<string, unknown> | null;
+  /** Tool names the surface's own plugin registers. */
   tools: string[];
 }
 
-/** The surface machine's state and its two actions. */
-export interface PluginSurface {
-  /** Plugin id whose surface is open, or the catalog. */
-  sidePluginId: string | null;
-  setSidePluginId: React.Dispatch<React.SetStateAction<string | null>>;
-  /** Show the host's plugin catalog (enable/disable, no plugin UI). */
+/** The surface machine's state and its actions. */
+export interface SurfaceMachine {
+  /** Surface id whose panel is open, or null. */
+  sideSurfaceId: string | null;
+  setSideSurfaceId: React.Dispatch<React.SetStateAction<string | null>>;
+  /** Show the host's plugin catalog (enable/disable, no surface). */
   showCatalog: boolean;
   setShowCatalog: React.Dispatch<React.SetStateAction<boolean>>;
   /** Panel (narrow) vs canvas (wide) presentation. */
-  pluginView: "panel" | "canvas";
-  setPluginView: React.Dispatch<React.SetStateAction<"panel" | "canvas">>;
+  surfaceView: "panel" | "canvas";
+  setSurfaceView: React.Dispatch<React.SetStateAction<"panel" | "canvas">>;
   /** Width (px) of the docked side surface. */
   sideWidth: number;
   /** The surface's width setter (the close path resets it). */
@@ -80,30 +80,40 @@ export interface PluginSurface {
   sideDragging: boolean;
   /** Begin a divider drag (pointer capture). */
   startSideDrag: (e: React.PointerEvent) => void;
-  /** Registry entries for plugins that shipped a surface. */
-  pluginSurfaces: PluginSurfaceEntry[];
+  /** Every surface the backend declared. */
+  surfaces: SurfaceEntry[];
   /** The open surface's entry, when one is open. */
-  activeSurface: PluginSurfaceEntry | undefined;
+  activeSurface: SurfaceEntry | undefined;
   /** Bump to force the open surface to refetch after agent calls. */
-  pluginRefreshKey: number;
+  surfaceRefreshKey: number;
   /** Headline count reported by the open surface (badge). */
-  pluginCount: number;
-  setPluginCount: React.Dispatch<React.SetStateAction<number>>;
+  surfaceCount: number;
+  setSurfaceCount: React.Dispatch<React.SetStateAction<number>>;
+}
+
+/** A native surface as the tool bar needs it. */
+function nativeEntry(surface: NativeSurface): SurfaceEntry {
+  return {
+    id: surface.id,
+    ui: {
+      label: surface.label,
+      refresh_tools: surface.refresh_tools},
+    tools: []};
 }
 
 /**
- * Own the plugin surface machine.
+ * Own the side-surface machine.
  *
- * @param deps - The API base and the live transcript.
+ * @param deps - The live transcript.
  * @returns The machine's state and its drag/refresh actions.
  */
-export function usePluginSurface(deps: UsePluginSurfaceDeps): PluginSurface {
+export function useSurfaces(deps: UseSurfacesDeps): SurfaceMachine {
   /*eslint @typescript-eslint/no-unused-vars: "off"*/
-  const { apiBase, messages } = deps;
+  const { messages } = deps;
 
-  const [sidePluginId, setSidePluginId] = useState<string | null>(null);
+  const [sideSurfaceId, setSideSurfaceId] = useState<string | null>(null);
   const [showCatalog, setShowCatalog] = useState(false);
-  const [pluginView, setPluginView] = useState<"panel" | "canvas">("panel");
+  const [surfaceView, setSurfaceView] = useState<"panel" | "canvas">("panel");
   /**
    * Width (px) of the docked side surface. Draggable via the handle
    * between the transcript and the surface — the fixed 340px clipped
@@ -113,72 +123,71 @@ export function usePluginSurface(deps: UsePluginSurfaceDeps): PluginSurface {
   /** True while the divider is being dragged (drives the cursor). */
   const [sideDragging, setSideDragging] = useState(false);
   /** Bump to force the open surface to refetch after agent calls. */
-  const [pluginRefreshKey, setPluginRefreshKey] = useState(0);
+  const [surfaceRefreshKey, setSurfaceRefreshKey] = useState(0);
   /** Headline count reported by the open surface (badge). */
-  const [pluginCount, setPluginCount] = useState(0);
+  const [surfaceCount, setSurfaceCount] = useState(0);
 
-  // Discover which plugins have a registered surface. Derived from the
-  // shared catalog entry rather than copied into state by an Effect, so
-  // a plugin installed or removed while the app is open arrives here
-  // too (the catalog re-polls — see CATALOG_SWR_OPTIONS).
+  // Native surfaces come from the plan endpoint; plugin surfaces from
+  // the plugin catalog. Both re-poll, so one installed or removed while
+  // the app is open arrives without a reload.
+  const { data: plans } = useSWR(
+    CATALOG_KEYS.plans,
+    fetchPlans,
+    CATALOG_SWR_OPTIONS,
+  );
   const { data: plugins } = useSWR<PluginInfo[]>(
     CATALOG_KEYS.plugins,
     fetchPlugins,
     CATALOG_SWR_OPTIONS,
   );
-  const pluginSurfaces = useMemo<PluginSurfaceEntry[]>(() => {
-    const found: PluginSurfaceEntry[] = [];
+  const surfaces = useMemo<SurfaceEntry[]>(() => {
+    const found: SurfaceEntry[] = [];
+    if (plans?.surface) found.push(nativeEntry(plans.surface));
     for (const p of plugins ?? []) {
       if (!p || typeof p.id !== "string" || !p.ui) continue;
       // NOTE: the manifest is the only filter — any plugin that
       // declares a `ui:` block is offered. Whether its bundle loads
       // is the bridge's problem, reported on the surface itself.
       found.push({
-        pluginId: p.id,
+        id: p.id,
         ui: p.ui as Record<string, unknown> | null,
         tools: Array.isArray(p.tools) ? (p.tools as string[]) : []});
     }
     return found;
-  }, [plugins]);
+  }, [plans, plugins]);
 
-  const activeSurface = pluginSurfaces.find((s) => s.pluginId === sidePluginId);
+  const activeSurface = surfaces.find((s) => s.id === sideSurfaceId);
 
   // Completed tool calls anywhere in the transcript refresh the open
   // surface, so agent edits appear without manual reloads. The observed
-  // value is "<plugin>:<count>" rather than the count alone: switching
-  // plugins recomputes the count against the NEW plugin's tools, which
-  // can land below the number the previous plugin had reached — a
+  // value is "<surface>:<count>" rather than the count alone: switching
+  // surfaces recomputes the count against the NEW surface's tools, which
+  // can land below the number the previous surface had reached — a
   // count-only comparison then never fired again and the surface went
-  // stale. Keying on the plugin as well resets the baseline on a
+  // stale. Keying on the surface as well resets the baseline on a
   // switch, and a transcript that is replaced (new session, restore)
   // changes the count and refreshes too.
-  // A surface's refresh trigger is what its OWN manifest declares in
-  // `ui.refresh_tools`, falling back to the plugin's declared tools.
-  // The fallback matters for a plugin that both declares tools and
-  // renders them; `refresh_tools` matters for one that renders data
-  // written by tools it does not own — which is what the Todos panel
-  // became when the plan store moved into berg and the plugin kept only
-  // its surface.
-  // `ui` is widened to a plain record upstream, so the declared list is
-  // re-narrowed here rather than trusted as unknown.
+  // A surface's refresh trigger is `ui.refresh_tools`, falling back to
+  // the tools its own manifest declares. The fallback covers a plugin
+  // that both declares tools and renders them.
   const declaredRefresh = activeSurface?.ui as
     { refresh_tools?: unknown } | null | undefined;
   const activeTools = Array.isArray(declaredRefresh?.refresh_tools)
     ? (declaredRefresh.refresh_tools as string[])
     : (activeSurface?.tools ?? []);
-  const pluginActivity = messages.reduce(
+  const surfaceActivity = messages.reduce(
     (n, m) =>
       n +
       (m.toolCalls?.filter((c) => activeTools.includes(c.tool)).length ?? 0),
     0,
   );
-  const seenPluginActivity = useRef("");
+  const seenSurfaceActivity = useRef("");
   useEffect(() => {
-    const observed = `${sidePluginId ?? ""}:${pluginActivity}`;
-    if (seenPluginActivity.current === observed) return;
-    seenPluginActivity.current = observed;
-    setPluginRefreshKey((k) => k + 1);
-  }, [sidePluginId, pluginActivity]);
+    const observed = `${sideSurfaceId ?? ""}:${surfaceActivity}`;
+    if (seenSurfaceActivity.current === observed) return;
+    seenSurfaceActivity.current = observed;
+    setSurfaceRefreshKey((k) => k + 1);
+  }, [sideSurfaceId, surfaceActivity]);
 
   // -------------------------------------------------------------------------
   // Side-surface resize: pointer-capture divider between the transcript
@@ -218,19 +227,19 @@ export function usePluginSurface(deps: UsePluginSurfaceDeps): PluginSurface {
   };
 
   return {
-    sidePluginId,
-    setSidePluginId,
+    sideSurfaceId,
+    setSideSurfaceId,
     showCatalog,
     setShowCatalog,
-    pluginView,
-    setPluginView,
+    surfaceView,
+    setSurfaceView,
     sideWidth,
     setSideWidth,
     sideDragging,
     startSideDrag,
-    pluginSurfaces,
+    surfaces,
     activeSurface,
-    pluginRefreshKey,
-    pluginCount,
-    setPluginCount};
+    surfaceRefreshKey,
+    surfaceCount,
+    setSurfaceCount};
 }

@@ -63,8 +63,8 @@ website:
           href: docs/USAGE.qmd
         - text: "Plugin UI"
           href: docs/plugins/PLUGIN-UI.qmd
-        - text: "Shared-ToDo pilot"
-          href: docs/plugins/SHARED-TODO.qmd
+        - text: "Todos panel"
+          href: docs/TODOS.qmd
         - text: "Manifest reference"
           href: docs/plugins/MANIFEST.qmd
         - text: "Memory & Compaction"

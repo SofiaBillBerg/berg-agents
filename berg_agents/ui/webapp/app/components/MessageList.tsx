@@ -26,7 +26,7 @@ import type {
   MessageToolCall} from "@/harness";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import {
   RiCheckLine,
   RiErrorWarningLine,
@@ -44,6 +44,7 @@ import useSWR from "swr";
 
 import { MarkdownRenderer } from "./MarkdownRenderer.tsx";
 
+import { API_BASE } from "@/envConfig";
 import { Button } from "@/components/ui/button";
 import {
   Trace,
@@ -108,6 +109,8 @@ function usePluginToolNames(): Set<string> {
  */
 export interface MessageListProps {
   history?: ChatMessage[];
+  /** The session whose run tree carries the pending gates. */
+  sessionId?: string;
   /** Whether the assistant turn is currently streaming (animates code blocks). */
   isAnimating?: boolean;
   /** Answer a delegated task's gated write. Absent means the caller has
@@ -342,10 +345,13 @@ function ToolLine({
 }
 
 /**
- * The run id a start_agent call's output carries, if any.
+ * The run id a coordinating call's output carries, if any.
  *
- * The agent is a run of its own, so its id is what every address
- * — the state poll, the session page, the approval route — is keyed on.
+ * The agent is a run of its own, so its id is what every address — the
+ * state poll, the session page, the approval route — is keyed on. A
+ * berg coordination answer names it in prose ("Chat Trace ID: <id>",
+ * appended by the library when the task persists a trace), so the marker
+ * is read as well as a JSON field.
  *
  * @param output - The call's raw output.
  * @returns The run id, or undefined when the output carries none.
@@ -364,9 +370,10 @@ function startedAgentRunId(output: string | undefined): string | undefined {
       }
     }
   } catch {
-    // A prose output carries no run id.
+    // Not JSON: a prose output may still name the trace.
   }
-  return undefined;
+  const marker = /Chat Trace ID:\s*([0-9a-f]{8})/i.exec(output);
+  return marker?.[1];
 }
 
 /**
@@ -374,12 +381,6 @@ function startedAgentRunId(output: string | undefined): string | undefined {
  * shows it. Same shape the agent session page answers from — one
  * definition, so the two surfaces cannot drift.
  */
-type PendingCall = {
-  tool_call_id: string;
-  tool_name: string;
-  args: unknown;
-};
-
 /**
  * A running agent's live state, polled while it works or waits.
  *
@@ -392,58 +393,6 @@ type PendingCall = {
  * @param runId - The agent's run id, when the call launched one.
  * @returns The live state and the calls it is waiting on.
  */
-function useStartedAgentPreview(
-  runId: string | undefined,
-): { state: string; pending: PendingCall[] } | null {
-  const [preview, setPreview] = useState<{
-    state: string;
-    pending: PendingCall[];
-  } | null>(null);
-  useEffect(() => {
-    if (!runId) return;
-    let alive = true;
-    // Poll only while the run can still move: a settled run's state is
-    // a fact, and re-asking for it every three seconds is a drain with
-    // no reader for the answer. An agent is a durable session like
-    // any other, so the host's status route reports it — what it is
-    // doing and the calls a parked gate holds.
-    const poll = async (): Promise<void> => {
-      if (!alive) return;
-      try {
-        const response = await fetch(
-          `/api/chat/status?session=${encodeURIComponent(runId)}`,
-        );
-        if (!response.ok || !alive) return;
-        const data = (await response.json()) as {
-          live?: boolean;
-          state?: string;
-          approvals?: PendingCall[];
-        };
-        if (!alive) return;
-        setPreview({
-          state: String(data.state ?? ""),
-          pending: Array.isArray(data.approvals) ? data.approvals : []});
-        // A run that cannot still move is done being asked about. A
-        // parked gate re-arms when its answer lands: the session's own
-        // stream carries the decision, and the row re-polls on a new
-        // run id.
-        if (!data.live) {
-          window.clearInterval(timer);
-        }
-      } catch {
-        // A failed poll keeps the last reading: a transient failure
-        // must not blank the row's live state.
-      }
-    };
-    const timer = window.setInterval(() => void poll(), 3000);
-    void poll();
-    return () => {
-      alive = false;
-      window.clearInterval(timer);
-    };
-  }, [runId]);
-  return preview;
-}
 
 /**
  * The door to an agent's own session, for a launch whose work did
@@ -497,27 +446,132 @@ function StartedAgentSessionLink({ call }: { call: MessageToolCall }) {
  *   delegated-approval handler, and the plugin tool set
  * @returns The subagent's Trace row
  */
+/** One pending call, as the run tree reports it. */
+type PendingGate = {
+  tool_call_id: string;
+  tool_name: string;
+  args: unknown;
+  kind?: string;
+};
+
+/** The run tree, as `/api/sessions/<id>/runs` answers it. */
+type RunTree = {
+  parent: string;
+  runs: Array<{
+    child_session: string;
+    agent: string;
+    status: string;
+    pending?: PendingGate[];
+  }>;
+  pending: PendingGate[];
+};
+
+/**
+ * The calls a conversation is waiting on, read from its run tree.
+ *
+ * The tree is the source of truth: a peer's own park sits on its task
+ * handle and a park the library carried up sits on the parent's run, and
+ * both are listed under the run that owns them. Polling a peer as if it
+ * were a run of this session answered with an id the status route holds
+ * nothing for, so the gate never rendered.
+ *
+ * @param sessionId - The session whose tree is read.
+ * @param onAnswerApproval - Answers the call through the run's own batch.
+ */
+function PendingGates({
+  sessionId,
+  onAnswerApproval}: {
+  sessionId?: string;
+  onAnswerApproval?: (callId: string, approved: boolean) => void;
+}) {
+  const { data } = useSWR<RunTree>(
+    sessionId
+      ? `${API_BASE}/api/sessions/${encodeURIComponent(sessionId)}/runs`
+      : null,
+    (url: string) => fetch(url).then((r) => (r.ok ? r.json() : null)),
+    { refreshInterval: 4000 },
+  );
+  // Only the calls the HITL strip cannot answer: the tree's top-level
+  // pending list is THIS session's own, which that strip already renders
+  // (with edit-args and the dead-call handling). A peer's own parked call
+  // is the half nothing else shows.
+  const pending = (data?.runs ?? []).flatMap((run) => run.pending ?? []);
+  if (!sessionId || pending.length === 0) return null;
+  return (
+    <div className="flex flex-col gap-1.5 rounded-md border border-warning p-2 text-xs">
+      {pending.map((gate) => (
+        <div
+          key={gate.tool_call_id}
+          className="flex flex-wrap items-center gap-2"
+        >
+          <span className="font-medium">
+            {gate.kind === "answer" ? "a question is waiting" : "wants to run"}{" "}
+            {gate.tool_name}
+          </span>
+          <code className="text-muted-foreground">
+            {JSON.stringify(gate.args).slice(0, 160)}
+          </code>
+          {onAnswerApproval && (
+            <>
+              <Button
+                size="sm"
+                variant="default"
+                onPress={() => onAnswerApproval(gate.tool_call_id, true)}
+              >
+                ✅ Approve
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                onPress={() => onAnswerApproval(gate.tool_call_id, false)}
+              >
+                ❌ Reject
+              </Button>
+            </>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function useRunTree(sessionId: string | undefined): RunTree | null {
+  const { data } = useSWR<RunTree | null>(
+    sessionId
+      ? `${API_BASE}/api/sessions/${encodeURIComponent(sessionId)}/runs`
+      : null,
+    (url: string) => fetch(url).then((r) => (r.ok ? r.json() : null)),
+    { refreshInterval: 4000 },
+  );
+  return data ?? null;
+}
+
 function SubagentRow({
   call,
   isAnimating,
   onAnswerApproval,
-  pluginTools}: {
+  pluginTools,
+  tree}: {
   call: MessageToolCall;
   /** Whether the turn is still streaming. */
   isAnimating?: boolean;
   onAnswerApproval?: (callId: string, approved: boolean) => void;
   /** Tool names that belong to a plugin surface. */
   pluginTools: ReadonlySet<string>;
+  /** The session's run tree, the source of truth for a peer's state. */
+  tree?: RunTree | null;
 }) {
   const [open, setOpen] = useState<boolean | undefined>(undefined);
   // The agent's own run: its live state is what turns this row into
   // the Subagent pattern's running row — the row tracks the run, not
   // just the tool call that started it.
   const runId = startedAgentRunId(call.output);
-  const preview = useStartedAgentPreview(runId);
-  const liveRunning =
-    preview?.state === "working" || preview?.state === "pending";
-  const liveWaiting = (preview?.pending.length ?? 0) > 0;
+  // The peer's own status comes from the run tree, which is the one
+  // place a delegated run's state is recorded; and the gates a peer is
+  // holding are the tree's pending list, not a poll of the peer's id.
+  const peer = tree?.runs.find((r) => r.child_session === runId);
+  const liveRunning = peer?.status === "running" || peer?.status === "waiting";
+  const liveWaiting = (tree?.pending.length ?? 0) > 0;
   const status =
     callStatus(call.state ?? "", isAnimating) ??
     (liveWaiting
@@ -566,36 +620,6 @@ function SubagentRow({
             pluginTools={pluginTools}
             onAnswerApproval={onAnswerApproval}
           />
-        ) : liveWaiting && preview ? (
-          /* The agent parked on a gate and its work did not stream
-             back into this call: the main view shows what it is waiting
-             on, so the conversation carries the decision rather than
-             hiding it in the agent's own session. Answering stays
-             there — the gate is the agent's, and the run id is what
-             addresses it. */
-          <div className="flex flex-col gap-1.5">
-            {preview.pending.map((gate) => (
-              <div
-                key={gate.tool_call_id}
-                className="flex flex-wrap items-center gap-2 rounded-md border border-warning p-2 text-xs"
-              >
-                <span className="font-medium">
-                  wants to run {gate.tool_name}
-                </span>
-                <code className="text-muted-foreground">
-                  {JSON.stringify(gate.args).slice(0, 160)}
-                </code>
-              </div>
-            ))}
-            {runId && (
-              <Link
-                className="text-xs text-accent hover:underline"
-                href={`/?session=${encodeURIComponent(runId)}`}
-              >
-                Answer it in the agent&rsquo;s session →
-              </Link>
-            )}
-          </div>
         ) : (
           /* No streamed work under this call: the agent runs as
              its own durable session, so the row offers the door to it
@@ -626,13 +650,16 @@ function ToolTraceGroup({
   calls,
   isAnimating,
   onAnswerApproval,
-  pluginTools}: {
+  pluginTools,
+  tree}: {
   calls: NonNullable<ChatMessage["toolCalls"]>;
   /** Whether the turn is still streaming. */
   isAnimating?: boolean;
   onAnswerApproval?: (callId: string, approved: boolean) => void;
   /** Tool names that belong to a plugin surface. */
   pluginTools: ReadonlySet<string>;
+  /** The session's run tree, the source of truth for a peer's state. */
+  tree?: RunTree | null;
 }) {
   const [open, setOpen] = useState<boolean | undefined>(undefined);
   const running = Boolean(isAnimating);
@@ -643,6 +670,7 @@ function ToolTraceGroup({
         calls={calls}
         isAnimating={isAnimating}
         pluginTools={pluginTools}
+        tree={tree}
         onAnswerApproval={onAnswerApproval}
       />
     );
@@ -671,6 +699,7 @@ function ToolTraceGroup({
           calls={calls}
           isAnimating={isAnimating}
           pluginTools={pluginTools}
+          tree={tree}
           onAnswerApproval={onAnswerApproval}
         />
       </TraceCollapsibleContent>
@@ -692,13 +721,16 @@ function ToolTrace({
   calls,
   isAnimating,
   onAnswerApproval,
-  pluginTools}: {
+  pluginTools,
+  tree}: {
   calls: NonNullable<ChatMessage["toolCalls"]>;
   /** Whether the turn is still streaming. */
   isAnimating?: boolean;
   onAnswerApproval?: (callId: string, approved: boolean) => void;
   /** Tool names that belong to a plugin surface. */
   pluginTools: ReadonlySet<string>;
+  /** The session's run tree, the source of truth for a peer's state. */
+  tree?: RunTree | null;
 }) {
   return (
     <Trace className="mt-1.5">
@@ -715,6 +747,7 @@ function ToolTrace({
               call={call}
               isAnimating={isAnimating}
               pluginTools={pluginTools}
+              tree={tree}
               onAnswerApproval={onAnswerApproval}
             />
           ) : (
@@ -835,8 +868,10 @@ function SubagentWork({
 export function MessageList({
   history = [],
   isAnimating,
-  onAnswerApproval}: MessageListProps) {
+  onAnswerApproval,
+  sessionId}: MessageListProps) {
   const pluginTools = usePluginToolNames();
+  const tree = useRunTree(sessionId);
 
   /**
    * Merge consecutive assistant messages into one display group so that
@@ -874,6 +909,7 @@ export function MessageList({
       className="message-list flex flex-col gap-2"
       role="log"
     >
+      <PendingGates sessionId={sessionId} onAnswerApproval={onAnswerApproval} />
       {groups.map((g, gi) => {
         const assistant =
           g.kind === "group"
@@ -933,6 +969,7 @@ export function MessageList({
                   calls={toolCalls}
                   isAnimating={isAnimating}
                   pluginTools={pluginTools}
+                  tree={tree}
                   onAnswerApproval={onAnswerApproval}
                 />
               )}
