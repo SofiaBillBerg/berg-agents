@@ -90,12 +90,12 @@ Production needs none of this: one origin serves API plus static build.
 
 ### Plugin surfaces
 
-Toolbar buttons are generated from `GET /api/plugins` --- one per plugin declaring a `ui:` block, using its `label`, whatever the plugin's domain.
-The host runtime-imports the plugin's built bundle once (cached by URL) and mounts the named export with `PluginSurfaceProps` (`view`, `refreshKey`, `onClose`, `onToggleView`, `onCount`, ...).
-`refreshKey` bumps when a tool listed in that plugin's `GET /api/plugins` entry completes in the transcript --- shared-todo now registers no tools (surface-only), so its Todos panel is not refreshed by an agent's plan-tool calls this way.
+Toolbar buttons are generated from two sources: berg's own surfaces, declared in `GET /api/plans`, and one button per plugin declaring a `ui:` block in `GET /api/plugins`, using its `label`.
+A native surface is a component compiled into the app (`app/surfaces/native.tsx`); a plugin surface is a bundle the host runtime-imports once (cached by URL) and mounts with `SurfaceProps` (`view`, `refreshKey`, `onClose`, `onToggleView`, `onCount`, ...).
+`refreshKey` bumps when a tool named in the surface's `refresh_tools` list completes in the transcript, so an agent edit appears without a reload.
 Bundles are served with `Cache-Control: no-cache`, so rebuilds appear on next navigation.
 Failures render an explicit reason --- never a blank panel.
-Full contract: [Plugin UI](plugins/PLUGIN-UI.qmd); pilot: [Shared-ToDo](plugins/SHARED-TODO.qmd).
+Native surfaces: [Todos panel](TODOS.qmd). Plugin contract: [Plugin UI](plugins/PLUGIN-UI.qmd).
 
 ## 4. Calling tools directly
 
@@ -124,8 +124,10 @@ The body is the tool's arguments; an optional `sessionId` names the
 session (absent means the `_default` key). The response is
 `{"result": ...}`; an unknown plan tool returns 404, a call the tool does
 not take returns 400. Plugin tools, for the plugins that carry them,
-still go through `POST /api/plugins/{plugin_id}/tools/{tool}` ---
-shared-todo registers none, so no todo traffic crosses that path.
+still go through `POST /api/plugins/{plugin_id}/tools/{tool}`.
+The plan store and its Todos panel do not: they use their own endpoints,
+`GET /api/plans` and `POST /api/plans/tools/{tool_name}`, so no todo
+traffic crosses the plugin path.
 
 ## 5. Human-in-the-loop
 
@@ -153,4 +155,4 @@ Tool risk classes (`berg_agents/agents/factory.py`) decide the pause: `low` (`li
 - [Configuration](CONFIGURATION.qmd) --- providers, routing, HITL rules, MCP, paths.
 - [Tools](TOOLS.qmd) --- full tool catalog with signatures and risk classes.
 - [Quick Start](QUICKSTART.qmd) --- installation and first run.
-- [Memory & Compaction](MEMORY.qmd), [Shared-ToDo pilot](plugins/SHARED-TODO.qmd), [Plugin UI](plugins/PLUGIN-UI.qmd).
+- [Memory & Compaction](MEMORY.qmd), [Todos panel](TODOS.qmd), [Plugin UI](plugins/PLUGIN-UI.qmd).

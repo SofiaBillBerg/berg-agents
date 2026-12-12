@@ -194,7 +194,7 @@ Calling paths (two surfaces):
    - non-string values JSON-encoded; strings returned directly
    - 404 for unknown plugin/tool in any state.
 
-Full conformance example: shared-todo (` plugins/SHARED-TODO.qmd`).
+The plan store's tools are berg's own ([`berg_agents/plans/tools.py`](../berg_agents/plans/tools.py)); the Todos panel that presents them is described in [Todos](TODOS.qmd).
 That plugin is now SURFACE-ONLY — it ships the Todos panel's bundle and registers no tools, because the plan store it used to own moved into `berg_agents/plans`. So it demonstrates the `ui:` contract rather than the tool contract, and the generic dispatch above is exercised by the MCP adapter plugins (`berg-plugin-mcp-*`).
 
 ## 9. Approval, safety & hardening

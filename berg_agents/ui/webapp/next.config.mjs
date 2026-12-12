@@ -74,7 +74,7 @@ const nextConfig = {
       {
         // Plugin UI bundles are served BY PYTHON, not by this app. Each
         // plugin's manifest gives an `entry_url` such as
-        // `/berg-plugins/shared-todo/ui/dist/todo-surface.js`, and the browser
+        // `/berg-plugins/my-plugin/ui/dist/surface.js`, and the browser
         // loads it directly — so without this rewrite the Plugins page renders
         // its chrome but the bundle 404s and the panel is empty
         //

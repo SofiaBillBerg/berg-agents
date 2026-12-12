@@ -67,8 +67,7 @@ class PackageConfig(TypedDict):
 
 PACKAGES: list[PackageConfig] = [
     {"name": "berg_agents", "path": Path("./berg_agents")},
-    {"name": "plugin_system", "path": Path("./plugin_system")},
-    {"name": "shared_todo", "path": Path("./berg_plugins/shared-todo")}]
+    {"name": "plugin_system", "path": Path("./plugin_system")}]
 
 
 def sanitize_id(name: str) -> str:

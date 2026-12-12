@@ -245,7 +245,7 @@ def plugin_config_dir(plugin_id: str, root: Path | None = None) -> Path:
     """Config directory dedicated to one plugin.
 
     Plugins own their config under ``<config-dir>/.<slug>/`` (e.g.
-    ``.berg-agents/.shared_todo/config.yaml``), keyed by the slug
+    ``.berg-agents/.my_plugin/config.yaml``), keyed by the slug
     derived from the plugin id.
 
     :param plugin_id: Plugin identifier.

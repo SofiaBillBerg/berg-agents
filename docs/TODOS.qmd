@@ -1,0 +1,127 @@
+---
+title: "Todos Panel"
+author: "Sofia Billger Bergström"
+format: html
+---
+
+# Todos Panel
+
+The Todos panel is the docked side surface where the user and the agent
+read and edit one Markdown todo list. It is berg's own panel: a component
+compiled into the web app, declared by the backend, and backed by the plan
+store in `berg_agents/plans`.
+
+It used to be a plugin. The plugin route is gone, and with it the
+manifest, the built bundle and the second discovery path. What is left is
+one surface, declared by id, and one store the model and the panel both
+read.
+
+## Where it lives
+
+  | Concern           | File                                                          |
+  | ----------------- | ------------------------------------------------------------- |
+  | Panel component   | `berg_agents/ui/webapp/app/components/TodoSurface.tsx`         |
+  | App registration  | `berg_agents/ui/webapp/app/surfaces/native.tsx` (`id: "todos"`) |
+  | Surface contract  | `berg_agents/ui/webapp/app/surfaces/types.ts`                  |
+  | Backend declaration | `berg_agents/plans/surface.py`                                |
+  | Endpoints         | `berg_agents/ui/route_handlers/plans.py`                       |
+  | Store and tools   | `berg_agents/plans/{store,tools,capability}.py`                |
+
+The panel and the agent's tools resolve through one call,
+`berg_agents.plans.store.plan_tools(root_dir)`, so the panel cannot show a
+list the model is not working on.
+
+## How the host finds it
+
+`GET /api/plans` answers the plan directory and the panel's declaration:
+
+```json
+{
+  "directory": "/home/<user>/.berg-agents/projects/<project-id>/todos",
+  "surface": {
+    "id": "todos",
+    "label": "📋 Todos",
+    "refresh_tools": ["add_subtask", "complete_todo", "create_todo", "..."]
+  }
+}
+```
+
+`refresh_tools` is built from `berg_agents.plans.tools.TOOLS`, so the panel
+cannot listen for a tool the store no longer offers.
+
+The app merges that declaration with the plugin catalog
+(`app/hooks/useSurfaces.ts`) and renders one toolbar button per surface.
+A surface whose id is in `NATIVE_SURFACES` is rendered as a berg
+component; every other surface is a plugin bundle loaded at runtime. The
+Todos panel is the native case.
+
+## How it reads and writes
+
+Every action is one call to the plan store's own endpoint:
+
+```
+POST /api/plans/tools/{tool_name}
+{ "...the tool's arguments": "..." }
+→ { "result": <the tool's return value> }
+```
+
+Unknown tool names answer 404, arguments the tool does not take answer
+400. The response carries the tool's value unchanged, so
+`list_todo_items` arrives as structured todo objects rather than text the
+panel would have to parse back.
+
+The panel reads with SWR (polled every 15 s) and revalidates after each of
+its own writes. A tool call in the chat transcript whose name is in
+`refresh_tools` bumps `refreshKey`, which is part of the SWR key, so an
+agent edit appears without the panel polling or the user reloading.
+
+## What the store holds
+
+One Markdown file per todo, under the project's plan directory:
+
+- `{config}/projects/<project-id>/todos/` when a project root is known.
+- `{config}/todos/` otherwise. The working directory is never consulted.
+
+Plans are project-scoped, not session-scoped: the list is Markdown the
+user reads and edits by hand, and every turn on the project sees the same
+one. The safety property is the binding, not the scope: each tool takes
+`todo_path`, the store pins it to that directory and removes it from the
+model-visible schema, and a call that passes one anyway has it discarded.
+
+Tools:
+
+  | Group    | Tools                                                              |
+  | -------- | ------------------------------------------------------------------ |
+  | Todos    | `create_todo`, `list_todos`, `list_todo_items`, `update_todo`, `complete_todo`, `delete_todo` |
+  | Subtasks | `list_subtasks`, `add_subtask`, `set_subtask_done`, `rename_subtask`, `delete_subtask` |
+
+Subtasks live inside each todo's Markdown as a `## Subtasks` checklist
+(`- [ ]` / `- [x]`), so a hand edit cannot lose them. `update_todo`
+preserves existing subtasks and notes across a rewrite.
+
+## Agent side
+
+The chat turn and every delegated run carry the same tools through
+`berg_agents.plans.capability.PlanTools`, a capability with the toolset id
+`plan_tools`. It is always present: no plugin enables it, so no plugin can
+take it away.
+
+## User data that is not settings
+
+The panel reads no configuration. A leftover `{config}/.shared_todo/`
+folder and the project's `sharedtodos/` directory are user data from
+earlier versions of the store; neither is read or written by the plan
+store, and neither should be deleted as part of an upgrade.
+
+## Verifying it
+
+1. Start the server: `python -m berg_agents --web --port 8001`.
+2. `GET /api/plans` --- a `directory` and a `surface` block with
+   `id: "todos"`.
+3. `POST /api/plans/tools/list_todo_items` with `{}` --- the current list.
+4. In the web UI, click 📋 Todos --- the panel renders, the subtitle shows
+   `N open · M total`, and creating a todo from the panel appears in the
+   list an agent sees.
+
+The panel's behaviour is covered by `tests/test_plan_store.py` (store and
+binding) and by the app's `tsc`/`eslint` checks.

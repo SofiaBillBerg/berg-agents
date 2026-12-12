@@ -25,7 +25,7 @@ First match wins:
 
 Helpers: `config_file(name)` gives `{config}/{name}`; `plugin_config_dir(plugin_id)` gives `{config}/.{slug}` (for example `{config}/.mcp_github/config.yaml`).
 
-What lives there on this checkout (`.berg-agents/`): `bergagents.jsonc`, `profiles.yaml`, `mcp.json`, `active_session`, `chat_sessions.db`, `runs.db`, `plugins/`, `projects/` (per-project state, plans under `projects/<id>/todos/<session>/`), `.shared_todo/` (leftover; the surface-only shared-todo plugin reads no config), `memory/` (`MEMORY.md` plus topic files).
+What lives there on this checkout (`.berg-agents/`): `bergagents.jsonc`, `profiles.yaml`, `mcp.json`, `active_session`, `chat_sessions.db`, `runs.db`, `plugins/`, `projects/` (per-project state, plans under `projects/<id>/todos/`), `.shared_todo/` (leftover user data from when the plan store was a plugin; nothing reads it), `memory/` (`MEMORY.md` plus topic files).
 
 Rules: never hardcode a config dir name elsewhere --- call the resolver.
 Never split state across two dir names.
@@ -124,7 +124,7 @@ Any OpenAI-compatible endpoint (Unsloth, OmniRoute, a local GGUF server) is adde
     "ask_before":   ["delete_file", "execute_command", "refactor"],
     "human_leads":  ["security_change", "production_deploy", "data_migration"]
   },
-  "plugins": ["./.shared_todo/"],
+  "plugins": ["./berg_plugins/my-plugin/"],
   "agents": {
     "guardian":       { "preferred_complexity": "standard" },
     "planner":        { "preferred_complexity": "complex" },
@@ -197,17 +197,17 @@ Without `OLLAMA_API_KEY` the Ollama index is skipped and search falls through --
   Skills load as deferred toolsets through the harness `Skills` capability.
 - `BERG_AGENT_DISABLED_SKILLS` --- JSON array of skill names to withhold from the model,
   named as the catalog names them (`lat-md`, not `skill-lat-md`).
-- `BERG_AGENT_PLUGINS` --- JSON array of plugin package paths (for example `["./.shared_todo/"]`).
+- `BERG_AGENT_PLUGINS` --- JSON array of plugin package paths (for example `["./berg_plugins/my-plugin/"]`).
 - Per-plugin settings resolve to `{config}/.{slug}/config.yaml`, loaded with manifest schema defaults; invalid config degrades to defaults and never fails discovery.
   Adapter identity fields persist with `persist=True` so they survive restarts.
-  A plugin that declares no `settings_schema` (shared-todo, now surface-only) reads none.
+  A plugin that declares no `settings_schema` reads none.
 
 ## 10. Verify
 
 1. Start the server: `python -m berg_agents --web --port 8001`.
 2. `GET /api/tools` --- workspace plus memory tools with risk classes.
-3. `GET /api/plugins` --- the default set (surface pilot plus skill and MCP adapters); shared-todo reports no tools (surface-only) and `ui.entry_built: true`.
-4. `GET /api/plans` --- the project's plan directory (berg's own plan store, not a plugin).
+3. `GET /api/plugins` --- the plugins this checkout has installed (skill and MCP adapters among them, when configured).
+4. `GET /api/plans` --- the project's plan directory and the Todos panel's `surface` block.
 5. `GET /api/context` --- the resolved config dir, providers, and profiles as the app sees them.
 
 Keep `.env` beside `bergagents.jsonc`, out of version control.

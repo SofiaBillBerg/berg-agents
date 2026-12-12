@@ -54,8 +54,10 @@ Full walkthrough: [QUICKSTART](../docs/QUICKSTART.qmd).
   No global provider flag.
   See [CONFIGURATION](../docs/CONFIGURATION.qmd).
 - **Real plugin system** --- discovery, capabilities, generic tool dispatch, and plugin-owned UI bundles.
-  Pilot: shared-todo, now a surface-only plugin that ships the Todos panel over berg's own plan store (`berg_agents/plans`).
-  See [Shared-ToDo](../docs/plugins/SHARED-TODO.qmd) and [Plugin UI](../docs/plugins/PLUGIN-UI.qmd).
+  See [Plugin UI](../docs/plugins/PLUGIN-UI.qmd).
+- **Todos panel** --- a docked side surface over berg's own plan store (`berg_agents/plans`), compiled into the app and
+  served by `GET /api/plans`.
+  See [Todos](../docs/TODOS.qmd).
 - **Memory that persists** --- a `MEMORY.md` notebook injected every request, tiered compaction, step persistence with
   keyword recall.
   See [MEMORY](../docs/MEMORY.qmd).
