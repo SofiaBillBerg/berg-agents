@@ -51,6 +51,7 @@ from typing import Any, Literal
 
 from pydantic_ai.messages import AgentStreamEvent
 from pydantic_ai.ui.vercel_ai import VercelAIEventStream
+from pydantic_ai.ui.vercel_ai.response_types import DataChunk
 
 #: Chunk type of a delegated peer's stream bracket. The WebUI client
 #: already reads this exact shape: the parts arriving between a start
@@ -170,12 +171,13 @@ class DelegationVercelAIEventStream(VercelAIEventStream):
             # attribute the work to, and one used to crash the render.
             return []
         return [
-            {
-                "type": DELEGATION_CHUNK_TYPE,
-                "data": {
+            DataChunk(
+                type=DELEGATION_CHUNK_TYPE,
+                data={
                     "phase": phase,
                     "parentToolCallId": call_id,
-                    DELEGATION_TASK_ID_KEY: self._tasks.get(call_id, "")}}
+                    DELEGATION_TASK_ID_KEY: self._tasks.get(call_id, "")},
+            )
         ]
 
     async def handle_event(self, event: AgentStreamEvent) -> Any:
@@ -185,8 +187,11 @@ class DelegationVercelAIEventStream(VercelAIEventStream):
         :return: An async iterator of protocol chunks.
         """
         name = type(event).__name__
-        call_id = str(getattr(event, "tool_call_id", "") or "")
-        tool = str(getattr(event, "tool_name", "") or "")
+        # ToolCallEvent / ToolResultEvent are dataclasses whose only field
+        # is ``part``; the name and id live on that part, not the event.
+        part = getattr(event, "part", None)
+        call_id = str(getattr(part, "tool_call_id", "") or "")
+        tool = str(getattr(part, "tool_name", "") or "")
 
         if (
             name == "FunctionToolCallEvent"
@@ -206,6 +211,15 @@ class DelegationVercelAIEventStream(VercelAIEventStream):
             yield chunk
 
         if name == "FunctionToolResultEvent" and call_id in self._open:
+            # The task id is only known once the call returns, which is
+            # also when the client first needs it for a steer or a stop.
+            content = getattr(part, "content", None)
+            text = content if isinstance(content, str) else str(content or "")
+            import re
+
+            found = re.search(r"Task ID:\s*([0-9a-f]{6})", text)
+            if found:
+                self._tasks[call_id] = found.group(1)
             for relayed in self.relay.drain():
                 yield relayed
             self._open.remove(call_id)

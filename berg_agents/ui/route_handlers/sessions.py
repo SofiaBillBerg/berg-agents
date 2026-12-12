@@ -30,6 +30,7 @@ from berg_agents.agent_utilities.agent_card import DEFAULT_AGENT
 from berg_agents.core.harness import Harness
 from berg_agents.durable_management.projects import resolve_project
 from berg_agents.ui import context_usage
+from berg_agents.ui.live_run import get as live_run_for
 from berg_agents.ui.schemas import (
     SessionCreateRequest,
     SessionRenameRequest,
@@ -312,10 +313,19 @@ async def _session_runs(sessions: Any, session_id: str) -> dict[str, Any]:
     A session that coordinated nothing answers with an empty list rather
     than an error: no traffic is the common case, not a failure.
 
+    PENDING is read from the one place each decision is actually held,
+    because the owner is not always the session that started the chain:
+    a peer's own parked call sits on its task handle
+    (``handle.deferred_requests``), while a park the library carried up
+    into the parent's run sits on the parent's ``LiveRun``. Both are
+    listed under the run they belong to, so a UI can render a peer's
+    waiting call next to the peer instead of hunting for it.
+
     :param sessions: Session manager (workspace root the store resolves).
     :param session_id: The session to read from.
-    :return: ``{"parent", "runs"}``, each run carrying ``child_session``
-        so a UI can open the peer's own session.
+    :return: ``{"parent", "runs", "pending"}`` - each run carrying
+        ``child_session`` so a UI can open the peer's own session, and
+        every pending call in the tree with the run it belongs to.
     """
     from berg_agents.coordination.subagents import live_managers
     from berg_agents.durable_management.step_store import step_store
@@ -340,7 +350,11 @@ async def _session_runs(sessions: Any, session_id: str) -> dict[str, Any]:
                 "description": str(getattr(handle, "description", "") or ""),
                 "status": str(getattr(handle, "status", "") or ""),
                 "conversation_id": child,
-                "run_id": str(getattr(handle, "run_id", "") or "")})
+                "run_id": str(getattr(handle, "run_id", "") or ""),
+                # A peer that parked on its own call keeps them on its
+                # handle, so the tree can show what a running peer waits
+                # on without polling the peer as if it were a run.
+                "pending": _handle_pending(handle)})
 
     try:
         store = step_store()
@@ -388,7 +402,23 @@ async def _session_runs(sessions: Any, session_id: str) -> dict[str, Any]:
             and entry.get("status") != "recorded"
         ):
             deduped[child] = entry
-    return {"parent": session_id, "runs": list(deduped.values())}
+    tree = list(deduped.values())
+    # The parent's own parked calls, which is where a peer's gate lands
+    # when the library carries it up: the decision is answered in THIS
+    # session, so it is listed against it.
+    own = _pending_calls_for(live_run_for(session_id))
+    # One entry per parked call: a peer's calls are listed under its run
+    # above and, while the parent run is parked inside the delegation,
+    # also as the parent's own pending.
+    pending: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for call in own + [c for run in tree for c in run.get("pending", [])]:
+        call_id = str(call.get("tool_call_id") or "")
+        if call_id and call_id in seen:
+            continue
+        seen.add(call_id)
+        pending.append(call)
+    return {"parent": session_id, "runs": tree, "pending": pending}
 
 
 async def _record_peer_sessions(
@@ -432,6 +462,51 @@ async def _record_peer_sessions(
             )
         except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a record is an addition, not the link
             logger.info("peer session %s not recorded: %s", child, exc)
+
+
+def _pending_calls_for(run: Any) -> list[dict[str, Any]]:
+    """The calls a parked run is waiting on, in the shape a UI answers from.
+
+    :param run: The live run, or None when this session has none.
+    :return: One entry per pending call, keyed by its tool call id.
+    """
+    if run is None:
+        return []
+    pending = getattr(run, "pending", None) or {}
+    return [
+        {"tool_call_id": call_id, **decision}
+        for call_id, decision in pending.items()
+    ]
+
+
+def _handle_pending(handle: Any) -> list[dict[str, Any]]:
+    """The calls a suspended peer is waiting on, if any.
+
+    A peer that parks on its own call ends its run on
+    ``DeferredToolRequests`` and the library keeps them on the handle.
+
+    :param handle: The task handle to read.
+    :return: One entry per pending call, or an empty list.
+    """
+    deferred = getattr(handle, "deferred_requests", None)
+    approvals = list(getattr(deferred, "approvals", None) or [])
+    calls = list(getattr(deferred, "calls", None) or [])
+    out: list[dict[str, Any]] = []
+    for call, kind in [(c, "approval") for c in approvals] + [
+        (c, "answer") for c in calls
+    ]:
+        out.append({
+            "tool_call_id": str(getattr(call, "tool_call_id", "") or ""),
+            "tool_name": str(getattr(call, "tool_name", "") or ""),
+            "args": _call_args(call),
+            "kind": kind})
+    return out
+
+
+def _call_args(call: Any) -> Any:
+    """A parked call's arguments, as the model sent them."""
+    args = getattr(call, "args", None)
+    return {} if args is None else args
 
 
 async def record_session_selection(

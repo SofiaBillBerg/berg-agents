@@ -407,12 +407,10 @@ def attach_planner_tools(agent: Any) -> None:
     its complexity, both deterministic and offline. They ship with the
     package, so a planner with no plugins installed is still a planner.
 
-    A plugin may ENRICH the planner - shared-todo gives it the plan store
-    whose list the user edits - but enrichment is optional on both sides:
-    without the plugin the planner still decomposes and grades, it just has
-    no shared store to write the result into. That layering is why these live
-    here rather than inside the toolset, which is where a store's own tools
-    arrive.
+    The plan store is a separate capability: the planner decomposes and
+    grades, and the store keeps the list the user edits. That layering is
+    why these live here rather than inside the toolset, which is where a
+    store's own tools arrive.
 
     :param agent: The planner agent, already built.
     """

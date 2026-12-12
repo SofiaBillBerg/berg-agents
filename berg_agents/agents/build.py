@@ -143,8 +143,8 @@ _SHARED_CONTEXT_CATALOG = (
 
 #: Which bundles load on demand rather than riding every request.
 #:
-#: ALL False, on evidence rather than preference. Sofia's directive was
-#: that planning/shared todo, shared context, ask-user, memory and the
+#: ALL False, on evidence rather than preference. The directive was that
+#: planning, the plan store, shared context, ask-user, memory and the
 #: workspace file tools stay always available, and the web bundle was
 #: deferred on the docs' own criterion ("not used on most turns").
 #:
@@ -541,8 +541,8 @@ def _deep_agent_for_one_path(
     from berg_agents.coordination.subagents import (
         berg_default_model,
         berg_model_ids,
+        berg_roster_configs,
         peer_factory,
-        register_roster,
         remember_task_manager,
         shared_registry,
     )
@@ -559,10 +559,6 @@ def _deep_agent_for_one_path(
     native_console = not profile.read_only and profile.workspace_tools
 
     registry = shared_registry()
-    if coordinating:
-        # Berg's whole roster as peers, in the one registry both
-        # coordination surfaces read from.
-        register_roster(session_id or "", root_dir)
     factory = peer_factory(session_id or "", root_dir)
     toolsets = list(agent_kwargs.get("toolsets") or [])
     if coordinating:
@@ -627,8 +623,15 @@ def _deep_agent_for_one_path(
         retries=int(profile.retries.get("tools", 3)),
         subagent_registry=registry,
         # The whole roster, including the agent doing the coordinating: a
-        # coordinator asking for a peer of its own kind is normal.
-        # ``max_nesting_depth`` bounds the nesting.
+        # coordinator asking for a peer of its own kind is normal, and
+        # ``max_nesting_depth`` bounds the nesting. Configs go into the
+        # toolset's own compiled namespace, so seven roster peers cost the
+        # shared registry nothing and a user still gets the full agent cap.
+        subagents=(
+            berg_roster_configs(session_id or "", root_dir)
+            if coordinating
+            else None
+        ),
         include_subagents=coordinating,
         include_teams=coordinating,
         include_checkpoints=False,
@@ -1123,8 +1126,8 @@ def _assemble(
         # template override). None when the model declares none, so the
         # provider's own defaults apply byte-for-byte.
         "model_settings": {"extra_body": extra_body} if extra_body else None,
-        # NOTE: Enabled plugin tools (shared-todo pilot). Empty by
-        # default — low-risk tools need no HITL approval.
+        # NOTE: Enabled plugin tools. Empty by default — low-risk tools
+        # need no HITL approval.
         "tools": [*(plugin_tools or [])],
         "toolsets": [
             *([toolset] if toolset is not None else []),
@@ -1176,8 +1179,8 @@ def _assemble(
                 else []
             ),
             # NOTE: There is deliberately no ``Planning`` capability here.
-            # The plan is owned by shared-todo, whose tools arrive in
-            # ``plugin_tools`` and whose list the user can edit.
+            # The plan is owned by the plan store, whose tools are berg's
+            # own and whose list the user can edit.
             # Context, memory, and recall: tiered compaction (keeps the
             # history inside the context window), a persistent Markdown
             # notebook, and step persistence + conversation search so
@@ -1773,8 +1776,8 @@ def _build_planner(model_id: str | None, **kwargs: Any) -> Any:
     The plan itself is written by the plan_task delegate, so the planner
     holds no store of its own - it reads the repo, decomposes and grades, and
     hands the plan back. Its tools are berg's DEFAULT planner capability
-    (deterministic, offline, always present); a plugin such as shared-todo
-    enriches them with the shared store without either being required.
+    (deterministic, offline, always present); the plan store is a separate
+    capability, so neither depends on the other.
     """
     return _assemble(_PLANNER, _planner_model_id(model_id), **_shared(**kwargs))
 

@@ -96,6 +96,11 @@ class AgentCard:
             kwargs["capabilities"] = [
                 *(kwargs.get("capabilities") or []),
                 peers_capability(session_id, kwargs.get("root_dir"))]
+            # Forwarded, not consumed: the build binds session-scoped
+            # pieces (the runaway guard's counters, the live task manager
+            # the run tree reads) to this id, so dropping it here left a
+            # card-built coordinating agent unregistered under its session.
+            kwargs["session_id"] = session_id
         # ONE entry point, whichever agent this card names. The card used
         # to dispatch by name itself - a second registry that had to agree
         # with the real one about which agents exist, and did not: it knew

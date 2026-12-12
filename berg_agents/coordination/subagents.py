@@ -28,8 +28,6 @@ it rather than by reading:
 
 from __future__ import annotations
 
-import asyncio
-import concurrent.futures
 from dataclasses import dataclass
 import logging
 from pathlib import Path
@@ -146,67 +144,6 @@ def berg_roster_configs(
     return configs
 
 
-#: The session the roster is currently registered for, and the names it
-#: registered. A peer carries its session's identity (the runaway guard
-#: reads it, and it disables itself without one), so a second session
-#: cannot inherit the first session's peers - they are replaced, not
-#: shared.
-_ROSTER_SESSION: dict[str, Any] = {"session": "", "names": [], "root": None}
-
-
-def register_roster(
-    session_id: str = "", root_dir: str | Path | None = None
-) -> None:
-    """Register berg's whole roster as peers in the shared registry.
-
-    ONE build per agent, registered in the registry both coordination
-    surfaces read. The same list passed as ``subagents=`` would land only
-    in the toolset's own ``_compiled`` dict, never in the registry, so
-    team members would still be built by the library.
-
-    The session is remembered so another session's build REPLACES these
-    peers rather than inheriting them: a peer carries its session's
-    identity, and the runaway guard disables itself without one.
-
-    :param session_id: The session the peers are accountable to.
-    :param root_dir: Workspace root their tools bind to.
-    :return: None.
-    """
-    registry = shared_registry()
-    root = root_dir or _root_for_config()
-    previous = _ROSTER_SESSION.get("session")
-    if previous and previous != session_id:
-        for name in _ROSTER_SESSION.get("names") or []:
-            try:
-                registry.remove(name)
-            except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - advisory
-                logger.info("roster peer %s not replaced: %s", name, exc)
-
-    factory = peer_factory(session_id, root)
-    names: list[str] = []
-    stale = _ROSTER_SESSION.get("names") or []
-    for config in berg_roster_configs(session_id, root):
-        if registry.exists(config["name"]) and config["name"] not in stale:
-            # The name belongs to another owner - a create_agent peer the
-            # model made, or a name this process registered for something
-            # else. Berg does not take it.
-            continue
-        try:
-            registry.register(config, factory(config))
-        except ValueError as exc:
-            # Already there - the name belongs to another owner, and
-            # berg does not take it.
-            logger.info(
-                "roster peer %s not registered: %s", config["name"], exc
-            )
-            continue
-        names.append(str(config["name"]))
-    _ROSTER_SESSION.update({
-        "session": session_id,
-        "names": names,
-        "root": root})
-
-
 def peer_factory(
     session_id: str = "", root_dir: str | Path | None = None
 ) -> Any:
@@ -230,54 +167,6 @@ def peer_factory(
         )
 
     return _factory
-
-
-def _run_sync(coro: Any) -> Any:
-    """Run one coroutine to its end, from code that is not async.
-
-    A peer is built inside a running loop, so ``asyncio.run`` cannot be
-    called here directly; a worker thread gives the coroutine a loop of
-    its own.
-
-    :param coro: The coroutine to run.
-    :return: Whatever the coroutine returned.
-    """
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return asyncio.run(coro)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        return pool.submit(asyncio.run, coro).result()
-
-
-def _ensure_peer_session(
-    name: str, description: str, instructions: str, root_dir: str
-) -> str:
-    """Mint and record the session a peer's own run will carry.
-
-    :param name: The peer's name, as the call asked for it.
-    :param description: What the peer is for, as the call described it.
-    :param instructions: The peer's prompt, as the call wrote it.
-    :param root_dir: Workspace root the peer's tools bind to.
-    :return: The minted session id, or "" when the store is unreachable.
-    """
-    from berg_agents.durable_management import conversation_store
-
-    workspace = conversation_store.project_name(root_dir)
-    session_id = conversation_store.mint_session_id(workspace)
-    subtitle = description or instructions or name
-    try:
-        _run_sync(
-            conversation_store.ensure_session(
-                conversation_store.get_store(root_dir),
-                session_id,
-                workspace=workspace,
-                subtitle=subtitle[:200],
-            )
-        )
-    except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a peer without a record still runs
-        logger.info("peer session %s not recorded: %s", session_id, exc)
-    return session_id
 
 
 def berg_agent_factory(
@@ -371,14 +260,6 @@ def berg_agent_factory(
     # Set on the instance because ``Agent``'s constructor takes no handler
     # and ``pydantic_ai.agent.abstract`` reads the agent's own before a
     # per-run one.
-    # A peer's conversation id is a REAL session, so the tree the runs
-    # endpoint reads links to something the sidebar can open. Without this
-    # a peer's run carries a bare framework uuid that names no session
-    # record, and the sidebar adopts the id into an empty conversation.
-    peer_session = _ensure_peer_session(
-        requested_name, description, instructions, str(root_dir or "")
-    )
-
     built = build_agent(
         name,
         root_dir=str(root_dir or ""),
@@ -396,11 +277,6 @@ def berg_agent_factory(
         **prompt_kwargs,
     )
     built._event_stream_handler = delegation_event_stream_handler()
-    if peer_session:
-        # The library reads this as the run's conversation id
-        # (``_execution``), which is the link the durable tree and the
-        # sidebar follow.
-        built._chat_trace_id = peer_session
     return built
 
 

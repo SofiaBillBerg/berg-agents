@@ -207,25 +207,38 @@ _VOLATILE_FIELDS = frozenset({
     "model_name"})
 
 
+def _stable_value(value: Any) -> Any:
+    """Drop run-derived fields at every depth, including inside parts.
+
+    The top-level fields were already stripped, but a part carries its own
+    ``timestamp``. Re-dumping the same message on the next pass gave that
+    part a new timestamp, so the signature changed and the transcript got
+    a second copy of a message it already held.
+
+    :param value: One decoded JSON value.
+    :return: The same value without volatile fields anywhere inside it.
+    """
+    if isinstance(value, list):
+        return [_stable_value(item) for item in value]
+    if isinstance(value, dict):
+        return {
+            key: _stable_value(item)
+            for key, item in value.items()
+            if key not in _VOLATILE_FIELDS
+        }
+    return value
+
+
 def _stable_signature(payload: dict[str, Any]) -> str:
     """Hash a message by its identity, not by the run that produced it.
-
-    ``dump_python`` fills in ``run_id`` / ``timestamp`` / ``conversation_id``
-    per run, so hashing the whole payload marks the *same* message as new
-    on every turn. Only ``kind``, ``parts`` and ``instructions`` say what a
-    message actually is, so only those are hashed.
 
     :param payload: Serialized ``ModelMessage`` dict.
     :return: Hex digest of the stable identity.
     """
     import hashlib
 
-    stable = {
-        key: value
-        for key, value in payload.items()
-        if key not in _VOLATILE_FIELDS
-    }
-    # default=str: dump_python leaves datetimes inside `parts`.
+    stable = _stable_value(payload)
+    # default=str: dump_python leaves datetimes decoded as strings.
     blob = json.dumps(stable, sort_keys=True, ensure_ascii=False, default=str)
     return hashlib.sha1(blob.encode("utf-8")).hexdigest()
 
