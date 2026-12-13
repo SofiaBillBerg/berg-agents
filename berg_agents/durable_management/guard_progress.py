@@ -126,6 +126,18 @@ async def write(
         )
 
 
+async def reset(session_id: str) -> None:
+    """Clear one session's unattended stretch.
+
+    The user stepped in (a fresh message, a steering note, or a decision
+    on a guard-paused call): the stretch restarts from zero, nudge and
+    all, so the next pause needs a whole new stretch of unattended work.
+
+    :param session_id: Session whose guard state clears.
+    """
+    await write(session_id, tool_calls=0, nudged=False)
+
+
 async def bump(session_id: str) -> int:
     """Count one more tool call and return the new total.
 

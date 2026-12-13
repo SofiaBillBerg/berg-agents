@@ -440,7 +440,6 @@ def _relevance_tier(window: ContextWindow) -> list[Any]:
         return [
             RelevanceCompaction(
                 decision_model,
-                max_fraction=_TARGET_FRACTION,
                 context_window=model_window,
                 fallback_context_window=fallback_window,
                 # Reduce rather than summarize when the judge is the only
@@ -604,6 +603,7 @@ def build_compaction_capabilities(model_id: str | None = None) -> list[Any]:
     window = _window_for(model_id)
     capabilities: list[Any] = []
     try:
+        from pydantic_ai.capabilities import CompactionThreshold
         from pydantic_ai_harness.compaction import (
             ClampOversizedMessages,
             ClearToolResults,
@@ -622,19 +622,23 @@ def build_compaction_capabilities(model_id: str | None = None) -> list[Any]:
         # ModelAPIError (the summary request is still too large, or a
         # FallbackModel is exhausted), the deterministic no-LLM
         # SlidingWindowCompaction trims instead of failing the request.
+        # The trigger lives on CompactionThreshold now: strategies no
+        # longer decide when to compact (the installed FallbackCompaction
+        # refuses size kwargs outright), so the fraction and the model's
+        # window - declared, else the global fallback - sit there, linked
+        # to this one strategy.
         compaction = FallbackCompaction(
             id="chat-fallback_compaction",
             fallback_chain=[
                 TieredCompaction(
                     tiers=[
                         DeduplicateFileReads(file_key=_workspace_file_key),
-                        ClearToolResults(max_tokens=1, keep_pairs=3),
+                        ClearToolResults(keep_pairs=3),
                         ClampOversizedMessages(max_part_tokens=40_000),
                         *(_relevance_tier(window) or []),
                         SummarizingCompaction(
                             # Inherits the running agent's model; reached
                             # only when cheaper tiers fall short.
-                            max_messages=1,
                             keep_messages=20,
                             receipts=True,
                         )],
@@ -648,25 +652,25 @@ def build_compaction_capabilities(model_id: str | None = None) -> list[Any]:
                 ),
                 # Emergency last resort: trim to the newest turns with
                 # no model call, so an errored summarization degrades to
-                # a shorter history instead of a dead request. The
-                # max_messages trigger is only required for validation
-                # here — as a chain strategy its `before_model_request`
-                # never fires, and `compact()` trims to keep_messages.
-                SlidingWindowCompaction(
-                    max_messages=1, keep_messages=20, receipts=True
-                )],
-            # Trigger at the same fraction the tiers target; resolved
-            # against the model's window with the same local fallback.
-            max_fraction=_TARGET_FRACTION,
-            context_window=window.model_window,
-            fallback_context_window=window.fallback,
+                # a shorter history instead of a dead request. As a chain
+                # strategy its own trigger never fires; `compact()` trims
+                # to keep_messages.
+                SlidingWindowCompaction(keep_messages=20, receipts=True)],
+        )
+        threshold = CompactionThreshold(
+            fraction=_TARGET_FRACTION,
+            context_window=window.model_window or window.fallback,
+            capability=compaction,
+            id="chat-compaction_threshold",
         )
 
         # Ordering is load-bearing:
-        #   1. the automatic compaction strategy,
-        #   2. CompactOnRequest, registered AFTER it (required) and given
-        #      the SAME strategy so the model's request and the automatic
-        #      trigger cannot disagree about what compaction means,
+        #   1. the threshold that asks and the automatic strategy it
+        #      asks with,
+        #   2. CompactOnRequest, registered AFTER it: a model-requested
+        #      compaction is handled by the agent's compaction handlers,
+        #      so the request and the automatic trigger cannot disagree
+        #      about what compaction means,
         #   3. the monitors, which must see the already-compacted request.
         # fallback_context_window on the monitor: a local endpoint the
         # pricing registry does not know would otherwise report a 0-token
@@ -675,9 +679,9 @@ def build_compaction_capabilities(model_id: str | None = None) -> list[Any]:
         # wrap up gracefully; it never compacts, so it cannot
         # double-compact with the strategy above.
         capabilities.extend([
+            threshold,
             compaction,
             CompactOnRequest(
-                compaction,
                 id="chat-compact_on_request",
                 min_tokens=_COMPACT_MIN_TOKENS,
                 max_per_run=_COMPACT_MAX_PER_RUN,

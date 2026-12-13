@@ -62,7 +62,7 @@ def model_for_complexity(
     return str(models[0]) if models else None
 
 
-def price_context_for(cfg: dict[str, Any]) -> dict[str, str]:
+def price_context_for(cfg: dict[str, Any]) -> dict[str, dict[str, str]]:
     """The per-model price overrides your config declares, as a context.
 
     An override lives where the config already puts per-model settings -
@@ -71,25 +71,33 @@ def price_context_for(cfg: dict[str, Any]) -> dict[str, str]:
     same thing. The keys are the names ``genai_prices`` resolves: its
     price *variants* are matched on context values, so a model with free
     usage or a non-standard rate is a variant of that model's data rather
-    than a berg invention.
+    than a berg invention. The value is the context mapping itself, as a
+    JSON object in the config, with primitive values only.
 
     :param cfg: Plain configuration dictionary.
-    :return: ``{model_id: context value}`` for every model that names one.
+    :return: ``{model_id: context mapping}`` for every model whose
+        override is an object. A non-object value is skipped (the price
+        then falls back to the model's standard variant).
     """
     blocks = (cfg.get("providers") or {}) if isinstance(cfg, dict) else {}
-    out: dict[str, str] = {}
+    out: dict[str, dict[str, str]] = {}
     for block in blocks.values():
         models = (block or {}).get("models") or {}
         for model_id, entry in models.items():
             options = (entry or {}).get("options") or {}
             context = options.get("price_context")
-            if context:
-                out[str(model_id)] = str(context)
+            if isinstance(context, dict):
+                out[str(model_id)] = {
+                    str(key): str(value) for key, value in context.items()
+                }
     return out
 
 
 def _unit_price(
-    model_id: str, provider: str, base_url: str | None, context: dict[str, str]
+    model_id: str,
+    provider: str,
+    base_url: str | None,
+    context: dict[str, dict[str, str]],
 ) -> Any:
     """One input token's price for a model, or None when unknown.
 

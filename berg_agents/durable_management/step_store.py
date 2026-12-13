@@ -54,6 +54,30 @@ def forget_store() -> None:
     _state.pop("store", None)
 
 
+async def latest_snapshot_messages(conversation_id: str) -> list[Any]:
+    """The newest complete snapshot for a conversation, if one exists.
+
+    A run recorded by StepPersistence carries its full message history at
+    every settled step, keyed by the run's conversation id - for a delegated
+    peer that is the id its session record uses. The record may lag (or, from
+    before the peer session was written at all, never arrive), so the
+    snapshots are the fallback that still holds the peer's turns.
+
+    :param conversation_id: The conversation to look up.
+    :return: The messages from the newest complete snapshot, or an empty
+        list when the store has none.
+    """
+    if not conversation_id:
+        return []
+    store = step_store()
+    runs = await store.list_runs(conversation_id=conversation_id)
+    for run in reversed(runs):
+        snapshot = await store.latest_snapshot(run_id=run.run_id)
+        if snapshot is not None and snapshot.messages:
+            return list(snapshot.messages)
+    return []
+
+
 def persistence_capability(agent_name: str) -> Any:
     """The StepPersistence capability one agent carries.
 

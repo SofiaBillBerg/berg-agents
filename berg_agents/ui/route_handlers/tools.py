@@ -453,10 +453,8 @@ async def _run_file_tool(tool: str, args: dict[str, Any], root_dir: str) -> str:
 def _run_command(args: dict[str, Any], root_dir: str) -> ToolExecuteResponse:
     """Run the one shell tool through berg's shared bridge function.
 
-    The same function the agents' ``WorkspaceToolset`` serves — one shell
-    implementation, not a route copy. The Shell capability (whose
-    ``run_command`` needs a run context) replaces this bridge on both
-    sides when it lands.
+    The same function the agents' shell execution shares — one shell
+    implementation, not a route copy.
 
     :param args: The caller's arguments (``command``, optional timeout).
     :param root_dir: The resolved workspace root the command runs in.
@@ -618,8 +616,8 @@ def register_tool_routes(
                 )
 
         if name == "run_command":
-            # The ONE shell function berg keeps, shared with the agents'
-            # WorkspaceToolset (see _run_command) — not a second body.
+            # The ONE shell function berg keeps (see _run_command) —
+            # not a second body.
             return _run_command(args, sessions._harness_root_dir())
 
         # The specs dict this route used to build is gone with specs.py:

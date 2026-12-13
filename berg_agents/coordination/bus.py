@@ -2,15 +2,9 @@
 
 ``subagents_pydantic_ai`` defines ``MessageBusProtocol`` and ships
 ``InMemoryMessageBus`` as its default, and the docs name the replacement
-seam explicitly. Berg used to write its own bus over that protocol - a
-second queue map, a second set of pending-question futures, a second
-ask/answer correlation - and the copy drifted into two defects the
-original does not have: a synchronous ``get_messages`` against a protocol
-that declares it ``async``, and no ``is_registered``. That is what a
-duplicate of library machinery always does, so this module no longer
-carries one. It is the library's own bus with ONE addition.
+seam explicitly. Berg uses the library's own bus with one addition.
 
-The DURABLE half is berg's Postgres, riding the pool every other store
+The durable half is berg's Postgres, riding the pool every other store
 shares (see :mod:`berg_agents.durable_management.coordination`). Delivery
 stays in-process - a delegated run and its parent are asyncio tasks in one
 loop, so a queue per registered agent delivers immediately and a
@@ -22,7 +16,7 @@ got. That is a database row, not a second transport.
 
 Messages are the library's own ``AgentMessage``, reduced by ``_encode``
 to the fields a bus record needs. ``AgentMessage`` is a plain dataclass
-with no pydantic-ai adapter, so this record is deliberately a projection
+with no pydantic-ai adapter, so this record is a projection
 rather than a second type: keeping a parallel schema is how two formats
 drift apart, and the fork would fail exactly where it matters - reading
 back what a run said.
@@ -63,7 +57,7 @@ class BergMessageBus(InMemoryMessageBus):
     so ``get_messages`` is ``async`` and ``is_registered`` exists because
     the library wrote them - not because berg copied them and drifted.
     The ONE override appends a message to berg's Postgres before it is
-    delivered, which preserves the behaviour that mattered in the old
+    delivered, which preserves the behavior that mattered in the old
     hand-rolled bus: a message that cannot be delivered is still a fact
     about the run, and losing it would make the tree lie about what was
     sent.

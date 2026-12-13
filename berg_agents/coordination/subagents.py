@@ -31,7 +31,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import logging
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from berg_agents.coordination.bus import BergMessageBus
 from pydantic_ai.toolsets import CombinedToolset
@@ -138,6 +138,11 @@ def berg_roster_configs(
             SubAgentConfig(
                 name=name,
                 description=str(info.get("description") or ""),
+                # Berg hands out its own agents rather than a prompt: the
+                # library still requires the field, and every berg roster
+                # entry builds its agent from berg's assembly, so the
+                # instructions this carries are unused by design.
+                instructions="",
                 agent_factory=factory,
             )
         )
@@ -253,6 +258,7 @@ def berg_agent_factory(
             own = f"{description}\n\n{own}"
         prompt_kwargs = {"instructions": own or None}
 
+    from berg_agents.coordination.peer_sessions import peer_session_recording
     from berg_agents.ui.delegation_stream import delegation_event_stream_handler
 
     # A peer's own stream is relayed onto the turn that delegated it, so
@@ -265,7 +271,11 @@ def berg_agent_factory(
         root_dir=str(root_dir or ""),
         model_id=str(config.get("model") or "") or None,
         session_id=session_id or None,
-        capabilities=_peer_recorder(requested_name),
+        capabilities=[
+            *_peer_recorder(requested_name),
+            # The peer's own conversation, written under the peer's own id:
+            # a peer session must read as a session, not an empty row.
+            *peer_session_recording(requested_name, session_id or "", root_dir)],
         # The peer's own tier, so auto-mode and the complexity pool pick
         # for the work it is doing rather than inheriting whatever the
         # spawning agent was running. The tier is berg's own setting for
@@ -484,6 +494,81 @@ def live_managers(session_id: str = "") -> list[Any]:
     return list(_managers.values())
 
 
+#: Task statuses that are finished, for the busy check. Anything else - a
+#: task that has not started, is running, is waiting on an answer, or is
+#: suspended on a decision - still owns its peer's conversation, so a new
+#: turn must not be started against it.
+_TERMINAL_TASK_STATUSES = frozenset({"completed", "failed", "cancelled"})
+
+
+def busy_delegation(session_id: str) -> Any | None:
+    """The delegated task currently holding a child conversation, if any.
+
+    A peer's run is owned by its delegation, not by that session's own
+    ``LiveRun``: only one writer may hold a conversation at a time. A
+    session whose id is the ``conversation_id`` of a live delegated task
+    is therefore not writable from the chat path - the user's message
+    would race the delegated run for the same record and the same tool
+    state, so the caller refuses rather than forks it.
+
+    A task is only "live" while something still drives it. A background
+    (async) task has an entry in the manager's ``tasks`` dict until it
+    finishes, whatever its parent does; an inline (sync) task does not,
+    so its liveness is the parent session's own live run - which is what
+    strands it as "running" forever if that run is stopped.
+
+    :param session_id: The conversation to look up as a delegation child.
+    :return: The live handle, or ``None`` when no delegation holds it.
+    """
+    if not session_id:
+        return None
+
+    from berg_agents.ui.live_run import get as _live_run_for
+
+    def _status(handle: Any) -> str:
+        status = getattr(handle, "status", "")
+        # StrEnum's str() renders the member name on some versions, so read
+        # the value, falling back to str() for a plain string.
+        return str(getattr(status, "value", status) or "").lower()
+
+    for owning_session, manager in _managers.items():
+        handles = getattr(
+            getattr(manager, "task_manager", None), "handles", None
+        )
+        if not handles:
+            continue
+        # For inline delegations liveness is the parent's run; a stopped
+        # parent strands the child's handle, and the child must be usable.
+        parent_run = _live_run_for(owning_session)
+        parent_alive = parent_run is not None and parent_run.state in {
+            "running",
+            "waiting"}
+        tasks = getattr(manager.task_manager, "tasks", None)
+        for handle in handles.values():
+            # A handle learns its conversation id only when the run
+            # finishes; while it is running the chat trace id - assigned at
+            # creation - names the same conversation.
+            child = str(
+                getattr(handle, "conversation_id", "")
+                or getattr(handle, "chat_trace_id", "")
+                or ""
+            )
+            if child != session_id:
+                continue
+            if _status(handle) in _TERMINAL_TASK_STATUSES:
+                continue
+            task = (
+                tasks.get(getattr(handle, "task_id", None)) if tasks else None
+            )
+            if task is not None:
+                if not task.done():
+                    return handle
+                continue
+            if parent_alive:
+                return handle
+    return None
+
+
 _REGISTRY: DynamicAgentRegistry | None = None
 
 
@@ -503,7 +588,9 @@ class BergSubAgents(SubAgentCapability):
     # rejects ``default_agent_factory``, ``capabilities_map`` and
     # ``allowed_models`` outright ("only create_agent / delegate consult
     # them"), so the host decisions below could not ride with it.
-    delegation_configuration: str = "persisted_and_oneshot"
+    delegation_configuration: Literal[
+        "default", "persisted", "persisted_and_oneshot", "oneshot_only"
+    ] = "persisted_and_oneshot"
 
     def __post_init__(self) -> None:
         """Build the library's toolset, with berg's host pieces beside it.

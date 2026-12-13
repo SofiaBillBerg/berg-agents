@@ -49,9 +49,13 @@ import asyncio
 from contextvars import ContextVar
 from typing import Any, Literal
 
-from pydantic_ai.messages import AgentStreamEvent
+from pydantic_ai.ui import NativeEvent
 from pydantic_ai.ui.vercel_ai import VercelAIEventStream
-from pydantic_ai.ui.vercel_ai.response_types import DataChunk
+from pydantic_ai.ui.vercel_ai.response_types import (
+    DataChunk,
+    ReasoningStartChunk,
+    TextStartChunk,
+)
 
 #: Chunk type of a delegated peer's stream bracket. The WebUI client
 #: already reads this exact shape: the parts arriving between a start
@@ -161,6 +165,43 @@ class DelegationVercelAIEventStream(VercelAIEventStream):
         self._open: list[str] = []
         #: Peer run ids by the call that started them, for a steer or stop.
         self._tasks: dict[str, str] = {}
+        #: Text and reasoning part ids this encoder has started on the wire.
+        self._started_parts: set[tuple[str, str]] = set()
+
+    def _missing_start(self, chunk: Any) -> Any | None:
+        """A start chunk when this chunk deltas a part never started here.
+
+        An encoder instance that joins a stream mid-part (a reconnect, a
+        reclaimed feed) sees deltas whose start went out on a previous
+        instance; the client rejects those outright, so the start is
+        synthesized at this seam, once per part id.
+
+        :param chunk: The chunk about to be yielded.
+        :return: The synthesized start chunk, or None when none is due.
+        """
+        kind = str(getattr(chunk, "type", "") or "")
+        cid = str(getattr(chunk, "id", "") or "")
+        if not cid:
+            return None
+        if kind == "text-start":
+            self._started_parts.add(("text", cid))
+            return None
+        if kind == "reasoning-start":
+            self._started_parts.add(("reasoning", cid))
+            return None
+        if kind in {"text-end", "reasoning-end"}:
+            self._started_parts.discard((kind.split("-", maxsplit=1)[0], cid))
+            return None
+        if kind == "text-delta" and ("text", cid) not in self._started_parts:
+            self._started_parts.add(("text", cid))
+            return TextStartChunk(id=cid)
+        if (
+            kind == "reasoning-delta"
+            and ("reasoning", cid) not in self._started_parts
+        ):
+            self._started_parts.add(("reasoning", cid))
+            return ReasoningStartChunk(id=cid)
+        return None
 
     def _bracket(
         self, phase: Literal["start", "end"], call_id: str
@@ -180,7 +221,7 @@ class DelegationVercelAIEventStream(VercelAIEventStream):
             )
         ]
 
-    async def handle_event(self, event: AgentStreamEvent) -> Any:
+    async def handle_event(self, event: NativeEvent) -> Any:
         """Encode one parent event, bracketing coordinating calls.
 
         :param event: The parent run's native event.
@@ -205,9 +246,13 @@ class DelegationVercelAIEventStream(VercelAIEventStream):
             self._open.append(call_id)
 
         for chunk in self.relay.drain():
+            if (start := self._missing_start(chunk)) is not None:
+                yield start
             yield chunk
 
         async for chunk in super().handle_event(event):
+            if (start := self._missing_start(chunk)) is not None:
+                yield start
             yield chunk
 
         if name == "FunctionToolResultEvent" and call_id in self._open:
@@ -221,6 +266,8 @@ class DelegationVercelAIEventStream(VercelAIEventStream):
             if found:
                 self._tasks[call_id] = found.group(1)
             for relayed in self.relay.drain():
+                if (start := self._missing_start(relayed)) is not None:
+                    yield start
                 yield relayed
             self._open.remove(call_id)
             for chunk in self._bracket("end", call_id):

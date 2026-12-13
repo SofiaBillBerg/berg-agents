@@ -35,14 +35,13 @@ import logging
 import os
 from typing import Any, Literal
 
-from berg_agents.agent_utilities.deps import AgentDeps, FileChange
+from berg_agents.agent_utilities.deps import AgentDeps
 from berg_agents.capabilities.registry import ToolCatalog
 from berg_agents.config.settings import TOOL_SELECTION_BLOCK
 from berg_agents.providers.models import resolve_model_string
 from berg_agents.providers.tiers import model_from_pool
 from pydantic import BaseModel
 from pydantic_ai import RunContext
-from pydantic_ai_harness.file_system import FileEditedEvent, FileWrittenEvent
 
 # module constants (see the comment above each): the
 # implementer's step templates, its run-span name, and its explicit
@@ -57,8 +56,8 @@ IMPLEMENTATION_INSTRUCTIONS = (
     # The ONE tool inventory, shared with the chat agent's prompt.
     f"{TOOL_SELECTION_BLOCK}\n\n"
     "For each step:\n"
-    "1. Do the work with the file tools (read_file, list_directory, grep first; "
-    "then write_file, edit_file; run_command for tests and commands).\n"
+    "1. Do the work with the file tools (read_file, ls, grep first; "
+    "then write_file, edit_file; execute for tests and commands).\n"
     "2. Check the step off with set_subtask_done(todo_id=<id from the plan heading>, "
     "index=<the step's index>), so the human sees real progress, not narration.\n"
     "3. Move to the next step.\n\n"
@@ -223,10 +222,10 @@ def attach_implementation_tools(agent: Any) -> None:
     """The implementer's own tools and its write-record event handlers.
 
     ``build_execution_plan`` and its two neighbours are berg's DEFAULT
-    implementation capability: they ship with the package. The two event
-    handlers are what makes ``deps.changes`` the ground truth for "did the
-    work happen" - the model's own summary is narration, so callers report
-    from here.
+    implementation capability: they ship with the package. The write
+    ledger (``deps.changes``) is recorded by the change-ledger
+    capability this profile carries - the ground truth for "did the
+    work happen", since the model's own summary is narration.
 
     :param agent: The implementer, already built.
     """
@@ -286,30 +285,3 @@ def attach_implementation_tools(agent: Any) -> None:
         # is a pure function of task type and description.
         _ = ctx
         return str(estimate_confidence(task_type, description))
-
-    # Ground truth for "did the work happen", from the harness's own
-    # events rather than from per-tool bookkeeping: every file this run
-    # really wrote lands in deps.changes, whatever tool wrote it. The
-    # model's own summary is narration and may claim a write that never
-    # occurred; callers report from deps.changes, never from the prose.
-    @agent.on_event(FileWrittenEvent)
-    def _note_write(
-        ctx: RunContext[AgentDeps], event: FileWrittenEvent
-    ) -> None:
-        """Record one file the run wrote.
-
-        :param ctx: The run context carrying the deps.
-        :param event: The harness's write event (path relative to the
-            workspace root).
-        """
-        ctx.deps.changes.append(FileChange(action="write", path=event.path))
-
-    @agent.on_event(FileEditedEvent)
-    def _note_edit(ctx: RunContext[AgentDeps], event: FileEditedEvent) -> None:
-        """Record one file the run edited.
-
-        :param ctx: The run context carrying the deps.
-        :param event: The harness's edit event (path relative to the
-            workspace root).
-        """
-        ctx.deps.changes.append(FileChange(action="edit", path=event.path))

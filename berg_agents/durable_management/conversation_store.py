@@ -920,6 +920,7 @@ async def ensure_session(
     workspace: str,
     subtitle: str = "",
     model: str | None = None,
+    agent: str = "",
 ) -> Any:
     """Fetch a session, creating it (numbered per project) when missing.
 
@@ -928,6 +929,9 @@ async def ensure_session(
     :param workspace: Project display name recorded on the session.
     :param subtitle: First user text recorded as subtitle.
     :param model: Active model recorded on the session.
+    :param agent: Agent the session runs under, recorded at creation. Only
+        applied when the session is created; a record that exists keeps its
+        own (possibly user-chosen) agent.
     :return: The existing or new :class:`SessionSummary`.
     """
     try:
@@ -949,6 +953,7 @@ async def ensure_session(
         updated_at=datetime.now(UTC),
         message_count=0,
         model=model or "",
+        agent=agent or "",
         outcome="",
     )
     # Seeded with no messages: the record exists from here on, and the

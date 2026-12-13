@@ -145,6 +145,7 @@ def _pin(function: FunctionType, directory: Path) -> FunctionType:
     ]
 
     def pinned(*args: Any, **kwargs: Any) -> Any:
+        """A wrapper for a function with a pinned parameter."""
         kwargs.pop(PARAMETER, None)
         return function(*args, **{PARAMETER: str(directory)}, **kwargs)
 

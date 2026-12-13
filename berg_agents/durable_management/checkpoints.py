@@ -383,6 +383,14 @@ def checkpoint_capability(
         CheckpointStore,
     )
 
+    if frequency not in {"every_turn", "every_tool", "manual_only"}:
+        # A typo in the config used to raise inside the library at the
+        # worst time; fall back loudly instead.
+        logger.warning(
+            "unknown checkpoint frequency %r, using 'every_tool'", frequency
+        )
+        frequency = "every_tool"
+
     store = PostgresCheckpointStore(root_dir)
     # The Protocol is runtime_checkable, so this is a real structural
     # check and not a comment: a method the library adds must be

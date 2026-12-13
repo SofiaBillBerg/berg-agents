@@ -246,6 +246,25 @@ def _carries_content(message: Any) -> bool:
     return False
 
 
+async def _messages_for_restore(
+    sessions: Any, store: Any, session_id: str, saved: Any
+) -> list[Any]:
+    """A session's restorable messages: its record, else its snapshots.
+
+    A peer whose record is empty but whose run was recorded step by step
+    still has its turns in the step-persistence snapshots: this is the
+    recovery for a record that predates the peer writing its own session.
+    Writing them into the record means later reads see them too.
+    """
+    messages = await _recover_transcript(sessions, store, session_id, saved)
+    if messages:
+        return messages
+    from berg_agents.coordination.peer_sessions import snapshot_backfill
+
+    backfilled = await snapshot_backfill(store, saved.summary)
+    return backfilled if backfilled is not None else []
+
+
 async def _recover_transcript(
     sessions: SessionManager, store: Any, session_id: str, saved: Any
 ) -> list[Any]:
@@ -341,7 +360,14 @@ async def _session_runs(sessions: Any, session_id: str) -> dict[str, Any]:
             logger.info("session runs read skipped: %s", exc)
             continue
         for handle in (handles or {}).values():
-            child = str(getattr(handle, "conversation_id", "") or "")
+            # A handle learns its conversation id when the run finishes;
+            # while it is running the chat trace id - assigned at creation -
+            # names the same conversation.
+            child = str(
+                getattr(handle, "conversation_id", "")
+                or getattr(handle, "chat_trace_id", "")
+                or ""
+            )
             if not child or child == session_id:
                 continue
             runs.append({
@@ -383,7 +409,15 @@ async def _session_runs(sessions: Any, session_id: str) -> dict[str, Any]:
     # record, so the sidebar's link adopts it into an empty conversation.
     # Record it here, once, and the link opens the peer's own session.
     await _record_peer_sessions(
-        sessions, session_id, [run.get("conversation_id", "") for run in runs]
+        sessions,
+        session_id,
+        [
+            (
+                str(run.get("conversation_id", "") or ""),
+                str(run.get("agent", "") or ""),
+            )
+            for run in runs
+        ],
     )
 
     # One row per peer, on the key the frontend reads, with the live
@@ -422,7 +456,7 @@ async def _session_runs(sessions: Any, session_id: str) -> dict[str, Any]:
 
 
 async def _record_peer_sessions(
-    sessions: Any, parent_session: str, children: list[str]
+    sessions: Any, parent_session: str, children: list[tuple[str, str]]
 ) -> None:
     """Give every peer in a run tree a session record of its own.
 
@@ -432,17 +466,24 @@ async def _record_peer_sessions(
     lands on a conversation the client has to invent. This creates the
     record the link needs, named after the peer that owns it.
 
+    A record the peer's own run already wrote (with its messages) is left
+    alone - only a missing record is created. The ``agent`` recorded on a
+    created record is the peer's own resolvable name, so reopening the
+    session runs the agent that delegated turn ran as.
+
     :param sessions: Session manager (workspace root the store resolves).
     :param parent_session: The session that coordinated the peers.
-    :param children: The child conversation ids the tree read.
+    :param children: ``(child conversation id, agent name)`` pairs the tree
+        read.
     :return: None.
     """
+    from berg_agents.coordination.peer_sessions import resolvable_agent
     from berg_agents.durable_management import conversation_store
 
     root = sessions._harness_root_dir()
     store = conversation_store.get_store(root)
     workspace = conversation_store.project_name(root)
-    for child in dict.fromkeys(children):
+    for child, agent in dict.fromkeys(children):
         if not child or child == parent_session:
             continue
         try:
@@ -459,6 +500,7 @@ async def _record_peer_sessions(
                 child,
                 workspace=workspace,
                 subtitle=f"peer of {parent_session}",
+                agent=resolvable_agent(agent),
             )
         except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a record is an addition, not the link
             logger.info("peer session %s not recorded: %s", child, exc)
@@ -726,7 +768,9 @@ def register_session_routes(
             raise HTTPException(
                 status_code=404, detail=f"Unknown session '{session_id}'."
             ) from None
-        messages = await _recover_transcript(sessions, store, session_id, saved)
+        messages = await _messages_for_restore(
+            sessions, store, session_id, saved
+        )
         from berg_agents.ui.live_run import (
             _strip_tool_result_text,
             _voice_turn_notes,

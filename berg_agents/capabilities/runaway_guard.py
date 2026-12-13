@@ -36,8 +36,10 @@ stage one deliberately can.
 
 The count is per session and lives in the session store
 (:func:`berg_agents.durable_management.guard_progress.read`), because the agent
-object is rebuilt per request. A message the user sends while the agent is
-working does not reset it; only the agent yielding control does.
+object is rebuilt per request. The user stepping in resets it: a fresh
+message, a steering note, or a decision on the guard-paused call itself
+clears the stretch, so the next pause needs a whole new stretch of
+unattended work.
 """
 
 from __future__ import annotations
@@ -178,6 +180,17 @@ class RunawayGuard(AbstractCapability[Any]):
         if not self.session_id:
             return args
         from berg_agents.durable_management import guard_progress
+
+        # An approved call executes once - the user's decision on this
+        # exact call ends the unattended stretch. Counting it (and
+        # re-pausing) here would loop one pause per approval click, the
+        # same guard the other approval hooks make.
+        if getattr(ctx, "tool_call_approved", False):
+            try:
+                await guard_progress.reset(self.session_id)
+            except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - the approval still releases the call
+                logger.warning("guard reset on approval skipped: %s", exc)
+            return args
         from pydantic_ai.exceptions import ApprovalRequired
 
         # One statement, not read-then-write: two concurrent hooks reading

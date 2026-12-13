@@ -1,6 +1,6 @@
 # Berg Agents is a sophisticated multi-agent system built with a modular, extensible architecture. The system follows a harness-based execution model with multiple specialized agents working together.
 #
-# Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
+# Copyright (C) 2026 Sofia Billger Bergström <[EMAIL]>
 #
 # This program is free software: you can redistribute it and/or modify
 # it under the terms of the GNU Affero General Public License as
@@ -15,7 +15,7 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://gnu.org/licenses/agpl-3.0.html>.
 
-"""Which commands need the user's approval, read from their config.
+"""The user's permission policy, compiled to one backend ruleset.
 
 ``bergagents.jsonc``::
 
@@ -26,24 +26,29 @@
       "deny_commands": ["rm -rf /"]
     }
 
-``mode`` is the baseline; the lists are regexes matched in the command,
-checked before the mode decides. deny beats ask beats allow, so a broad
-allow cannot override a deny. File writes keep their own per-tool gate in
-the workspace toolset.
+``mode`` is the baseline; the lists are checked before the mode decides.
+deny beats ask beats allow, so a broad allow cannot override a deny.
+
+The lists were regexes searched anywhere in the command. Compiled rules
+keep that substring semantics as ``**entry**`` glob patterns with the
+entry's glob metacharacters escaped, so "git status" matches
+"git status --short" and "/usr/bin/git status", and "uv " (trailing
+space kept) matches "uv pip install" but not "uvx".
+
+One engine: this compiled ruleset is the only permission layer. The
+console capability hides denied tools, its guard refuses denied paths
+and commands inside the tools, and an "ask" verdict parks on the
+approval card (see agents/console_gate.py).
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from dataclasses import field as dataclass_field
 import logging
-from typing import Any, Literal
-
-from pydantic_ai.capabilities import AbstractCapability
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
-#: Config block holding the policy, and the modes the capability accepts.
+#: Config block holding the policy, and the modes it accepts.
 _BLOCK = "permissions"
 _MODES = ("full", "auto", "read-only")
 
@@ -60,194 +65,167 @@ def _block() -> dict[str, Any]:
         return {}
 
 
+def _validated_mode(block: dict[str, Any]) -> str:
+    """The mode a block names, validated; ``"auto"`` when absent or unknown.
+
+    :param block: The permissions block to read.
+    :return: One of :data:`_MODES`.
+    """
+    mode = str(block.get("mode") or "").strip()
+    return mode if mode in _MODES else "auto"
+
+
+def configured_mode() -> str:
+    """The mode the permissions block names, validated against the known modes.
+
+    :return: ``"full"``, ``"auto"`` or ``"read-only"``; ``"auto"`` when the
+        block is absent or names anything else.
+    """
+    return _validated_mode(_block())
+
+
 def _list(block: dict[str, Any], key: str) -> list[str]:
-    """One configured command list; empty unless it is a list of strings."""
+    """One configured command list; empty unless it is a list of strings.
+
+    Entries are kept verbatim (a trailing space is meaningful: "uv "
+    matches "uv pip" but not "uvx"); only whitespace-only entries go.
+
+    :param block: The permissions block to read.
+    :param key: The list's key in the block.
+    :return: The entries, in config order.
+    """
     raw = block.get(key)
     if not isinstance(raw, list):
         return []
     return [str(v) for v in raw if isinstance(v, str) and v.strip()]
 
 
-@dataclass
-class Permissions(AbstractCapability[Any]):
-    """The user's command policy, as plain lists a spec file can name.
+def _escape_glob(entry: str) -> str:
+    """Escape one user entry for a glob pattern, matching it literally.
 
-    The library's own ``Permissions`` takes ``rules`` as a list of
-    ``PermissionRule`` objects, which no YAML file can hold - so the
-    capability the config built was never declarable, and the export
-    reported it as untouchable. These three lists ARE the same policy in
-    a form a file can carry, and this class turns them into rules on
-    build.
-
-    The gate itself is the library's: this delegates every hook to it,
-    built once and held, because the library's own ``remembered`` state
-    - what the user already approved in this session - lives on that
-    instance and a per-call rebuild would ask the same question twice.
-
-    Declared under the library's serialization name on purpose: a spec
-    file writes ``Permissions: {mode: auto, ...}``, and berg's own copy
-    is then dropped by ``_apply_spec`` rather than doubled up against
-    the native tool id.
+    :param entry: The configured entry, verbatim.
+    :return: The entry with glob metacharacters bracket-escaped.
     """
+    return "".join(f"[{ch}]" if ch in "*?[" else ch for ch in entry)
 
-    #: Baseline verdict; one of :data:`_MODES`.
-    mode: Literal["full", "auto", "read-only"] = "auto"
-    #: Commands allowed without asking (regexes, matched in the command).
-    allow_commands: list[str] = dataclass_field(default_factory=list)
-    #: Commands that always ask.
-    ask_commands: list[str] = dataclass_field(default_factory=list)
-    #: Commands refused outright; beats ask, which beats allow.
-    deny_commands: list[str] = dataclass_field(default_factory=list)
-    #: A declared default id, so the capability is addressable by name.
-    id: str | None = "chat-permissions"
-    #: The library's gate, built once and reused across calls.
-    _gate: Any | None = dataclass_field(
-        default=None, init=False, repr=False, compare=False
+
+def _command_rule(entry: str, action: str) -> Any:
+    """One compiled command rule: the entry matched anywhere in the command.
+
+    :param entry: The configured entry, verbatim.
+    :param action: ``"allow"``, ``"ask"`` or ``"deny"``.
+    :return: A backend ``PermissionRule``.
+    """
+    from pydantic_ai_backends.permissions import PermissionRule
+
+    return PermissionRule(
+        pattern=f"**{_escape_glob(entry)}**", action=action, description=entry
     )
 
-    @classmethod
-    def get_serialization_name(cls) -> str:
-        """The library's own name, so a file declares what it means.
 
-        :return: ``"Permissions"``.
-        """
-        return "Permissions"
+def guard_projection(ruleset: Any) -> Any:
+    """The guard's view of a ruleset: every "ask" verdict becomes "allow".
 
-    @classmethod
-    def from_spec(
-        cls,
-        mode: Literal["full", "auto", "read-only"] = "auto",
-        allow_commands: list[str] | None = None,
-        ask_commands: list[str] | None = None,
-        deny_commands: list[str] | None = None,
-    ) -> Permissions:
-        """Build one from a spec, which names the lists and nothing else.
+    The console toolset's guard is synchronous and refuses any target
+    resolving to "ask" without consulting a callback, so an approved
+    call could never execute under the policy ruleset itself. The hook
+    parks on the policy checker; the guard runs this projection, whose
+    deny rules are identical and whose allows never block a resumed
+    call.
 
-        The library's own ``Permissions`` needs ``rules`` as objects; a
-        file can only name the plain strings, which is why this class
-        exists rather than the library's being registered.
-
-        :param mode: Baseline verdict; an unknown one falls back to
-            ``auto`` with a warning, as the config path does.
-        :param allow_commands: Regexes allowed without asking.
-        :param ask_commands: Regexes that always ask.
-        :param deny_commands: Regexes refused outright.
-        :return: The capability, with the lists as the file named them.
-        """
-        return cls(
-            mode=mode,
-            allow_commands=list(allow_commands or []),
-            ask_commands=list(ask_commands or []),
-            deny_commands=list(deny_commands or []),
-        )
-
-    def _rules(self) -> Any:
-        """The library's ``Permissions`` for these lists, built once.
-
-        :return: A ``pydantic_ai_harness.permissions.Permissions``.
-        """
-        if self._gate is None:
-            from pydantic_ai_harness.permissions import PermissionRule
-            from pydantic_ai_harness.permissions import (
-                Permissions as LibraryPermissions,
-            )
-
-            self._gate = LibraryPermissions(
-                self.mode,
-                rules=[
-                    PermissionRule(verdict, command=command)
-                    for verdict, key in (
-                        ("deny", "deny_commands"),
-                        ("ask", "ask_commands"),
-                        ("allow", "allow_commands"),
-                    )
-                    for command in getattr(self, key)
-                ],
-            )
-        return self._gate
-
-    async def before_tool_execute(
-        self,
-        ctx: Any,
-        *,
-        call: Any,
-        tool_def: Any = None,
-        args: Any = None,
-        **kwargs: Any,
-    ) -> Any:
-        """Ask the library's gate before a tool runs.
-
-        Keyword-only after ``ctx``, which is the library's own contract -
-        not something to guess. Passing ``call`` positionally here made
-        EVERY tool execution in a live turn fail with "takes 2 positional
-        arguments but 3 were given", so the turn died on the first tool.
-        The app surfaced it; nothing else would have, because nothing ran
-        a tool.
-
-        :param ctx: The run context.
-        :param call: The call about to run.
-        :param kwargs: Forwarded unchanged.
-        :return: The library's decision.
-        """
-        return await self._rules().before_tool_execute(
-            ctx, call=call, tool_def=tool_def, args=args, **kwargs
-        )
-
-    async def after_tool_execute(
-        self,
-        ctx: Any,
-        *,
-        call: Any,
-        tool_def: Any = None,
-        args: Any = None,
-        result: Any = None,
-        **kwargs: Any,
-    ) -> Any:
-        """Let the library's gate see the result, as it always has.
-
-        :param ctx: The run context.
-        :param call: The call that ran.
-        :param result: What it returned.
-        :param kwargs: Forwarded unchanged.
-        :return: The library's answer.
-        """
-        return await self._rules().after_tool_execute(
-            ctx,
-            call=call,
-            tool_def=tool_def,
-            args=args,
-            result=result,
-            **kwargs,
-        )
-
-
-def build_permissions_capability() -> Any | None:
-    """The ``Permissions`` the config describes, or None when unconfigured.
-
-    None is the honest default for an absent block: it is not a decision
-    to let everything run, so the caller keeps the gate it already has.
-
-    :return: The capability, or None.
+    :param ruleset: The compiled policy ruleset.
+    :return: A ruleset with ask rules rewritten to allow.
     """
-    block = _block()
-    if not block:
-        return None
-    mode = str(block.get("mode") or "").strip()
-    if mode not in _MODES:
-        if mode:
-            logger.warning(
-                "permissions.mode %r is not one of %s; using 'auto'",
-                mode,
-                ", ".join(_MODES),
-            )
-        mode = "auto"
-    try:
-        return Permissions(
-            mode=mode,
-            allow_commands=_list(block, "allow_commands"),
-            ask_commands=_list(block, "ask_commands"),
-            deny_commands=_list(block, "deny_commands"),
+    from pydantic_ai_backends.permissions import (
+        OperationPermissions,
+        PermissionRuleset,
+    )
+
+    def flipped(ops: Any) -> Any:
+        if ops is None:
+            return None
+        return OperationPermissions(
+            default="allow" if ops.default == "ask" else ops.default,
+            rules=[
+                rule.model_copy(update={"action": "allow"})
+                if rule.action == "ask"
+                else rule
+                for rule in ops.rules
+            ],
         )
-    except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - logged
-        logger.warning("permissions capability not built: %s", exc)
-        return None
+
+    return PermissionRuleset(
+        default=ruleset.default,
+        read=flipped(ruleset.read),
+        write=flipped(ruleset.write),
+        edit=flipped(ruleset.edit),
+        execute=flipped(ruleset.execute),
+        glob=ruleset.glob,
+        grep=ruleset.grep,
+        ls=ruleset.ls,
+    )
+
+
+def compile_ruleset(
+    block: dict[str, Any] | None = None, *, mode: str | None = None
+) -> Any:
+    """Compile the permissions block into the one backend ruleset.
+
+    Rule order is the policy: deny commands first, then the preset's
+    dangerous-command denials, then ask commands, then allow commands -
+    the checker takes the first match. Operation defaults stay "allow"
+    (tool registration reads only the default, and an ask default would
+    park before any hook runs); the auto posture's ask-everything is an
+    explicit trailing ask rule instead, so deny still refuses without a
+    card and ask parks from the capability hook.
+
+    :param block: The permissions block; the configured one when None.
+    :param mode: A mode override (a read-only profile passes
+        ``"read-only"``); the block's validated mode when None.
+    :return: A backend ``PermissionRuleset``.
+    """
+    from pydantic_ai_backends.permissions import (
+        PERMISSIVE_RULESET,
+        READONLY_RULESET,
+        OperationPermissions,
+        PermissionRule,
+        PermissionRuleset,
+    )
+
+    resolved_block = _block() if block is None else block
+    resolved_mode = mode if mode in _MODES else _validated_mode(resolved_block)
+    if resolved_mode == "read-only":
+        return READONLY_RULESET
+
+    deny = [
+        _command_rule(e, "deny") for e in _list(resolved_block, "deny_commands")
+    ]
+    ask = [
+        _command_rule(e, "ask") for e in _list(resolved_block, "ask_commands")
+    ]
+    allow = [
+        _command_rule(e, "allow")
+        for e in _list(resolved_block, "allow_commands")
+    ]
+    execute_rules = [*deny, *PERMISSIVE_RULESET.execute.rules, *ask, *allow]
+    write_rules = list(PERMISSIVE_RULESET.write.rules)
+    edit_rules = list(PERMISSIVE_RULESET.edit.rules)
+    if resolved_mode == "auto":
+        ask_all = PermissionRule(
+            pattern="**",
+            action="ask",
+            description="permissions mode auto: ask before mutating",
+        )
+        execute_rules.append(ask_all)
+        write_rules.append(ask_all)
+        edit_rules.append(ask_all)
+    return PermissionRuleset(
+        default=PERMISSIVE_RULESET.default,
+        read=PERMISSIVE_RULESET.read,
+        write=OperationPermissions(default="allow", rules=write_rules),
+        edit=OperationPermissions(default="allow", rules=edit_rules),
+        execute=OperationPermissions(default="allow", rules=execute_rules),
+        glob=PERMISSIVE_RULESET.glob,
+        grep=PERMISSIVE_RULESET.grep,
+        ls=PERMISSIVE_RULESET.ls,
+    )

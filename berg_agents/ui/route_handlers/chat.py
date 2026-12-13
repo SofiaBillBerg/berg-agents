@@ -83,6 +83,12 @@ MAX_TOOL_RESULT_CHARS = 100_000
 
 _MAX_EMPTY_STREAM_ATTEMPTS = 2
 
+#: How long one SSE connection to ``/api/chat/live`` may live. The client's
+#: EventSource reconnects on its own, so a bounded stream is
+#: indistinguishable from an unbounded one in the UI - while an unbounded
+#: one blocks uvicorn's graceful shutdown indefinitely.
+_LIVE_STREAM_SECONDS = 30.0
+
 #: A tool part's type, in either spelling the client may send: the AI
 #: SDK's static form (``tool-<name>``) or the dynamic form
 #: (``dynamic-tool`` plus ``toolName``).
@@ -145,16 +151,25 @@ def _recorded_tool_returns(session_id: str, root_dir: str) -> dict[str, Any]:
 
 
 def _normalise_tool_parts(body: bytes) -> bytes:
-    """Drop the deprecated ``rawInput`` field from tool parts.
+    """Drop fields the part models do not declare from tool parts.
 
-    The AI SDK sends ``rawInput`` (the call's args as a JSON *string*)
+    ``rawInput``: the AI SDK sends it (the call's args as a JSON *string*)
     beside ``input``; pydantic-ai's part models do not declare it on any
     state a tool call can be in, so an extra-forbidden rejection fails
     the whole request. The loss is invisible: pydantic-ai never sets the
     field, the SDK deprecates it, and ``input`` carries the same args
-    parsed. An answered approval re-POSTs the whole history, so one such
-    part made every resume fail to parse - the run then waited for a
-    decision it could not read, and the client saw the stream end as
+    parsed.
+
+    ``toolName`` on a ``tool-<name>`` part: the name is already in the
+    type, and the static part models forbid the field - a synthesized
+    card part carrying it made the whole resume body fail to parse, so
+    the answer was dropped and the run stayed parked on a card the user
+    had approved. A ``dynamic-tool`` part keeps its ``toolName``: there
+    it is the only place the name lives.
+
+    An answered approval re-POSTs the whole history, so one such part
+    made every resume fail to parse - the run then waited for a decision
+    it could not read, and the client saw the stream end as
     "TypeError: network error".
 
     Nothing else is touched, and a body with no such part comes back
@@ -182,11 +197,18 @@ def _normalise_tool_parts(body: bytes) -> bytes:
         if not isinstance(parts, list):
             continue
         for part in parts:
+            if not (isinstance(part, dict) and _is_tool_part(part.get("type"))):
+                continue
+            if part.pop("rawInput", None) is not None:
+                changed = True
+            kind = part.get("type")
             if (
-                isinstance(part, dict)
-                and _is_tool_part(part.get("type"))
-                and part.pop("rawInput", None) is not None
+                isinstance(kind, str)
+                and kind.startswith(_TOOL_PART_PREFIX)
+                and kind != _DYNAMIC_TOOL_TYPE
+                and part.get("toolName") == kind[len(_TOOL_PART_PREFIX) :]
             ):
+                part.pop("toolName", None)
                 changed = True
     if not changed:
         return body
@@ -669,6 +691,13 @@ async def _durable_step(
     ):
         return run, None
 
+    if session_id:
+        # A peer whose delegation is still running owns its conversation; a
+        # new turn in the same session would race it for the record, so the
+        # message is refused until the delegation finishes. The user can
+        # talk to the peer from then on, and the peer keeps its own history.
+        _refuse_busy_peer(session_id)
+
     # A turn, on the session the client already names. The id it holds is
     # the conversation it is in — a session the server minted for a new
     # chat and the client adopted — so the turn belongs THERE. Minting a
@@ -705,6 +734,7 @@ async def _durable_step(
         run.conversation = await store.conversation(session_id)
     except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - logged
         logger.warning("conversation load skipped: %s", exc)
+    await _restore_peer_snapshot(session_id, store, saved, run)
     if run.conversation is not None:
         # A turn interrupted mid-tool-loop leaves calls with no answer,
         # and pydantic-ai refuses every later prompt until they are
@@ -1112,6 +1142,133 @@ def _deferred_from_body(body: bytes) -> DeferredToolResults | None:
         return None
 
 
+async def _busy_peer_detail(request: Request) -> str | None:
+    """The refusal reason when this request targets a peer mid-delegation.
+
+    A peer whose delegation is still running owns its conversation; a new
+    turn would race the delegated run for the same record and tool state.
+    Answered before any adoption happens, so a refused send changes
+    nothing about the session at all.
+
+    :param request: The inbound chat request.
+    :return: The refusal detail, or ``None`` when the target is free.
+    """
+    try:
+        body = await request.json()
+    except Exception:  # ruff: ignore[catch-exception-or-base-exception] - an unreadable body falls through to the normal path
+        return None
+    raw = body.get("sessionId") if isinstance(body, dict) else None
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    from berg_agents.coordination.subagents import busy_delegation
+
+    busy = busy_delegation(raw.strip())
+    if busy is None:
+        return None
+    return _busy_peer_message(busy)
+
+
+def _busy_peer_message(busy: Any) -> str:
+    """The refusal text shown when a peer is mid-delegation."""
+    description = str(getattr(busy, "description", "") or "")[:80]
+    detail = f" ({description})" if description else ""
+    return (
+        f"This peer is still working on its delegated task{detail}. "
+        "Wait for it to finish, then send your message."
+    )
+
+
+def _refuse_busy_peer(session_id: str) -> None:
+    """Refuse a send whose target is a peer mid-delegation.
+
+    A peer whose delegation is still running owns its conversation; a new
+    turn in the same session would race it for the record, so the send is
+    refused until the delegation finishes. The user can talk to the peer
+    from then on, and the peer keeps its own history.
+
+    :param session_id: The session the send is addressed to.
+    :raises StaleAnswerError: When a delegated run still holds it.
+    """
+    if not session_id:
+        return
+    from berg_agents.coordination.subagents import busy_delegation
+
+    busy = busy_delegation(session_id)
+    if busy is None:
+        return
+    raise StaleAnswerError(_busy_peer_message(busy))
+
+
+async def _restore_peer_snapshot(
+    session_id: str | None, store: Any, saved: Any, run: Any
+) -> None:
+    """Fill an empty conversation from the peer's step-persistence snapshot.
+
+    A record that predates the peer writing its own session is empty here;
+    the snapshots the peer's run left behind still hold its turns. Writing
+    them into the record means this turn continues the peer's real history
+    rather than an empty one, and later reads see them too. Does nothing
+    when the run already carries a conversation.
+    """
+    if run.conversation is not None and getattr(
+        run.conversation, "messages", None
+    ):
+        return
+    try:
+        from berg_agents.coordination.peer_sessions import snapshot_backfill
+
+        if await snapshot_backfill(store, saved):
+            run.conversation = await store.conversation(session_id)
+    except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a turn must not die over a repair
+        logger.warning("snapshot backfill skipped: %s", exc)
+
+
+def _live_set_response() -> Response:
+    """SSE response streaming the set of sessions that have a live run.
+
+    The full set goes out on connect and after every change, so a
+    reconnecting client resyncs with no cursor to track. The comment line
+    every 25 seconds keeps proxies from reaping an idle stream, and the
+    stream ends after ``_LIVE_STREAM_SECONDS`` so a graceful restart (an
+    uvicorn reload, a shutdown) never waits on a tab that is never going
+    to disconnect by itself.
+    """
+    import json
+
+    from berg_agents.ui import live_run as live_run_module
+    from starlette.responses import StreamingResponse
+
+    async def stream() -> Any:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + _LIVE_STREAM_SECONDS
+        queue = live_run_module.subscribe_live()
+        try:
+            yield "retry: 2000\n\n"
+            while True:
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    return
+                try:
+                    snapshot = await asyncio.wait_for(
+                        queue.get(), timeout=min(25.0, remaining)
+                    )
+                    yield f"data: {json.dumps({'live': snapshot})}\n\n"
+                except TimeoutError:
+                    if loop.time() >= deadline:
+                        return
+                    yield ": berg-live\n\n"
+        finally:
+            live_run_module.unsubscribe_live(queue)
+
+    return StreamingResponse(
+        stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "X-Accel-Buffering": "no"},
+    )
+
+
 async def _track_chat_session(
     request: Request,
     sessions: SessionManager,
@@ -1229,11 +1386,15 @@ def _is_guard_pause(call: Any) -> bool:
     )
 
 
-def _approval_results(calls: dict[str, dict[str, Any]]) -> dict[str, Any]:
+def _approval_results(
+    calls: dict[str, dict[str, Any]], origins: dict[str, str] | None = None
+) -> dict[str, Any]:
     """The answer set as ``DeferredToolResults.approvals``.
 
     :param calls: ``{tool_call_id: {"kind", "approved", "reason", ...}}``
         from the request body.
+    :param origins: ``{tool_call_id: origin}`` for the parked calls, so a
+        declined guard pause is not reported to the model as a rejection.
     :return: The approval half, keyed by call id, for a resume.
     """
     from pydantic_ai.tools import ToolApproved, ToolDenied
@@ -1247,8 +1408,17 @@ def _approval_results(calls: dict[str, dict[str, Any]]) -> dict[str, Any]:
             out[call_id] = ToolApproved()
         elif reason:
             out[call_id] = ToolDenied(message=str(reason))
+        elif str((origins or {}).get(call_id) or "").startswith(
+            "berg-agents.runaway-guard"
+        ):
+            out[call_id] = ToolDenied(
+                message=(
+                    "The runaway guard paused this call; the user declined "
+                    "to continue it unattended."
+                )
+            )
         else:
-            out[call_id] = ToolDenied(message="The user rejected this call.")
+            out[call_id] = ToolDenied(message="The user declined this call.")
     return out
 
 
@@ -1294,24 +1464,31 @@ async def _resume_parked_turn(
     if parked is None:
         return None
     calls = _answers_from_deferred(deferred)
-    # The runaway guard parks a run ASKING the user to step in - it is not
-    # a decision the user made, so an answer cannot resume it. Only calls
-    # parked for a real decision resume; a guard pause stays parked and
-    # its card waits for the user, which is what the guard asked for.
-    resumable = [
-        call
-        for call in list(parked.approvals) + list(parked.calls)
-        if not _is_guard_pause(call)
-    ]
-    parked_ids = {str(getattr(call, "tool_call_id", "")) for call in resumable}
+    # One rule for every parked call, guard pauses included: resume only
+    # on a complete decision set naming every parked call. An answer
+    # naming the guard-paused call IS the user stepping in (approve or
+    # deny alike), which releases it and clears the unattended stretch;
+    # anything less hands pydantic-ai decisions for ids it no longer
+    # holds and every later call reads as unanswered.
+    parked_calls = list(parked.approvals) + list(parked.calls)
+    parked_ids = {
+        str(getattr(call, "tool_call_id", "")) for call in parked_calls
+    }
     if not parked_ids or not parked_ids <= set(calls):
-        # Either nothing is parked (the run already ended, so the answer
-        # names calls that no longer wait - a stale 409, not a resume), or
-        # the answer decides only some of them. Resuming from a partial or
-        # spent answer hands pydantic-ai approvals for ids it no longer
-        # holds, and every call it then makes is denied as unanswered -
-        # which is what filled the transcript with "Denied read_file".
         return None
+    origins = {
+        str(getattr(call, "tool_call_id", "")): str(
+            (getattr(call, "metadata", None) or {}).get("origin") or ""
+        )
+        for call in parked_calls
+    }
+    if any(_is_guard_pause(call) for call in parked_calls):
+        try:
+            from berg_agents.durable_management import guard_progress
+
+            await guard_progress.reset(session_id)
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - logged; the resume still proceeds
+            logger.warning("guard reset on durable resume skipped: %s", exc)
     run = register_live_run(LiveRun(session_id))
     run.root_dir = root_dir
     run.conversation = conversation
@@ -1330,7 +1507,7 @@ async def _resume_parked_turn(
         model_id=model_id,
         agent_name=agent or DEFAULT_AGENT,
         deferred=DeferredToolResults(
-            approvals=_approval_results(calls),
+            approvals=_approval_results(calls, origins),
             calls={
                 call_id: answer["result"]
                 for call_id, answer in calls.items()
@@ -1736,6 +1913,16 @@ def register_chat_routes(
             or ""
         )
 
+        # A busy peer refuses before anything else happens to the request.
+        # Adopting the session here would refine its subtitle from a
+        # message that is then refused - a refused send must change
+        # nothing about the session at all.
+        busy_detail = await _busy_peer_detail(request)
+        if busy_detail is not None:
+            return JSONResponse(
+                status_code=409, content={"detail": busy_detail, "stale": True}
+            )
+
         # A durable session's id is its task id: an id the client holds is
         # one it adopted from an earlier turn's response header, and a
         # fresh chat mints nothing until its run exists to name. Tracking
@@ -1878,3 +2065,17 @@ def register_chat_routes(
                 "steering": [],
                 "outcome": None}
         return await run.status()
+
+    @router.get("/api/chat/live")
+    async def chat_live() -> Response:
+        """The set of sessions with a live run, pushed as it changes.
+
+        One subscription for the whole sidebar; the full set is sent on
+        connect and re-sent after every change, so a dropped or reconnected
+        client resyncs with no cursor to track. The comment line every 25
+        seconds keeps proxies from reaping an idle stream, and the stream
+        ends after ``_LIVE_STREAM_SECONDS`` so a graceful restart (an
+        uvicorn reload, a shutdown) never waits on a tab that is never
+        going anywhere to disconnect by itself.
+        """
+        return _live_set_response()

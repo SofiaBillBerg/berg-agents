@@ -79,14 +79,15 @@ def _defer_to_user(ctx: Any, requests: Any) -> Any:
 def _config_gated_capabilities(profile: Any) -> list[Any]:
     """The capabilities a config block decides, in attach order.
 
-    These are gated on something outside this function - a profile flag,
-    the user's own permissions block, their caching preference - so they
-    are collected in one place rather than branching through the assembly.
+    These are gated on something outside this function - a profile flag
+    or the user's caching preference - so they are collected in one
+    place rather than branching through the assembly. The permissions
+    block is not here: it compiles into the console capability's
+    ruleset (see agents/console_gate.py), the one permission engine.
 
     :param profile: The agent's profile, carrying its flags.
     :return: The capabilities to attach; empty when config says no.
     """
-    from berg_agents.config.permissions import build_permissions_capability
     from pydantic_ai.capabilities import Caching, RetryOnModelErrors
 
     capabilities: list[Any] = []
@@ -103,9 +104,6 @@ def _config_gated_capabilities(profile: Any) -> list[Any]:
                 max_attempts=_retry_attempts(), max_delay=_retry_max_delay()
             )
         )
-    permissions = build_permissions_capability()
-    if permissions is not None:
-        capabilities.append(permissions)
     return capabilities
 
 
@@ -388,22 +386,6 @@ def _delegation_gate_enabled() -> bool:
         "no"}
 
 
-def _shell_allowed() -> bool:
-    """Whether the ``run_command`` tool may be offered to the model.
-
-    Kill-switch for untrusted deployments: set
-    ``BERG_AGENT_ALLOW_SHELL=0`` (or false/no/off) to withhold the
-    shell tool entirely. Defaults to allowed.
-
-    :return: True if the shell tool is allowed, False if withheld.
-    """
-    return os.getenv("BERG_AGENT_ALLOW_SHELL", "true").strip().lower() not in {
-        "0",
-        "false",
-        "no",
-        "off"}
-
-
 def authored_capabilities_dir() -> Path:
     """Directory holding runtime-authored capabilities.
 
@@ -484,6 +466,9 @@ class AgentProfile:
         default_factory=lambda: {"output": 3, "tools": 3}
     )
     tool_factory: Any | None = None
+    #: Whether this agent records its file writes/edits into
+    #: ``deps.changes`` (the implementer's ground truth). Off for others.
+    record_changes: bool = False
     #: Whether ``run_command`` is offered to the model. The orchestrator
     #: reads the repo, it does not shell out in the workspace.
     allow_shell: bool = True
@@ -553,10 +538,6 @@ def _deep_agent_for_one_path(
     # the subagent engine and teams; a peer or a narrow agent gets neither.
     # That is what the flags are for - not a second Agent(...) branch.
     coordinating = profile.delegation and not inside_delegation
-    # The native console replaces berg's file tools only on the
-    # coordinating path. Other agents keep berg's WorkspaceFileSystem and
-    # their own event-handler ledger - nothing is removed from them.
-    native_console = not profile.read_only and profile.workspace_tools
 
     registry = shared_registry()
     factory = peer_factory(session_id or "", root_dir)
@@ -592,23 +573,27 @@ def _deep_agent_for_one_path(
     )
     if workspace is not None:
         capabilities.remove(workspace)
-    # The deep agent's console toolset owns the file tools now. Berg's
-    # WorkspaceFileSystem would define read_file/write_file again, and
-    # CombinedToolset refuses duplicate names. Its changes ledger lives in
-    # the implementation agent's event handlers, not here, so nothing is
-    # lost by removing it from the coordinating agent.
-    from berg_agents.tools.workspace_toolset import WorkspaceFileSystem
 
-    if native_console:
-        capabilities = [
-            c for c in capabilities if not isinstance(c, WorkspaceFileSystem)
-        ]
+    # The console capability parks on DeferredToolRequests, so the output
+    # union is stated here for every agent it rides.
+    from pydantic_ai.messages import DeferredToolRequests
+
+    output_type = agent_kwargs.get("output_type")
+    if isinstance(output_type, list):
+        types = list(output_type)
+    elif output_type is not None:
+        types = [output_type]
+    else:
+        types = [str]
+    if DeferredToolRequests not in types:
+        types.append(DeferredToolRequests)
+    output_type = types
 
     agent = create_deep_agent(
         model=agent_kwargs["model"],
         deps_type=agent_kwargs["deps_type"],
         instructions=agent_kwargs.get("system_prompt"),
-        output_type=agent_kwargs.get("output_type"),
+        output_type=output_type,
         model_settings=agent_kwargs.get("model_settings"),
         tool_timeout=agent_kwargs.get("tool_timeout"),
         tools=list(agent_kwargs.get("tools") or []),
@@ -635,18 +620,11 @@ def _deep_agent_for_one_path(
         include_subagents=coordinating,
         include_teams=coordinating,
         include_checkpoints=False,
-        # Native console only where coordination lives; other agents keep
-        # berg's file tools and their own approval path.
-        include_filesystem=native_console,
-        include_execute=native_console and profile.allow_shell,
-        # Native write/edit/execute go through the same approval card as
-        # every other gated call (the library reads the `edit_file` key
-        # for its hashline edit tool).
-        interrupt_on=(
-            {"write_file": True, "edit_file": True, "execute": True}
-            if native_console
-            else {}
-        ),
+        # No entry-point console: berg's ConsoleCapability above owns the
+        # file tools on the native path; other agents keep berg's file tools.
+        include_filesystem=False,
+        include_execute=False,
+        interrupt_on={},
         include_todo=False,
         include_plan=False,
         include_memory=False,
@@ -695,7 +673,7 @@ def build_agent(
     capabilities: list[Any] | None = None,
     agent_models: dict[str, str] | None = None,
     _card: Any | None = None,
-    _inside_delegation: str | None = None,
+    _inside_delegation: bool | None = None,
 ) -> Any:
     """Build one agent, whatever kind it is.
 
@@ -911,10 +889,6 @@ def _assemble(
     from berg_agents.providers.models import resolve_agent_model
     from berg_agents.tools.mcp_toolsets import build_mcp_toolsets
     from berg_agents.tools.tool_spec import specs_from_toolset
-    from berg_agents.tools.workspace_toolset import (
-        WorkspaceFileSystem,
-        WorkspaceToolset,
-    )
     from pydantic_ai import Agent
     from pydantic_ai.capabilities import (
         CombinedCapability,
@@ -957,37 +931,25 @@ def _assemble(
             )
         )
     )
-    # The workspace toolset is built BEFORE the prompt, because the tool
+    # The console capability is built BEFORE the prompt, because the tool
     # inventory is derived from it: the specs THIS agent is actually built
     # with, so the prompt cannot name a tool or a parameter the toolset does
     # not have. Generated, never hand-maintained — a hand-written list goes
     # stale, and a stale list makes the model send keys the tools reject,
-    # which is the stall this replaced. (The file tools themselves are the
-    # harness's FileSystem toolset; see tools/workspace_toolset.py.)
+    # which is the stall this replaced. (The file and shell tools are the
+    # console capability's; see agents/console_gate.py.)
     # Plan tools are a capability (berg_agents/plans.PlanTools), attached
-    # to the capability list below - never a parameter of this staged
-    # toolset. On the coordinating path the staged toolset is empty:
-    # plan_task is not registered and run_command is withheld because the
-    # deep agent's native console owns commands. Do not build an empty
-    # wrapper there. Peers and non-delegating agents still get it.
-    native_console = not profile.read_only and profile.workspace_tools
-    toolset = (
-        WorkspaceToolset.staged(
-            root_dir,
-            allow_shell=_shell_allowed() if profile.allow_shell else False,
-        )
-        if profile.workspace_tools and not native_console
-        else None
+    # to the capability list below.
+    from berg_agents.agents.console_gate import (
+        ChangeLedger,
+        berg_console_capability,
     )
-    files = WorkspaceFileSystem(
-        root_dir, read_only=profile.read_only, id="files"
-    )
+
+    console_capability = berg_console_capability(profile)
 
     from berg_agents.tools.tool_spec import fill_tool_inventory
 
-    inventory = [*specs_from_toolset(files.get_toolset())]
-    if toolset is not None:
-        inventory.extend(toolset.inventory_specs())
+    inventory = [*specs_from_toolset(console_capability.get_toolset())]
     system_prompt = fill_tool_inventory(system_prompt, inventory)
 
     # Active agent routing: when the user has chosen an agent (via
@@ -1129,9 +1091,7 @@ def _assemble(
         # NOTE: Enabled plugin tools. Empty by default — low-risk tools
         # need no HITL approval.
         "tools": [*(plugin_tools or [])],
-        "toolsets": [
-            *([toolset] if toolset is not None else []),
-            *(build_mcp_toolsets() if profile.mcp_toolsets else [])],
+        "toolsets": [*(build_mcp_toolsets() if profile.mcp_toolsets else [])],
         "capabilities": [
             # Turn-shape normalizer: one user turn per request. Strict
             # chat templates (Mistral/Devstral's Unsloth template) reject
@@ -1284,16 +1244,9 @@ def _assemble(
         agent_kwargs["capabilities"].extend(capabilities)
 
     agent_kwargs["capabilities"].extend([
-        # The file tools themselves, as a capability: they emit capability
-        # events (FileReadEvent, FileWrittenEvent, ...), which pydantic-ai
-        # accepts only from capability-contributed tools — and the
-        # approval gate over the writes rides this capability's toolset
-        # (see WorkspaceFileSystem), landing in the same approval batch
-        # as every other user decision.
-        files,
-        # The workspace the harness's file tools act on (every file tool
-        # resolves against it; containment, .git/.env protection and the
-        # hash-based conflict checks are enforced against it per call).
+        # The workspace every file tool acts on (the console capability's
+        # tools resolve against it; containment and the operator-granted
+        # authored-capabilities directory are enforced against it per call).
         # The path_authority entry grants the authored-capabilities
         # directory — outside the workspace on purpose — the 'operator'
         # authority CapabilityCreation demands, without loosening the
@@ -1302,6 +1255,7 @@ def _assemble(
             working_dir=root_dir,
             path_authority={str(authored_capabilities_dir()): "operator"},
             defer_loading=False,
+            read_only=profile.read_only,
         ),
         *(
             [
@@ -1320,6 +1274,17 @@ def _assemble(
             if profile.capability_authoring
             else []
         )])
+    # Console tools through the capability, not the entry point's own
+    # console: the compiled ruleset hides denied tools and checks per
+    # path, and an "ask" verdict parks on the approval card (see
+    # agents/console_gate.py). Attached here, in the one assembly, so a
+    # spec-built agent carries it too. The change ledger rides along
+    # only where the profile records its writes (the implementer).
+    agent_kwargs["capabilities"].append(console_capability)
+    if profile.record_changes:
+        agent_kwargs["capabilities"].append(
+            ChangeLedger(id="berg-change-ledger")
+        )
     # Coordination: the one surface through which this agent reaches
     # another, built on subagents_pydantic_ai's SubAgentCapability. Every
     # agent carries it - coordination is a foundation, not a role - and
@@ -1612,12 +1577,6 @@ def _spec_capability_types() -> Sequence[type[AbstractCapability[Any]]]:
         ("berg_agents.capabilities.wall_clock_guard", "WallClockGuard"),
         ("berg_agents.capabilities.shared_context_tools", "SharedContextTools"),
         ("berg_agents.plans.capability", "PlanTools"),
-        # berg's own Permissions: the library's takes `rules` as objects,
-        # so a spec could not name the policy. This one takes the plain
-        # lists a file can hold and builds the rules itself, under the
-        # library's serialization name so a spec's declaration is the one
-        # that lands. See config/permissions.py.
-        ("berg_agents.config.permissions", "Permissions"),
         # berg's own coordination surface, so a spec file can name
         # BergSubAgents and get the same host decisions berg supplies -
         # see coordination/subagents.py for why the callables cannot
@@ -1889,6 +1848,7 @@ _IMPLEMENTATION = AgentProfile(
     allow_shell=True,
     instructions=IMPLEMENTATION_INSTRUCTIONS,
     tool_factory=_attach_implementation_tools,
+    record_changes=True,
     retries={"output": OUTPUT_RETRIES, "tools": 3},
     web_tools=True,
     skills=True,
