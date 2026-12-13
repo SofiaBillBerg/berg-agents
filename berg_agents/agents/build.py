@@ -437,9 +437,9 @@ class AgentProfile:
             configured base prompt. ``None`` keeps the base prompt.
         read_only: When True the file tools' mutating half is absent rather
             than merely discouraged.
-        workspace_tools: Whether this agent carries berg's staged toolset
-            (``plan_task``, ``run_command``). Guardian and the planner
-            deliberately have no store of their own.
+        workspace_tools: Whether this agent carries the workspace tools
+            (the console surface). Guardian and the planner deliberately
+            have no store of their own.
         plugin_tools_as_tools: Plugin tools as plain functions rather than
             through a toolset.
         share_context_tools: Whether the shared-context write/append tools
@@ -469,7 +469,7 @@ class AgentProfile:
     #: Whether this agent records its file writes/edits into
     #: ``deps.changes`` (the implementer's ground truth). Off for others.
     record_changes: bool = False
-    #: Whether ``run_command`` is offered to the model. The orchestrator
+    #: Whether ``execute`` is offered to the model. The orchestrator
     #: reads the repo, it does not shell out in the workspace.
     allow_shell: bool = True
     #: The remaining berg capabilities, each off for an agent whose job is
@@ -629,7 +629,7 @@ def _deep_agent_for_one_path(
         include_plan=False,
         include_memory=False,
         include_skills=False,
-        include_monitoring=False,
+        include_monitoring=True,  # False,
         include_builtin_subagents=False,
         include_history_archive=False,
         web_search=False,
@@ -1073,7 +1073,7 @@ def _assemble(
         # Two output retries so one malformed tool call gets a
         # recovery chance instead of failing the whole turn.
         # NOTE: no approval-handling capability here on purpose.
-        # Tools flagged requires_approval (run_command, edit_file,
+        # Tools flagged requires_approval (execute, edit_file,
         # write_file, implement_task) pause the run as
         # DeferredToolRequests; the chat endpoint declares that
         # output type so the VercelAIAdapter streams an approval

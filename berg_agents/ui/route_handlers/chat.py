@@ -38,7 +38,12 @@ from berg_agents.durable_management.projects import resolve_project
 from berg_agents.durable_management.transcripts import ensure_transcript
 from berg_agents.ui import delegation_stream
 from berg_agents.ui.delegation_stream import build_delegation_event_stream
-from berg_agents.ui.live_run import LiveRun, last_status
+from berg_agents.ui.live_run import (
+    LiveRun,
+    durable_pending_status,
+    durable_stop_status,
+    last_status,
+)
 from berg_agents.ui.live_run import get as live_run_for
 from berg_agents.ui.live_run import register as register_live_run
 from berg_agents.ui.sessions import SessionManager
@@ -1422,6 +1427,79 @@ def _approval_results(
     return out
 
 
+async def _parked_or_stopped_status(
+    session_id: str, root_dir: str
+) -> dict[str, Any] | None:
+    """The durable half of the status answer, before the settled one.
+
+    A conversation parked on deferred calls that no process holds any
+    more reports waiting with its parked calls; one whose park an earlier
+    process cleared by way of a Stop reports the cancelled outcome a
+    live stop leaves. ``None`` when the record has neither.
+
+    :param session_id: The session to report on.
+    :param root_dir: Workspace root, for the conversation store.
+    :return: The durable status, or ``None`` to fall through.
+    """
+    parked = await durable_pending_status(session_id, root_dir)
+    if parked is not None:
+        return parked
+    # A recorded stop reads as the cancelled outcome a live stop leaves
+    # behind; it can only coexist with an in-process settled outcome in a
+    # window this same turn is about to overwrite, so durable first is
+    # indistinguishable in practice.
+    return await durable_stop_status(session_id, root_dir)
+
+
+async def _stop_durable_park(session_id: str, root_dir: str) -> bool:
+    """Clear a durable park for the session; True when one was cleared.
+
+    The durable half of the Stop button: a park the record still carries
+    — typically one that outlived its process — is cleared so a reload
+    reports the stop instead of the decision. Failures are logged and
+    reported as "not stopped" rather than raised: a stop must not 500.
+
+    :param session_id: The session to stop.
+    :param root_dir: Workspace root, for the conversation store.
+    :return: Whether a park was cleared.
+    """
+    try:
+        from berg_agents.durable_management import conversation_store
+
+        store = conversation_store.get_store(root_dir)
+        cleared = await store.stop_parked(session_id, "stopped by user")
+        return cleared is not None
+    except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a stop must not 500
+        logger.warning("durable stop for %s skipped: %s", session_id, exc)
+        return False
+
+
+async def _stop_requested_run(
+    session_id: str | None, root_dir: str
+) -> dict[str, Any]:
+    """Stop whatever holds the session, report whether anything did.
+
+    The live half cancels the run this process holds; the durable half
+    clears a park the record still carries, so a restart does not bring
+    the parked cards back as a stopped session's leftovers.
+
+    :param session_id: The session to stop, or ``None`` for a malformed
+        request.
+    :param root_dir: Workspace root, for the conversation store.
+    :return: ``{"stopped": bool}`` — False when there was nothing to
+        stop, which is not an error.
+    """
+    if not session_id:
+        return {"stopped": False}
+    run = live_run_for(session_id)
+    stopped = False
+    if run is not None and run.state in {"running", "waiting"}:
+        run.cancel("stopped by user")
+        stopped = True
+    durable = await _stop_durable_park(session_id, root_dir)
+    return {"stopped": stopped or durable}
+
+
 async def _resume_parked_turn(
     sessions: SessionManager,
     *,
@@ -2014,29 +2092,40 @@ def register_chat_routes(
 
     @router.post("/api/chat/stop")
     async def chat_stop(request: Request) -> dict[str, Any]:
-        """Stop the session's live run - the explicit interruption.
+        """Stop the session's run - the explicit interruption.
 
         This is the only thing that cancels a run. Closing a stream, reloading
         a page or switching tabs does not: those are readers leaving. What the
         run already completed stays in history and is saved, and the user
         gets control back.
 
+        The live half cancels the run this process holds. The durable half
+        clears a park the record still carries - a run stopped after its
+        process died is the common case - and records the stop on the
+        record, so a reload reports the turn as stopped instead of
+        re-presenting the decision. Stopping with no live run and no
+        parked calls is a no-op and reports ``{"stopped": false}``, as
+        before.
+
         :param request: FastAPI request (``?session=`` names the session).
-        :return: Whether a run was stopped.
+        :return: Whether a run was stopped, live or durable.
         """
-        session_id = request.query_params.get("session")
-        run = live_run_for(session_id)
-        if run is None or run.state not in {"running", "waiting"}:
-            return {"stopped": False}
-        run.cancel("stopped by user")
-        return {"stopped": True}
+        return await _stop_requested_run(
+            request.query_params.get("session"),
+            str(sessions._harness_root_dir()),
+        )
 
     @router.get("/api/chat/status")
     async def chat_status(request: Request) -> dict[str, Any]:
         """Report the session's run state, including unread steering.
 
         The browser uses this on mount so the steering strip means the same
-        thing after a reload: "the agent has not read this yet".
+        thing after a reload: "the agent has not read this yet". A
+        conversation parked on deferred calls that no process holds any
+        longer (a restart severed the run) is reported as waiting with its
+        parked calls, so the browser restores the approval cards instead of
+        expiring them. A stop recorded on the record is reported as the
+        cancelled outcome, matching what a live stop leaves behind.
 
         :param request: FastAPI request (``?session=`` names the session).
         :return: Run status.
@@ -2050,11 +2139,21 @@ def register_chat_routes(
                 "outcome": None}
         run = live_run_for(session_id)
         if run is None:
-            # No live run: either none settled in this process, or one
-            # did and was released when it ended. A released run leaves
-            # its outcome behind, and that is what this answers with,
-            # so the client's poll after the stream closed still learns
-            # the turn failed - the notice that reads a vanished turn
+            # What the record says with no live run in this process:
+            # a conversation parked on deferred calls reports them as
+            # waiting, so the browser restores the approval cards
+            # instead of expiring them; a stop recorded on the record
+            # reports the cancelled outcome a live stop leaves behind.
+            durable = await _parked_or_stopped_status(
+                session_id, str(sessions._harness_root_dir())
+            )
+            if durable is not None:
+                return durable
+            # No live run and nothing durable: either none settled in this
+            # process, or one did and was released when it ended. A released
+            # run leaves its outcome behind, and that is what this answers
+            # with, so the client's poll after the stream closed still
+            # learns the turn failed - the notice that reads a vanished turn
             # depends on it.
             settled = last_status(session_id)
             if settled is not None:

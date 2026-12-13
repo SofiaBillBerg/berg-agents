@@ -1335,6 +1335,11 @@ class LiveRun:
         self.state = "cancelled"
         self.detail = reason
         self.outcome = {"kind": "run", "detail": reason, "success": False}
+        # The park is over: leaving the calls listed would advertise them
+        # as pending in the settled status, exactly what a durable stop
+        # already avoids on the record.
+        self.pending = {}
+        self._parked_rest = {}
         if self.task is not None and not self.task.done():
             self.task.cancel()
         # A run parked on a gate is not executing: release the wait so the
@@ -2080,3 +2085,88 @@ def last_status(session_id: str | None) -> dict[str, Any] | None:
     if not session_id:
         return None
     return _outcomes.get(session_id)
+
+
+async def durable_pending_status(
+    session_id: str | None, root_dir: str
+) -> dict[str, Any] | None:
+    """The waiting status for a conversation parked with no live run.
+
+    A run parked on a decision survives a restart only in its record:
+    the parked calls ride the conversation, not the process. The status
+    answers with the same shape a live parked run reports — ``live``,
+    ``state: "waiting"``, and the pending calls — so the browser's
+    restore rebuilds its approval cards as answerable rather than
+    expiring them. ``None`` when the record carries no parked calls.
+
+    :param session_id: The conversation's id.
+    :param root_dir: Workspace root, for the conversation store.
+    :return: The waiting status, or ``None`` when nothing is parked.
+    """
+    if not session_id:
+        return None
+    try:
+        from berg_agents.durable_management import conversation_store
+
+        store = conversation_store.get_store(root_dir)
+        conversation = await store.conversation(session_id)
+    except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a status read must not 500
+        logger.warning(
+            "durable pending read skipped for %s: %s", session_id, exc
+        )
+        return None
+    parked = getattr(conversation, "deferred_tool_requests", None)
+    if parked is None:
+        return None
+    pending = _pending_calls(parked)
+    if not pending:
+        return None
+    return {
+        "live": True,
+        "state": "waiting",
+        "detail": "waiting on approval",
+        "outcome": None,
+        "generation": 0,
+        "steering": [],
+        "pending": [
+            {"tool_call_id": call_id, **decision}
+            for call_id, decision in pending.items()
+        ]}
+
+
+async def durable_stop_status(
+    session_id: str | None, root_dir: str
+) -> dict[str, Any] | None:
+    """The cancelled status for a session whose park a restart stranded.
+
+    Stopping a durably parked run records the stop on the conversation
+    record (see ``SessionStore.stop_parked``); this reads it back so the
+    browser reports the same cancelled outcome a live stop leaves
+    behind, instead of nothing (or re-presenting the decision). The
+    marker is dropped by the session's next save, so a session that has
+    turned since the stop reports its next state, not this one.
+
+    :param session_id: The conversation's id.
+    :param root_dir: Workspace root, for the conversation store.
+    :return: The cancelled status, or ``None`` when no stop is recorded.
+    """
+    if not session_id:
+        return None
+    try:
+        from berg_agents.durable_management import conversation_store
+
+        store = conversation_store.get_store(root_dir)
+        marker = await store.stop_marker(session_id)
+    except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a status read must not 500
+        logger.warning("durable stop read skipped for %s: %s", session_id, exc)
+        return None
+    if marker is None:
+        return None
+    detail = str(marker.get("detail") or "stopped by user")
+    return {
+        "live": False,
+        "state": "cancelled",
+        "detail": detail,
+        "outcome": {"kind": "run", "detail": detail, "success": False},
+        "generation": 0,
+        "steering": []}

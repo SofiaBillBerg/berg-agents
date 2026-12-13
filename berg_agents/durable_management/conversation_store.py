@@ -34,6 +34,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 from datetime import UTC, datetime
+import json
 import logging
 from pathlib import Path
 import re
@@ -620,6 +621,108 @@ class SessionStore:
             logger.warning(
                 "Conversation state save conflicted: %s", conversation_id
             )
+
+    async def stop_parked(
+        self, conversation_id: str, detail: str
+    ) -> dict[str, str] | None:
+        """Clear a durable park and record the stop on the record.
+
+        A run stopped after its process died leaves its deferred calls on
+        the record, and the status endpoint reports them as waiting - a
+        reload brings the cards back even though the user pressed Stop.
+        This is the durable half of the Stop button: it clears the calls
+        the conversation is parked on and writes a ``stop`` marker next
+        to the record's other metadata, which the status route reports as
+        the cancelled outcome. The marker is not rebuilt by the next save
+        (turn writes reconstruct the metadata from its known keys), so it
+        never outlives the turn that follows the stop.
+
+        Two writes, park first: the calls live in the record blob and the
+        marker in the metadata column, and no single call writes both. A
+        lost marker costs the "stopped" notice, never the cleared park; a
+        marker outliving its park is impossible because clearing the park
+        is step one.
+
+        :param conversation_id: The session to stop.
+        :param detail: Why the run was stopped; carried to the status.
+        :return: The recorded stop marker, or ``None`` when nothing is
+            parked (or the stop could not be recorded).
+        """
+        for attempt in range(_SAVE_ATTEMPTS):
+            record = await self._store.read_record(conversation_id)
+            if record is None:
+                return None
+            if getattr(record, "deferred_tool_requests", None) is None:
+                # Nothing parked: stopping is a no-op and reports as one.
+                return None
+            try:
+                cleared = dataclasses.replace(
+                    record,
+                    deferred_tool_requests=None,
+                    updated_at=datetime.now(UTC),
+                )
+                await self._store.write_record(
+                    cleared,
+                    new_entries=(),
+                    expected_revision=str(record.revision),
+                )
+            except ConversationConflict:
+                if attempt == _SAVE_ATTEMPTS - 1:
+                    raise
+                await asyncio.sleep(_SAVE_BACKOFF_SECONDS * (attempt + 1))
+                continue
+            marker = {"detail": detail, "at": datetime.now(UTC).isoformat()}
+            metadata = (
+                dict(record.metadata)
+                if isinstance(record.metadata, dict)
+                else {}
+            )
+            metadata["stop"] = json.dumps(marker, sort_keys=True)
+            try:
+                await self._store.write_details(
+                    conversation_id,
+                    {"metadata": metadata},
+                    expected_revision=str(record.revision),
+                )
+            except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - the park is already clear; only the marker is lost
+                logger.warning(
+                    "stop marker for %s not written: %s", conversation_id, exc
+                )
+                return None
+            return marker
+        return None  # unreachable: the loop returns or raises
+
+    async def stop_marker(self, conversation_id: str) -> dict[str, str] | None:
+        """The stop marker recorded for a session, or ``None``.
+
+        Read-only counterpart to :meth:`stop_parked`; the status route
+        reports the marker as the cancelled outcome, matching what a
+        live stop leaves behind.
+
+        :param conversation_id: The session to inspect.
+        :return: ``{"detail": ...}`` when a stop was recorded, else
+            ``None``. A record that cannot be read yields ``None``.
+        """
+        try:
+            record = await self._store.read_record(conversation_id)
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a status read must not 500
+            logger.warning(
+                "stop marker read skipped for %s: %s", conversation_id, exc
+            )
+            return None
+        metadata = getattr(record, "metadata", None) if record else None
+        if not isinstance(metadata, dict):
+            return None
+        raw = metadata.get("stop")
+        if not isinstance(raw, str) or not raw:
+            return None
+        try:
+            marker = json.loads(raw)
+        except ValueError:
+            return None
+        if not isinstance(marker, dict):
+            return None
+        return {"detail": str(marker.get("detail") or "stopped by user")}
 
 
 def _metadata_for(
