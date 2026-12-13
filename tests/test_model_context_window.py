@@ -93,13 +93,13 @@ out = {
     "model_window_undeclared": _window_for("undeclared-model").model_window,
     "strategy_wide": str(getattr(
         next(c for c in build_compaction_capabilities("wide-model")
-             if hasattr(c, "fallback_chain")), "context_window", None)),
+             if type(c).__name__ == "CompactionThreshold"), "context_window", None)),
     "strategy_undeclared": str(getattr(
         next(c for c in build_compaction_capabilities("undeclared-model")
-             if hasattr(c, "fallback_chain")), "context_window", None)),
+             if type(c).__name__ == "CompactionThreshold"), "context_window", None)),
     "strategy_fallback_undeclared": str(getattr(
         next(c for c in build_compaction_capabilities("undeclared-model")
-             if hasattr(c, "fallback_chain")), "fallback_context_window", None))}
+             if type(c).__name__ == "CompactionThreshold"), "context_window", None))}
 print(json.dumps(out))
 """
 
@@ -195,7 +195,9 @@ def test_the_window_reaches_the_built_capability(tmp_path: Path) -> None:
     """
     out = _probe(tmp_path)
     assert out["strategy_wide"] == "1048576"
-    assert out["strategy_undeclared"] == "None"
+    # The window lives on the threshold now (strategies no longer carry
+    # it): an undeclared model reads the global fallback there.
+    assert out["strategy_undeclared"] == "4096"
     assert out["strategy_fallback_undeclared"] == "4096"
 
 

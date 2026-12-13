@@ -412,8 +412,10 @@ def test_an_export_from_a_built_agent_carries_its_plugins(
 
     built = build_module.build_agent("general")
     report = se.exportable("general", built=built)
-    # The name survived the walk: eleven capabilities, not none.
-    assert len(report["declarable"]) >= 11, report["declarable"]
+    # The name survived the walk: ten capabilities, not none. (Eleven
+    # before the permissions block compiled into the console ruleset:
+    # a ruleset object is not YAML-declarable, so it left this count.)
+    assert len(report["declarable"]) >= 10, report["declarable"]
     # Thinking is not one of them any more, and that is the fix: berg has
     # its own compaction chain and guards, so the library's Thinking and
     # ContextManager defaults are switched off rather than duplicated.
@@ -432,77 +434,45 @@ def test_an_export_from_a_built_agent_carries_its_plugins(
             else []
         )
     }
-    assert {"PlanTools", "SharedContextTools", "Permissions"} <= carried
+    assert {
+        "PlanTools",
+        "SharedContextTools",
+        "BergConsoleCapability"} <= carried
 
 
-def test_the_permissions_capability_calls_the_gate_with_the_real_signature() -> (
-    None
-):
-    """The gate is delegated with the library's KEYWORD-ONLY contract.
+def test_the_permissions_block_compiles_to_one_ruleset() -> None:
+    """The config lists become the one ruleset the console capability runs.
 
-    Passing ``call`` positionally here made every tool execution in a live
-    turn fail with "takes 2 positional arguments but 3 were given" - the
-    turn died on the first tool. The suite stayed green because nothing ran
-    a tool: this test drives the delegation the way the library does.
+    Deny beats ask beats allow, entries keep their substring semantics
+    ("git status" matches "git status --short"), and the auto posture
+    asks before mutating while secrets stay denied. Driving the real
+    checker matters: a ruleset whose verdicts drift from the lists
+    would park allowed commands and wave denied ones through.
     """
-    import inspect
+    from berg_agents.config.permissions import compile_ruleset
+    from pydantic_ai_backends.permissions import PermissionChecker
 
-    import anyio
+    block = {
+        "mode": "auto",
+        "allow_commands": ["git status"],
+        "ask_commands": ["echo"],
+        "deny_commands": ["git push"]}
+    checker = PermissionChecker(ruleset=compile_ruleset(block))
+    assert checker.check_sync("execute", "git status --short") == "allow"
+    assert checker.check_sync("execute", "echo hi") == "ask"
+    assert checker.check_sync("execute", "git push origin main") == "deny"
+    assert checker.check_sync("execute", "uvx --version") == "ask"
+    assert checker.check_sync("write", "out.txt") == "ask"
+    assert checker.check_sync("write", ".env") == "deny"
+    assert checker.check_sync("read", ".env") == "deny"
 
-    from berg_agents.config.permissions import Permissions
+    full = PermissionChecker(ruleset=compile_ruleset({**block, "mode": "full"}))
+    assert full.check_sync("write", "out.txt") == "allow"
+    assert full.check_sync("execute", "echo hi") == "ask"
+    assert full.check_sync("execute", "git push origin main") == "deny"
 
-    cap = Permissions(
-        mode="auto", allow_commands=["ls"], deny_commands=["rm -rf /"]
+    readonly = PermissionChecker(
+        ruleset=compile_ruleset({**block, "mode": "read-only"})
     )
-    # The lists became rules, which is the other half of the wrapper.
-    assert any(r.command == "ls" for r in cap._rules().rules), (
-        "the config lists reached the library's gate"
-    )
-
-    # Record what the wrapper hands the library, so the contract under
-    # test is berg's own delegation rather than the library's internals.
-    seen: dict[str, Any] = {}
-
-    class _StubGate:
-        """Records the library call berg makes, instead of running it."""
-
-        async def before_tool_execute(
-            self, ctx: Any, **kw: Any
-        ) -> dict[str, bool]:
-            seen["before"] = kw
-            return {"ok": True}
-
-        async def after_tool_execute(
-            self, ctx: Any, **kw: Any
-        ) -> dict[str, bool]:
-            seen["after"] = kw
-            return {"ok": True}
-
-    cap._gate = _StubGate()
-
-    async def _run() -> None:
-        await cap.before_tool_execute(
-            None, call="CALL", tool_def="DEF", args={"a": 1}
-        )
-        await cap.after_tool_execute(
-            None, call="CALL", tool_def="DEF", args={}, result="R"
-        )
-
-    anyio.run(_run)
-    # Keyword, never positional: the library's own signature is
-    # `(self, ctx, *, call, tool_def, args[, result])`.
-    assert seen["before"] == {
-        "call": "CALL",
-        "tool_def": "DEF",
-        "args": {"a": 1}}, seen["before"]
-    assert seen["after"] == {
-        "call": "CALL",
-        "tool_def": "DEF",
-        "args": {},
-        "result": "R"}, seen["after"]
-    # And the wrapper advertises the same shape, so a caller matching the
-    # library's signature can reach it.
-    params = inspect.signature(cap.before_tool_execute).parameters
-    assert params["ctx"].kind is inspect.Parameter.POSITIONAL_OR_KEYWORD
-    for name in ("call", "tool_def", "args"):
-        assert params[name].kind is inspect.Parameter.KEYWORD_ONLY, name
+    assert readonly.check_sync("write", "out.txt") == "deny"
+    assert readonly.check_sync("execute", "ls") == "deny"
