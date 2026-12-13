@@ -9,7 +9,7 @@
  * The list is the server's: sessions are server-side and shared, so the
  * sidebar is the same in every browser. Each row opens that session and
  * the current one stays marked, so switching is one click and going back is
- * one more. Live runs are polled and marked, because a session that is
+ * one more. Live runs arrive over one SSE subscription and are marked, because a session that is
  * working right now is the one worth opening.
  *
  * Settings live in the same rail: which agent this conversation runs as and
@@ -70,49 +70,41 @@ const CATALOG_SWR_OPTIONS = {
   refreshInterval: 5000} as const;
 
 /**
- * Which of the listed sessions are running right now.
+ * Which sessions are running right now.
  *
- * Polled per session rather than derived from the list: the list holds no
- * run state, and a peer working in its own session is exactly the row the
- * user needs to find. A session that answers nothing is simply absent,
- * which is the same as idle - a run that ended is not an error here.
- *
- * @param ids - The session ids to ask about.
- * @returns The subset that are live.
+ * One SSE subscription for the whole sidebar; the server pushes the full
+ * id set on connect and after every change, so a reconnect resyncs without
+ * any catch-up logic. No per-session polling: a peer working in its own
+ * session lights up the moment its run starts and clears when it ends. A
+ * session absent from the set is simply idle - a run that ended is not an
+ * error here.
  */
-function useLiveSessions(ids: string[]): Set<string> {
-  const key =
-    ids.length > 0
-      ? `${API_BASE}/api/chat/status?session=${ids.join(",")}`
-      : null;
-  const { data } = useSWR<Record<string, { live?: boolean }>>(
-    key,
-    async () => {
-      const entries = await Promise.all(
-        ids.map(async (id) => {
-          try {
-            const resp = await fetch(
-              `${API_BASE}/api/chat/status?session=${encodeURIComponent(id)}`,
-            );
-            if (!resp.ok) return [id, { live: false }] as const;
-            const body = await resp.json();
-            return [id, { live: body.live === true }] as const;
-          } catch {
-            return [id, { live: false }] as const;
-          }
-        }),
-      );
-      return Object.fromEntries(entries);
-    },
-    { refreshInterval: 4000 },
-  );
-  const live = React.useMemo(() => {
-    const out = new Set<string>();
-    for (const [id, state] of Object.entries(data ?? {})) {
-      if (state?.live) out.add(id);
-    }
-    return out;
-  }, [data]);
+function useLiveSessions(): Set<string> {
+  const [live, setLive] = React.useState<Set<string>>(() => new Set());
+  React.useEffect(() => {
+    const source = new EventSource(`${API_BASE}/api/chat/live`);
+    const onMessage = (event: MessageEvent) => {
+      try {
+        const payload = JSON.parse(event.data as string) as {
+          live?: unknown;
+        };
+        const ids = Array.isArray(payload.live)
+          ? payload.live.filter((x): x is string => typeof x === "string")
+          : [];
+        setLive(new Set(ids));
+      } catch {
+        // A malformed frame is not worth tearing down the stream for;
+        // the next frame resyncs the set.
+      }
+    };
+    source.addEventListener("message", onMessage);
+    // onerror is left alone on purpose: EventSource reconnects on its own,
+    // and every (re)connect is answered with the current set.
+    return () => {
+      source.removeEventListener("message", onMessage);
+      source.close();
+    };
+  }, []);
   return live;
 }
 
@@ -254,9 +246,7 @@ export default function SessionSidebar({
     [onWidthChange, width],
   );
 
-  const live = useLiveSessions(
-    React.useMemo(() => (data ?? []).map((s) => s.id), [data]),
-  );
+  const live = useLiveSessions();
   const runs = useSessionRuns(sessionId);
   const [renamingId, setRenamingId] = React.useState<string | null>(null);
   const [draft, setDraft] = React.useState("");

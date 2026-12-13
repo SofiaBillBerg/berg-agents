@@ -102,6 +102,7 @@ interface PluginsResponse {
  * key would silently split one catalog into two caches.
  */
 export const CATALOG_KEYS = {
+  plans: `${API_BASE}/api/plans`,
   plugins: `${API_BASE}/api/plugins`,
   agents: `${API_BASE}/api/agents`,
   routerStats: `${API_BASE}/api/router-stats`,
@@ -325,6 +326,61 @@ export function storeActiveAgent(agent: string | null): void {
   } catch {
     // Private-mode storage: selection stays in memory only.
   }
+}
+
+/**
+ * One native surface as the backend declares it.
+ *
+ * Berg's own panels are components in this app, so the backend names
+ * only what it knows: the id the app looks up, the tool-bar label, and
+ * the tool calls whose completion must reload the panel.
+ */
+export interface NativeSurface {
+  id: string;
+  label: string;
+  refresh_tools: string[];
+}
+
+/** What `GET /api/plans` answers. */
+export interface PlansInfo {
+  /** The project's plan directory, for diagnostics. */
+  directory: string;
+  /** The plan panel's declaration, or null when the backend offers none. */
+  surface: NativeSurface | null;
+}
+
+/**
+ * Read the plan store's directory and surface declaration.
+ *
+ * @returns The plan info the backend reports.
+ * @throws When the request fails or the payload is not an object.
+ */
+export async function fetchPlans(): Promise<PlansInfo> {
+  const resp = await fetch(CATALOG_KEYS.plans);
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+  const data = (await resp.json()) as {
+    directory?: unknown;
+    surface?: unknown;
+  };
+  const surface = data.surface;
+  return {
+    directory: typeof data.directory === "string" ? data.directory : "",
+    surface:
+      surface &&
+      typeof surface === "object" &&
+      typeof (surface as NativeSurface).id === "string"
+        ? {
+            id: (surface as NativeSurface).id,
+            label:
+              typeof (surface as NativeSurface).label === "string"
+                ? (surface as NativeSurface).label
+                : (surface as NativeSurface).id,
+            refresh_tools: Array.isArray(
+              (surface as NativeSurface).refresh_tools,
+            )
+              ? (surface as NativeSurface).refresh_tools
+              : []}
+        : null};
 }
 
 /**

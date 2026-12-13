@@ -67,6 +67,8 @@ export interface ChatTranscriptProps {
   isAnimating?: boolean;
   /** Answer a delegated task's gated write from its own card. */
   onAnswerApproval?: (callId: string, approved: boolean) => void;
+  /** The session whose run tree carries the pending gates. */
+  sessionId?: string;
   /** Optional tool results to display as collapsible cards */
   toolResults?: ToolResult[];
 }
@@ -95,7 +97,8 @@ export function ChatTranscript({
   hitlRequest,
   onExport,
   toolResults,
-  onAnswerApproval}: ChatTranscriptProps) {
+  onAnswerApproval,
+  sessionId}: ChatTranscriptProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
 
   // Follow the live edge only while the reader is AT it.
@@ -192,6 +195,7 @@ export function ChatTranscript({
             <MessageList
               history={transcript}
               isAnimating={isAnimating}
+              sessionId={sessionId}
               onAnswerApproval={onAnswerApproval}
             />
 

@@ -105,10 +105,20 @@ export function withPendingApprovals(
   if (!target) return messages as UIMessage[];
 
   const added: Record<string, unknown>[] = [];
+  // Parent delegation parts a pending peer call replaces: the peer's own
+  // card is the answerable surface, so the parent part leaves with it.
+  const replaced = new Set<string>();
   // Replacements, keyed by call id, applied immutably when the messages
   // are rebuilt below.
   const rewrites = new Map<string, Record<string, unknown>>();
   for (const call of pending) {
+    if (
+      call.kind === "approval" &&
+      typeof call.parent_tool_call_id === "string" &&
+      call.parent_tool_call_id
+    ) {
+      replaced.add(call.parent_tool_call_id);
+    }
     const id = typeof call.tool_call_id === "string" ? call.tool_call_id : "";
     // Only an approval is a card. A question is answered with its
     // rendered result, and re-presenting it as an approval card would
@@ -173,16 +183,26 @@ export function withPendingApprovals(
       typeof call.tool_name === "string" && call.tool_name
         ? call.tool_name
         : "tool";
+    // No toolName field: the name rides in the type, and the server's
+    // part models forbid it beside the type - carrying it made the
+    // resume body unparseable and the answer was dropped.
     added.push({
       type: `tool-${name}`,
       toolCallId: id,
-      toolName: name,
       state: "approval-requested",
       approval: { id },
       input: args});
   }
 
-  const parts =
+  const replacedPresent = messages.some((m) =>
+    (m.parts ?? []).some(
+      (p) =>
+        typeof p === "object" &&
+        p !== null &&
+        replaced.has(String((p as { toolCallId?: unknown }).toolCallId ?? "")),
+    ),
+  );
+  const parts = (
     rewrites.size > 0
       ? target.parts.map((p) => {
           const callId = (p as { toolCallId?: unknown }).toolCallId;
@@ -190,8 +210,12 @@ export function withPendingApprovals(
             typeof callId === "string" ? rewrites.get(callId) : undefined;
           return (rewrite ?? p) as unknown as UIMessage["parts"][number];
         })
-      : [...target.parts, ...added];
-  if (rewrites.size === 0 && added.length === 0) {
+      : [...target.parts, ...added]
+  ).filter(
+    (p) =>
+      !replaced.has(String((p as { toolCallId?: unknown }).toolCallId ?? "")),
+  );
+  if (rewrites.size === 0 && added.length === 0 && !replacedPresent) {
     return messages as UIMessage[];
   }
 
@@ -204,7 +228,8 @@ export function withPendingApprovals(
   // the resume never fired. The user's approve was silently dropped.
   const moved = new Set([
     ...[...rewrites.keys()],
-    ...added.map((p) => String(p.toolCallId))]);
+    ...added.map((p) => String(p.toolCallId)),
+    ...replaced]);
   return messages.map((m) => {
     if (m === target) return { ...m, parts };
     if (!Array.isArray(m.parts)) return m;

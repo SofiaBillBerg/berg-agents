@@ -58,11 +58,12 @@ import ChatTranscript, {
   CHAT_SCROLL_ID} from "./components/ChatTranscript.tsx";
 import FailureDialog from "./components/FailureDialog";
 import { PluginUISurface } from "./plugins/PluginUISurface.tsx";
+import { NATIVE_SURFACES } from "./surfaces/native.tsx";
 import { PluginCatalog } from "./components/PluginCatalog.tsx";
 import Navbar from "./components/Navbar.tsx";
 import { setRuntimeSessionId } from "./runtime/berg-runtime.ts";
 import { useBackendCatalog } from "./hooks/useBackendCatalog";
-import { usePluginSurface } from "./hooks/usePluginSurface";
+import { useSurfaces } from "./hooks/useSurfaces";
 import { useSlashCommands } from "./hooks/useSlashCommands";
 
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar.tsx";
@@ -252,25 +253,31 @@ function ChatContent() {
   // user is typing in rather than to the top of the page.
   const chatInputRef = useRef<HTMLTextAreaElement>(null);
 
-  // Plugin surfaces: the whole machine - which surface is open, how it
+  // Side surfaces: the whole machine - which surface is open, how it
   // is presented, how wide, when it re-fetches - lives in
-  // ./hooks/usePluginSurface.
+  // ./hooks/useSurfaces.
   const {
-    sidePluginId,
-    setSidePluginId,
+    sideSurfaceId,
+    setSideSurfaceId,
     showCatalog,
     setShowCatalog,
-    pluginView,
-    setPluginView,
+    surfaceView,
+    setSurfaceView,
     sideWidth,
     setSideWidth,
     sideDragging,
     startSideDrag,
-    pluginSurfaces,
+    surfaces,
     activeSurface,
-    pluginRefreshKey,
-    pluginCount,
-    setPluginCount} = usePluginSurface({ apiBase: API_BASE, messages });
+    surfaceRefreshKey,
+    surfaceCount,
+    setSurfaceCount} = useSurfaces({ messages });
+
+  // The open surface's native component, when berg ships one for that
+  // id; otherwise the surface is a plugin bundle.
+  const NativeSurface = activeSurface
+    ? NATIVE_SURFACES[activeSurface.id]
+    : undefined;
 
   /** Scroll the transcript (the page itself never scrolls). */
   const scrollChatTo = (where: "top" | "bottom") => {
@@ -577,32 +584,33 @@ function ChatContent() {
                   <Tooltip placement="bottom">Jump to the bottom</Tooltip>
                 </TooltipTrigger>
                 {/*
-            One button per plugin that declared + shipped a surface.
-            Labels and widths come from the plugin's own manifest, so
-            a new plugin appears here without touching this file.
+            One button per surface the backend declared: berg's own
+            panels and the ones plugins declare. Labels come from each
+            declaration, so a new surface appears here without touching
+            this file.
           */}
-                {pluginSurfaces.map((surface) => {
+                {surfaces.map((surface) => {
                   const decl = surface.ui as { label?: unknown } | null;
                   const label =
-                    typeof decl?.label === "string" ? decl.label : "Plugin";
-                  const isOpen = sidePluginId === surface.pluginId;
+                    typeof decl?.label === "string" ? decl.label : "Surface";
+                  const isOpen = sideSurfaceId === surface.id;
                   return (
                     <Button
-                      key={surface.pluginId}
+                      key={surface.id}
                       aria-label={isOpen ? `Hide ${label}` : `Show ${label}`}
                       size="sm"
                       variant="secondary"
                       onPress={() => {
-                        setSidePluginId((prev) =>
-                          prev === surface.pluginId ? null : surface.pluginId,
+                        setSideSurfaceId((prev) =>
+                          prev === surface.id ? null : surface.id,
                         );
                         if (!isOpen) {
-                          setPluginView("panel");
+                          setSurfaceView("panel");
                         }
                       }}
                     >
                       {label}
-                      {isOpen && pluginCount > 0 ? ` (${pluginCount})` : ""}
+                      {isOpen && surfaceCount > 0 ? ` (${surfaceCount})` : ""}
                     </Button>
                   );
                 })}
@@ -613,7 +621,7 @@ function ChatContent() {
                   onPress={() => {
                     setShowCatalog((prev) => !prev);
                     // The catalog owns the right-hand side on its own.
-                    setSidePluginId(null);
+                    setSideSurfaceId(null);
                   }}
                 >
                   🔌 Plugins
@@ -910,17 +918,19 @@ function ChatContent() {
                 onDismiss={dismissFailureNotice}
                 onRetry={retryLast}
               />
-              {/* Chat transcript + plugin surface side by side when open:
-            the plugin's own component (narrow side-panel by default,
-            wide canvas on toggle) or the host's plugin catalog. The
-            transcript keeps its own flex column so heights match. */}
-              {sidePluginId !== null || showCatalog ? (
+              {/* Chat transcript + side surface side by side when open:
+            a panel berg ships itself or a plugin's own component (narrow
+            side-panel by default, wide canvas on toggle), or the host's
+            plugin catalog. The transcript keeps its own flex column so
+            heights match. */}
+              {sideSurfaceId !== null || showCatalog ? (
                 <div className="mb-2 flex min-h-0 flex-1 gap-0">
                   <div className="flex min-w-0 flex-1 flex-col">
                     <ChatTranscript
                       hitlRequest={undefined}
                       isAnimating={isStreaming}
                       isExecuting={isStreaming}
+                      sessionId={sessionId ?? undefined}
                       toolResults={toolResults}
                       transcript={transcriptWithAnswers}
                       onAnswerApproval={respondToApproval}
@@ -953,29 +963,52 @@ function ChatContent() {
                     }}
                     onPointerDown={startSideDrag}
                   />
-                  {sidePluginId && activeSurface ? (
-                    <PluginUISurface
-                      key={sidePluginId}
-                      className={
-                        pluginView === "canvas" ? "flex-1" : "shrink-0"
-                      }
-                      pluginId={sidePluginId}
-                      refreshKey={pluginRefreshKey}
-                      style={
-                        pluginView === "canvas"
-                          ? undefined
-                          : { width: sideWidth }
-                      }
-                      ui={activeSurface.ui}
-                      view={pluginView}
-                      onClose={() => setSidePluginId(null)}
-                      onCount={setPluginCount}
-                      onToggleView={() =>
-                        setPluginView((v) =>
-                          v === "panel" ? "canvas" : "panel",
-                        )
-                      }
-                    />
+                  {sideSurfaceId && activeSurface ? (
+                    NativeSurface ? (
+                      <NativeSurface
+                        key={activeSurface.id}
+                        className={
+                          surfaceView === "canvas" ? "flex-1" : "shrink-0"
+                        }
+                        refreshKey={surfaceRefreshKey}
+                        style={
+                          surfaceView === "canvas"
+                            ? undefined
+                            : { width: sideWidth }
+                        }
+                        view={surfaceView}
+                        onClose={() => setSideSurfaceId(null)}
+                        onCount={setSurfaceCount}
+                        onToggleView={() =>
+                          setSurfaceView((v) =>
+                            v === "panel" ? "canvas" : "panel",
+                          )
+                        }
+                      />
+                    ) : (
+                      <PluginUISurface
+                        key={activeSurface.id}
+                        className={
+                          surfaceView === "canvas" ? "flex-1" : "shrink-0"
+                        }
+                        pluginId={activeSurface.id}
+                        refreshKey={surfaceRefreshKey}
+                        style={
+                          surfaceView === "canvas"
+                            ? undefined
+                            : { width: sideWidth }
+                        }
+                        ui={activeSurface.ui}
+                        view={surfaceView}
+                        onClose={() => setSideSurfaceId(null)}
+                        onCount={setSurfaceCount}
+                        onToggleView={() =>
+                          setSurfaceView((v) =>
+                            v === "panel" ? "canvas" : "panel",
+                          )
+                        }
+                      />
+                    )
                   ) : (
                     <PluginCatalog
                       className="shrink-0"
@@ -988,6 +1021,7 @@ function ChatContent() {
                 <ChatTranscript
                   hitlRequest={undefined}
                   isExecuting={isStreaming}
+                  sessionId={sessionId ?? undefined}
                   toolResults={toolResults}
                   transcript={transcriptWithAnswers}
                   onAnswerApproval={respondToApproval}

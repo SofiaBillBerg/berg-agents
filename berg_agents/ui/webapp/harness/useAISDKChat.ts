@@ -253,9 +253,18 @@ export function useAISDKChat(): UseAISDKChatReturn {
     //   wire) and "approval-requested" (a reload's dump marks every
     //   deferred call that way).
     sendAutomaticallyWhen: ({ messages }) => {
-      const last = messages[messages.length - 1] as
-        { role?: unknown; parts?: unknown } | undefined;
-      if (!last || last.role !== "assistant" || !Array.isArray(last.parts)) {
+      // The answered parts sit in the last ASSISTANT message. A steering
+      // message typed while a card is parked comes after it, so reading
+      // only the final message never sees the answers and auto-send
+      // stays false — the same trap the send filter had.
+      const last = [...messages]
+        .reverse()
+        .find(
+          (m) =>
+            (m as { role?: unknown }).role === "assistant" &&
+            Array.isArray((m as { parts?: unknown }).parts),
+        ) as { role?: unknown; parts?: unknown } | undefined;
+      if (!last || !Array.isArray(last.parts)) {
         return false;
       }
       let answered = 0;
@@ -434,10 +443,22 @@ export function useAISDKChat(): UseAISDKChatReturn {
           const state = (await resp.json()) as { pending?: unknown };
           const pending = Array.isArray(state.pending) ? state.pending : [];
           const messages = convergeMessagesRef.current;
-          if (
-            pending.length > 0 &&
-            approvalBatchFrom(messages).length < pending.length
-          ) {
+          // Rebuild on an id mismatch, not a length one: a parked peer's
+          // call replaces its parent's card at the same batch length.
+          const batchIds = new Set(
+            approvalBatchFrom(messages).map((a) => a.id),
+          );
+          const entries = pending as readonly Record<string, unknown>[];
+          const needsRebuild = entries.some((call) => {
+            if (call.kind !== "approval") return false;
+            const parentId = call.parent_tool_call_id;
+            if (typeof parentId === "string" && batchIds.has(parentId)) {
+              return true;
+            }
+            const id = call.tool_call_id;
+            return typeof id === "string" && !batchIds.has(id);
+          });
+          if (pending.length > 0 && needsRebuild) {
             setUIMessages(
               withPendingApprovals(
                 messages,
