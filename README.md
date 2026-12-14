@@ -50,8 +50,8 @@ Full walkthrough: [QUICKSTART](docs/QUICKSTART.qmd).
   `baseURL` and `apiKey`. No global provider flag. See
   [CONFIGURATION](docs/CONFIGURATION.qmd).
 - **Real plugin system** — discovery, capabilities, generic tool
-  dispatch, and plugin-owned UI bundles. See
-  [Plugin UI](docs/plugins/PLUGIN-UI.qmd).
+  dispatch, and plugin-owned UI bundles. See [Plugin
+  UI](docs/plugins/PLUGIN-UI.qmd).
 - **Todos panel** — a docked side surface over berg’s own plan store
   (`berg_agents/plans`), compiled into the app and served by
   `GET /api/plans`. See [Todos](docs/TODOS.qmd).
@@ -101,21 +101,20 @@ title="Berg Agents Config Modules" alt="Berg-Agents Config" />
 
 ## Documentation
 
-| Page                                        | Description                                   |
-| ------------------------------------------- | --------------------------------------------- |
-| [QUICKSTART](docs/QUICKSTART.qmd)           | Installation and first run                    |
-| [USAGE](docs/USAGE.qmd)                     | TUI, Python API, and web workflows            |
-| [API](docs/API.qmd)                         | Module map for the codebase                   |
-| [TOOLS](docs/TOOLS.qmd)                     | Tool catalog with signatures and risk classes |
-| [CONFIGURATION](docs/CONFIGURATION.qmd)     | Provider-centric config, `.env`, and env vars |
-| [MEMORY](docs/MEMORY.qmd)                   | Memory, compaction, and persistence           |
-| [PLUGIN-UI](docs/plugins/PLUGIN-UI.qmd)     | Runtime plugin UI bridge                      |
-| [SHARED-TODO](docs/plugins/SHARED-TODO.qmd) | UI-surface plugin pilot walkthrough           |
-| [MANIFEST](docs/plugins/MANIFEST.qmd)       | Plugin manifest reference                     |
-| [CHEATSHEET](docs/CHEATSHEET.qmd)           | Commands, endpoints, and env keys             |
-| [CONTRIBUTING](docs/CONTRIBUTING.qmd)       | Guidelines for contributing                   |
-| [FAQ](docs/FAQ.qmd)                         | Common questions and troubleshooting          |
-| [CHANGELOG](docs/CHANGELOG.qmd)             | Versioned change tracking                     |
+| Page                                    | Description                                   |
+| --------------------------------------- | --------------------------------------------- |
+| [QUICKSTART](docs/QUICKSTART.qmd)       | Installation and first run                    |
+| [USAGE](docs/USAGE.qmd)                 | TUI, Python API, and web workflows            |
+| [API](docs/API.qmd)                     | Module map for the codebase                   |
+| [TOOLS](docs/TOOLS.qmd)                 | Tool catalog with signatures and risk classes |
+| [CONFIGURATION](docs/CONFIGURATION.qmd) | Provider-centric config, `.env`, and env vars |
+| [MEMORY](docs/MEMORY.qmd)               | Memory, compaction, and persistence           |
+| [PLUGIN-UI](docs/plugins/PLUGIN-UI.qmd) | Runtime plugin UI bridge                      |
+| [MANIFEST](docs/plugins/MANIFEST.qmd)   | Plugin manifest reference                     |
+| [CHEATSHEET](docs/CHEATSHEET.qmd)       | Commands, endpoints, and env keys             |
+| [CONTRIBUTING](docs/CONTRIBUTING.qmd)   | Guidelines for contributing                   |
+| [FAQ](docs/FAQ.qmd)                     | Common questions and troubleshooting          |
+| [CHANGELOG](docs/CHANGELOG.qmd)         | Versioned change tracking                     |
 
 ## Getting Help
 

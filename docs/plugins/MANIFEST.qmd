@@ -89,7 +89,8 @@ capabilities:
 - `type: tool` registers each named function as a `ToolCapability`.
   Names must match the plugin's tool functions; dispatch additionally accepts each function's `__name__`, so non-model-facing helpers (a UI-only snapshot function, not listed here) stay callable through the generic endpoint.
 - `risk_level` seeds the HITL default for the capability's tools.
-- The MCP adapter produces `MCPCapability` descriptors instead; they are created by the host adapter, not hand-written. Skills are NOT plugins: the harness's own `Skills` capability loads them from `BERG_AGENT_SKILLS_DIR`, so a skill declares no manifest and registers no adapter.
+- The MCP adapter produces `MCPCapability` descriptors instead; they are created by the host adapter, not hand-written.
+  Skills are NOT plugins: the harness's own `Skills` capability loads them from `BERG_AGENT_SKILLS_DIR`, so a skill declares no manifest and registers no adapter.
 
 Capabilities only attach while the plugin is enabled.
 Toggling off withholds them from the next chat turn; toggling on re-registers (a past double-registration bug on enable→disable→enable is fixed via `clear_capabilities`).
@@ -157,13 +158,15 @@ Full contract: [Plugin UI](PLUGIN-UI.qmd).
 A plugin MAY be surface-only: it ships a surface and contributes no code.
 Its manifest keeps identity, metadata, requirements, the `ui:` block
 above, and lifecycle, and declares nothing else: no `capabilities`, no
-`settings_schema`, no `session_scope`, no `toolset`. `on_load` does
+`settings_schema`, no `session_scope`, no `toolset`.
+`on_load` does
 nothing and `get_capabilities()` returns `[]`, so the host still
 discovers and mounts it by id while the capability registry learns
 nothing from it.
 
 Core capability does not belong in a plugin's registry, and a surface
-does not need to own one to ship. Berg's own Todos panel is not a plugin
+does not need to own one to ship.
+Berg's own Todos panel is not a plugin
 at all: it is a native surface (`app/surfaces/native.tsx`), declared by
 `GET /api/plans` over the plan store in `berg_agents/plans`.
 

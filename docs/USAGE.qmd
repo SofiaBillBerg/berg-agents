@@ -95,7 +95,8 @@ A native surface is a component compiled into the app (`app/surfaces/native.tsx`
 `refreshKey` bumps when a tool named in the surface's `refresh_tools` list completes in the transcript, so an agent edit appears without a reload.
 Bundles are served with `Cache-Control: no-cache`, so rebuilds appear on next navigation.
 Failures render an explicit reason --- never a blank panel.
-Native surfaces: [Todos panel](TODOS.qmd). Plugin contract: [Plugin UI](plugins/PLUGIN-UI.qmd).
+Native surfaces: [Todos panel](TODOS.qmd).
+Plugin contract: [Plugin UI](plugins/PLUGIN-UI.qmd).
 
 ## 4. Calling tools directly
 
@@ -121,9 +122,11 @@ curl -X POST http://127.0.0.1:8001/api/plans/tools/list_todo_items \
 ```
 
 The body is the tool's arguments; an optional `sessionId` names the
-session (absent means the `_default` key). The response is
+session (absent means the `_default` key).
+The response is
 `{"result": ...}`; an unknown plan tool returns 404, a call the tool does
-not take returns 400. Plugin tools, for the plugins that carry them,
+not take returns 400.
+Plugin tools, for the plugins that carry them,
 still go through `POST /api/plugins/{plugin_id}/tools/{tool}`.
 The plan store and its Todos panel do not: they use their own endpoints,
 `GET /api/plans` and `POST /api/plans/tools/{tool_name}`, so no todo

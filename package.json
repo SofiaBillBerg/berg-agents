@@ -25,14 +25,14 @@
     ],
     "*.{yaml,yml}": [
       "prettier --check . --write",
-      "panache lint . --fix  --config .panache.toml"
+      "panache lint  --fix  --config .panache.toml"
     ],
     "*.md": [
       "prettier --check . --write",
-      "panache lint . --fix  --config .panache.toml"
+      "panache lint  --fix  --config .panache.toml"
     ],
     "*.{qmd,rmd}": [
-      "panache lint . --fix  --config .panache.toml"
+      "panache lint  --fix  --config .panache.toml"
     ],
     "*.{png,jpg,jpeg,gif,svg}": [
       "imagemin-lint-staged"

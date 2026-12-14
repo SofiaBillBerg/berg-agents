@@ -157,13 +157,14 @@ The host installs `window.BergRuntime` on mount (see
 `berg_agents/ui/webapp/app/runtime/berg-runtime.ts`), before any plugin
 surface is imported:
 
-```js
+```{ts, eval=FALSE, label="runtime"}
+// ignore any errors in this snippet
+// ts-ignore
 window.BergRuntime = {
   React,
   HeroUI,
   apiBase,             // the host's own API base, "" when same-origin
-  require(specifier),  // resolves to the host's own module
-};
+  require(specifier)};  // resolves to the host's own module
 ```
 
   | Member                 | Purpose                                                                                                                            |

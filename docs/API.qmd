@@ -69,25 +69,25 @@ Guardian (risk gate), Planner (breakdown), Implementation (edits), Curator (revi
 
 ## Public API overview
 
-  | Area                             | Key classes / functions                                                                                              | What it does                                                                               |
-  | ---                              | ---                                                                                                                  | ---                                                                                        |
-  | `berg_agents.app`                | `BergAgentsApp.create()`, `.serve()`, `.execute()`, `.register_agent()`, `.get_router_stats()`                       | Assembles the app from config; serves the API; runs harness tasks; registers custom agents |
-  | `berg_agents.core.interface`     | `AbstractAgent`, `AgentResult`, `TaskContext`                                                                        | Subagent contract: `can_handle` confidence plus `execute`                                  |
+  | Area                              | Key classes / functions                                                                                              | What it does                                                                               |
+  | ---                               | ---                                                                                                                  | ---                                                                                        |
+  | `berg_agents.app`                 | `BergAgentsApp.create()`, `.serve()`, `.execute()`, `.register_agent()`, `.get_router_stats()`                       | Assembles the app from config; serves the API; runs harness tasks; registers custom agents |
+  | `berg_agents.core.interface`      | `AbstractAgent`, `AgentResult`, `TaskContext`                                                                        | Subagent contract: `can_handle` confidence plus `execute`                                  |
   | `berg_agents.tools.tool_spec`     | `ToolSpec`, `ToolRegistry`, `make_tool_spec`, `infer_risk_class`                                                     | Native tool contract, wire shapes, risk inference                                          |
-  | `berg_agents.core.harness`       | `Harness`, `execute_task`                                                                                            | Guardian → planner → implementation → curator engine                                       |
-  | `berg_agents.core.loop`          | `BergLoop`, `LoopEvent`                                                                                              | LLM↔tool cycle, typed event stream, HITL pause/resume, cancel                              |
-  | `berg_agents.core.hitl`          | `HitlRequest`, `HitlDecision`                                                                                        | Approval request/decision types                                                            |
-  | `berg_agents.agents.factory`     | `create_tools`, `build_loop`, `build_agent`                                                                          | Workspace tool specs plus loop/agent builders                                              |
-  | `berg_agents.providers.registry` | `load_providers`, `resolve_model`, `list_models`                                                                     | Provider-centric model resolution                                                          |
-  | `berg_agents.profiles.router`    | `excluded_tools_for_model`, `filter_tools_by_exclusions`                                                             | Per-model prompt suffixes and tool visibility                                              |
-  | `plugin_system`                  | `PluginManager`, `BergPlugin`, chat integration (`get_chat_plugin_tools`, `set_plugin_enabled`, `list_chat_plugins`) | Discovery, capabilities, per-turn chat tools, enable/disable                               |
-  | `berg_agents.ui.session_store`   | Session CRUD plus `active_session` pointer                                                                           | SQLite conversation persistence and tab convergence                                        |
+  | `berg_agents.core.harness`        | `Harness`, `execute_task`                                                                                            | Guardian → planner → implementation → curator engine                                       |
+  | `berg_agents.core.loop`           | `BergLoop`, `LoopEvent`                                                                                              | LLM↔tool cycle, typed event stream, HITL pause/resume, cancel                              |
+  | `berg_agents.core.hitl`           | `HitlRequest`, `HitlDecision`                                                                                        | Approval request/decision types                                                            |
+  | `berg_agents.agents.factory`      | `create_tools`, `build_loop`, `build_agent`                                                                          | Workspace tool specs plus loop/agent builders                                              |
+  | `berg_agents.providers.registry`  | `load_providers`, `resolve_model`, `list_models`                                                                     | Provider-centric model resolution                                                          |
+  | `berg_agents.profiles.router`     | `excluded_tools_for_model`, `filter_tools_by_exclusions`                                                             | Per-model prompt suffixes and tool visibility                                              |
+  | `plugin_system`                   | `PluginManager`, `BergPlugin`, chat integration (`get_chat_plugin_tools`, `set_plugin_enabled`, `list_chat_plugins`) | Discovery, capabilities, per-turn chat tools, enable/disable                               |
+  | `berg_agents.ui.session_store`    | Session CRUD plus `active_session` pointer                                                                           | SQLite conversation persistence and tab convergence                                        |
 
 ### Typical usage snippets
 
 #### 1. Run a task from Python
 
-```python
+```{python, eval=FALSE, label="run_task"}
 from berg_agents.app import BergAgentsApp
 
 app = BergAgentsApp.create()
@@ -104,9 +104,10 @@ curl -N -X POST http://127.0.0.1:8001/api/chat/stream \
 
 #### 3. Register a custom agent and use it
 
-```python
-app.register_agent("custom_reviewer", CustomReviewer())
-result = app.execute("Review the login flow", task_type="generic")
+```{python, eval=FALSE, label="custom_agent"}
+
+app.register_agent("custom_reviewer", CustomReviewer()) # ruff: ignore[too-few-spaces-before-inline-comment, undefined-name]
+result = app.execute("Review the login flow", task_type="generic") # ruff: ignore[too-few-spaces-before-inline-comment, undefined-name]
 ```
 
 See the *Adding a Custom Agent* tutorial for the full `AbstractAgent` subclass.

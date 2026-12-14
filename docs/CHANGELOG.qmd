@@ -12,7 +12,7 @@ reflect a release; ongoing in-tree work appears under **Unreleased**.
 Each entry is based on the active build path in `main`, plus internal
 plan notes; versions are repository-wide, not subsystem-specific.
 
-## [Unreleased] --- 2026-10-16
+## Unreleased --- 2026-10-16
 
 ### Plan status
 
@@ -162,7 +162,7 @@ plan notes; versions are repository-wide, not subsystem-specific.
 - Whether skills and MCP belong in the plugin registry at all vs.
   first-class (open architecture question).
 
-## [0.2.0] - 2025-11-02
+## 0.2.0 - 2025-11-02
 
 ### Added
 
@@ -180,7 +180,7 @@ plan notes; versions are repository-wide, not subsystem-specific.
 - Missing module signatures in `API.qmd`.
 - Typo in `README.qmd`.
 
-## [0.1.0] - 2025-09-15
+## 0.1.0 - 2025-09-15
 
 ### Initial release
 

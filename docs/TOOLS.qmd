@@ -19,16 +19,16 @@ arrives in chat as an `error`-status message --- never as a traceback.
 
 ## 1. How the tool set is assembled
 
-  | Layer                        | Source module                                           | When it attaches                                                                    | Filter switches                                                           |
-  | ---------------------------- | -----------------------------------------------------   | ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
-  | Workspace file tools         | `berg_agents/agents/factory.py` (`create_tools`)        | Always in `WorkspaceToolset`                                                        | `read_only=True` hides mutating tools; `allow_shell=False` hides `run_command`   |
-  | Plan / implement delegates   | `../berg_agents/tools/workspace_toolset.py`               | Non-read-only mode                                                                  | Uses `PlannerDeps` and `ImplementationDeps`                               |
-  | Web helpers                  | `berg_agents/capabilities/web_backends.py`              | If `BERG_AGENT_WEB_SEARCH_BACKENDS` is configured to at least one working backend   | Backends without dependencies are skipped                                 |
-  | Memory (notebook)            | `../berg_agents/capabilities/context_capabilities.py`   | When the `Memory` capability is available                                           | Degrades to SQLite if `FileStore` fails                                   |
-  | Step persistence / recall    | Same as above                                           | When both `StepPersistence` and `ConversationSearch` load                           | Requires runs DB write access                                             |
-  | MCP toolsets                 | `{config}/mcp.json` (configurable)                      | At startup, per server                                                              | Kill-switch (`enabled: false`), runtime enable/disable, sensitive gate    |
-  | Skills                       | `BERG_AGENT_SKILLS`                                     | As deferred toolsets; body not attached to every call                               | Progressively loaded by the harness `Skills` capability                |
-  | Plugin tools                 | Enabled plugins that register `ToolCapability`          | Each turn (live state)                                                              | "Plugin OFF" removes them next turn; `POST /api/plugins/{id}/disable`     |
+  | Layer                        | Source module                                             | When it attaches                                                                    | Filter switches                                                                  |
+  | ---------------------------- | -----------------------------------------------------     | ----------------------------------------------------------------------------------- | -------------------------------------------------------------------------        |
+  | Workspace file tools         | `berg_agents/agents/factory.py` (`create_tools`)          | Always in `WorkspaceToolset`                                                        | `read_only=True` hides mutating tools; `allow_shell=False` hides `run_command`   |
+  | Plan / implement delegates   | `../berg_agents/tools/workspace_toolset.py`               | Non-read-only mode                                                                  | Uses `PlannerDeps` and `ImplementationDeps`                                      |
+  | Web helpers                  | `berg_agents/capabilities/web_backends.py`                | If `BERG_AGENT_WEB_SEARCH_BACKENDS` is configured to at least one working backend   | Backends without dependencies are skipped                                        |
+  | Memory (notebook)            | `../berg_agents/capabilities/context_capabilities.py`     | When the `Memory` capability is available                                           | Degrades to SQLite if `FileStore` fails                                          |
+  | Step persistence / recall    | Same as above                                             | When both `StepPersistence` and `ConversationSearch` load                           | Requires runs DB write access                                                    |
+  | MCP toolsets                 | `{config}/mcp.json` (configurable)                        | At startup, per server                                                              | Kill-switch (`enabled: false`), runtime enable/disable, sensitive gate           |
+  | Skills                       | `BERG_AGENT_SKILLS`                                       | As deferred toolsets; body not attached to every call                               | Progressively loaded by the harness `Skills` capability                          |
+  | Plugin tools                 | Enabled plugins that register `ToolCapability`            | Each turn (live state)                                                              | "Plugin OFF" removes them next turn; `POST /api/plugins/{id}/disable`            |
 
 On a given machine, confirm the exact tools by running
 `/tools` in the chat UI or `GET /api/tools` in the web UI / curl.
@@ -45,16 +45,16 @@ Path normalization: arguments are workspace-relative; the `/workspace/`
 prefix is accepted and normalized; `..`, `~`, or anything outside the root
 is rejected.
 
-  | Tool               | Risk class   | Signature                                                           | Notes                                                                                                        |
-  | ------------------ | ------------ | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+  | Tool                   | Risk class   | Signature                                                               | Notes                                                                                                        |
+  | ------------------     | ------------ | -------------------------------------------------------------------     | ------------------------------------------------------------------------------------------------------------ |
   | `list_directory`       | low          | `list_directory(file_path: str = ".") -> str`                           | Bounded recursive listing; skips `.git`, `node_modules`, `__pycache__`, `.venv`, `.next`, `dist`, `.turbo`   |
-  | `read_file`        | low          | `read_file(file_path: str) -> str`                                  | `ValueError` path errors are reported as strings                                                             |
-  | `grep`             | low          | `grep(pattern: str, directory: str = ".") -> str`                  | Literal string match (not a regex); 50 hit cap, 2000 scanned files, 1M file size limit                       |
-  | `run_command`      | high         | `run_command(command: str, timeout: int = 30) -> str`              | Runs with `stderr=STDOUT` inside the workspace root; requires approval                                       |
-  | `write_file`       | high         | `write_file(file_path: str, content: str) -> str`                  | Create/overwrite a whole file using atomic writes                                                            |
-  | `edit_file`        | high         | `edit_file(file_path: str, old_text: str, new_text: str) -> str`   | Single contiguous block replacement; target occurrence count must be 1                                       |
-  | `plan_task`        | low          | `plan_task(description: str) -> str`                                | Read-only, isolated planner agent (`PlannerDeps`); call this before any multi-step `implement_task`          |
-  | `implement_task`   | high         | `implement_task(plan: str, task_type: str = "generic") -> str`      | Isolated implementation agent with workspace tools; needs explicit user approval before use                  |
+  | `read_file`            | low          | `read_file(file_path: str) -> str`                                      | `ValueError` path errors are reported as strings                                                             |
+  | `grep`                 | low          | `grep(pattern: str, directory: str = ".") -> str`                       | Literal string match (not a regex); 50 hit cap, 2000 scanned files, 1M file size limit                       |
+  | `run_command`          | high         | `run_command(command: str, timeout: int = 30) -> str`                   | Runs with `stderr=STDOUT` inside the workspace root; requires approval                                       |
+  | `write_file`           | high         | `write_file(file_path: str, content: str) -> str`                       | Create/overwrite a whole file using atomic writes                                                            |
+  | `edit_file`            | high         | `edit_file(file_path: str, old_text: str, new_text: str) -> str`        | Single contiguous block replacement; target occurrence count must be 1                                       |
+  | `plan_task`            | low          | `plan_task(description: str) -> str`                                    | Read-only, isolated planner agent (`PlannerDeps`); call this before any multi-step `implement_task`          |
+  | `implement_task`       | high         | `implement_task(plan: str, task_type: str = "generic") -> str`          | Isolated implementation agent with workspace tools; needs explicit user approval before use                  |
 
 Risk class maps directly to HITL policy: **low** runs without approval; **high** pauses for a HITL round-trip (TUI
 prompt or web Approve/Reject/
@@ -78,20 +78,17 @@ helper live in `berg_agents/tools/_io.py`.
 Berg-agents ships two web tools for search and fetch, both built over a
 registered backend list (`BERG_AGENT_WEB_SEARCH_BACKENDS`).
 Defaults:
-`["ollama", "duckduckgo", "direct"]`.
+`["duckduckgo", "direct"]`.
 
 | Backend name | Keyword var | Search | Fetch | Behaviour |
-|---|---|---|---|
-| `ollama` | `OLLAMA_API_KEY` | ✓ | ✓ | Ollama search index + API fetch (returns prompt with attached content) |
+|---|---|---|---|---|
 | `duckduckgo` | none | ✓ | ✗ | No-key fallback for search only |
 | `direct` | none | ✗ | ✓ | Universal HTTP fetch; user-agent identifies BergAgents as a browser |
 
 Functions exposed to the agent:
-- `web_search(query: str, max_results: int = 5)` --- clamped to 1--10;
-silently skips broken backends and returns a "no results/set OLLAMA_API_KEY"
-message if none succeed.
-- `web_fetch(url: str)` --- fetches one page through the first backend that
-supports fetch.
+
+- `web_search(query: str, max_results: int = 5)` --- clamped to 1--10; silently skips broken backends
+- `web_fetch(url: str)` --- fetches one page through the first backend that supports fetch.
 
 Unknown backend names warn and are skipped, not fatal.
 See `CONFIGURATION`
@@ -153,15 +150,11 @@ Both transports are supported:
 - `http` (url + headers)
 
 Gating:
+
 - *sensitive* servers (e.g. `github`, `memory`) pause for HITL
 - *read-only* and `context7`/`docs`/`reference` run without interruption
-- **Kill-switch**: `"enabled": false` in each entry.
-(Config is the
-startup default only --- runtime state is authoritative, UI toggles take
-over per turn.)
-- Co-existence with agents: the same server appears as
-`berg-plugin-mcp-*` in `/api/plugins` so the 🧩 Plugins browser shows
-its transport + approval flag.
+- **Kill-switch**: `"enabled": false` in each entry. Config is the startup default only --- runtime state is authoritative, UI toggles take over per turn.
+- Co-existence with agents: the same server appears as `berg-plugin-mcp-*` in `/api/plugins` so the 🧩 Plugins browser shows its transport + approval flag.
 
 ## 7. Skills (deferred)
 
@@ -169,7 +162,8 @@ its transport + approval flag.
 directories.
 Each skill is exposed as a **deferred toolset** by the harness's own
 `Skills` capability --- a guidance text telling the model how to load the
-body, without attaching it to every turn. A skill is not a plugin.
+body, without attaching it to every turn.
+A skill is not a plugin.
 This reduces token
 pressure while still giving access to heavy specialized prompts.
 They are
@@ -195,7 +189,8 @@ Calling paths (two surfaces):
    - 404 for unknown plugin/tool in any state.
 
 The plan store's tools are berg's own ([`berg_agents/plans/tools.py`](../berg_agents/plans/tools.py)); the Todos panel that presents them is described in [Todos](TODOS.qmd).
-That plugin is now SURFACE-ONLY — it ships the Todos panel's bundle and registers no tools, because the plan store it used to own moved into `berg_agents/plans`. So it demonstrates the `ui:` contract rather than the tool contract, and the generic dispatch above is exercised by the MCP adapter plugins (`berg-plugin-mcp-*`).
+That plugin is now SURFACE-ONLY --- it ships the Todos panel's bundle and registers no tools, because the plan store it used to own moved into `berg_agents/plans`.
+So it demonstrates the `ui:` contract rather than the tool contract, and the generic dispatch above is exercised by the MCP adapter plugins (`berg-plugin-mcp-*`).
 
 ## 9. Approval, safety & hardening
 

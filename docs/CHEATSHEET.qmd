@@ -31,7 +31,8 @@ Background reading:
 | `/mcps` | MCP server status (web) |
 | `/settings` | Settings snapshot (web) |
 | `/harness <task>` or `/task <task>` | Run a task through the harness |
-<|end|> `/clear` | Clear the session's end context |
+| `/reset` | Reset the current session |
+| `/clear` | Clear the session's end context |
 
 TUI-only commands accept free text; anything non-slash becomes a
 generic task.
@@ -146,10 +147,10 @@ A plugin that declares no `settings_schema` reads none --- a leftover
 
 ## Plugin identities
 
-  | Plugin id                 | Package                             | Tools                                       | UI                           |
-  | ---                       | ---                                 | ---                                         | ---                          |
-  | *(skills)*                 | skill dirs from `BERG_AGENT_SKILLS_DIR` | deferred (guidance only) via the harness `Skills` capability | none |
-  | `berg-plugin-mcp-*`       | servers from `mcp.json`             | contributed by the MCP server               | none (status badge)          |
+  | Plugin id                  | Package                                 | Tools                                                        | UI                           |
+  | ---                        | ---                                     | ---                                                          | ---                          |
+  | *(skills)*                 | skill dirs from `BERG_AGENT_SKILLS_DIR` | deferred (guidance only) via the harness `Skills` capability | none                         |
+  | `berg-plugin-mcp-*`        | servers from `mcp.json`                 | contributed by the MCP server                                | none (status badge)          |
 
 The Todos panel is **not** in this table: it is a native surface
 (`app/surfaces/native.tsx`), declared by `GET /api/plans`.
@@ -158,7 +159,8 @@ Plugin bundles are served at `/berg-plugins/<plugin-dir>/...` with
 `Cache-Control: no-cache`, so rebuilds show on next navigation.
 
 Enable/disable (`POST /api/plugins/{id}/enable|disable`) governs a
-plugin's tools, applied per turn. The plan store is not plugin state:
+plugin's tools, applied per turn.
+The plan store is not plugin state:
 its tools (`create_todo`, `list_todos`, `list_todo_items`, ...) are
 berg's own (`berg_agents/plans`), always registered by the chat turn and
 by delegated runs, and reached at `POST /api/plans/tools/{tool_name}`

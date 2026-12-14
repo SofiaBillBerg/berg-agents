@@ -6,13 +6,10 @@ format: html
 
 <!-- README.md is generated from index.qmd. Please edit that file -->
 
-```{r}
+```{r, include=FALSE, label="setup"}
 #| include: false
 
-knitr::opts_chunk$set(
-  collapse = TRUE,
-  comment = "#>"
-)
+knitr::opts_chunk$set(collapse = TRUE, comment = "#>")
 ```
 
 <!-- badges: start -->
@@ -108,7 +105,6 @@ See [CONFIGURATION](../docs/CONFIGURATION.qmd) for the full reference.
   | [CONFIGURATION](../docs/CONFIGURATION.qmd)       | Provider-centric config, `.env`, and env vars   |
   | [MEMORY](../docs/MEMORY.qmd)                     | Memory, compaction, and persistence             |
   | [PLUGIN-UI](../docs/plugins/PLUGIN-UI.qmd)       | Runtime plugin UI bridge                        |
-  | [SHARED-TODO](../docs/plugins/SHARED-TODO.qmd)   | UI-surface plugin pilot walkthrough             |
   | [MANIFEST](../docs/plugins/MANIFEST.qmd)         | Plugin manifest reference                       |
   | [CHEATSHEET](../docs/CHEATSHEET.qmd)             | Commands, endpoints, and env keys               |
   | [CONTRIBUTING](../docs/CONTRIBUTING.qmd)         | Guidelines for contributing                     |

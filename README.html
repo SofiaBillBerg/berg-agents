@@ -759,11 +759,14 @@
       </li>
       <li>
         <strong>Real plugin system</strong> — discovery, capabilities, generic
-        tool dispatch, and plugin-owned UI bundles. Pilot: shared-todo, now a
-        surface-only plugin that ships the Todos panel over berg’s own plan
-        store (<code>berg_agents/plans</code>). See
-        <a href="../docs/plugins/SHARED-TODO.qmd">Shared-ToDo</a> and
+        tool dispatch, and plugin-owned UI bundles. See
         <a href="../docs/plugins/PLUGIN-UI.qmd">Plugin UI</a>.
+      </li>
+      <li>
+        <strong>Todos panel</strong> — a docked side surface over berg’s own
+        plan store (<code>berg_agents/plans</code>), compiled into the app and
+        served by <code>GET /api/plans</code>. See
+        <a href="../docs/TODOS.qmd">Todos</a>.
       </li>
       <li>
         <strong>Memory that persists</strong> — a
@@ -878,10 +881,6 @@
         <tr>
           <td><a href="../docs/plugins/PLUGIN-UI.qmd">PLUGIN-UI</a></td>
           <td>Runtime plugin UI bridge</td>
-        </tr>
-        <tr>
-          <td><a href="../docs/plugins/SHARED-TODO.qmd">SHARED-TODO</a></td>
-          <td>UI-surface plugin pilot walkthrough</td>
         </tr>
         <tr>
           <td><a href="../docs/plugins/MANIFEST.qmd">MANIFEST</a></td>

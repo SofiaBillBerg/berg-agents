@@ -115,9 +115,11 @@ FastAPI allows CORS from any `localhost`/`127.0.0.1` port.
 ## 5. Todos panel (no build step)
 
 The Todos panel is berg's own surface, compiled into the web app with the
-rest of it. There is nothing to install and no bundle to build: the panel
+rest of it.
+There is nothing to install and no bundle to build: the panel
 is registered in `app/surfaces/native.tsx`, and the backend declares it in
-`GET /api/plans`. The store behind it --- the tools and the Markdown files
+`GET /api/plans`.
+The store behind it --- the tools and the Markdown files
 --- is `berg_agents/plans`, reached at
 `POST /api/plans/tools/{tool_name}`.
 See [Todos panel](TODOS.qmd).

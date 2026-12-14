@@ -155,7 +155,8 @@ python -m berg_agents --web
   allowed; saving a model's rewrite without explicit intent is wrong.
 - The plan store does not read or write `sharedtodos/`: every plan tool is
   bound to the project's own plan directory, so that path survives only as
-  an unbound default. Existing files there stay intact.
+  an unbound default.
+  Existing files there stay intact.
 - Legacy memory files from the nested-path bug are also left untouched.
 
 ### The TUI or web UI says nothing when a command doesn't exist

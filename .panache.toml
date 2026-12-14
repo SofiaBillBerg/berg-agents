@@ -1,7 +1,7 @@
 flavor = "quarto"
 
 [format]
-line-width = 80
+line-width = 100
 wrap = "semantic"
 math-delimiter-style = "preserve"
 math = "reflow"
