@@ -21,19 +21,17 @@
 # Discovery Algorithm
 
 import asyncio
-import logging
-import sys
-
 from importlib.metadata import entry_points
+import logging
 from pathlib import Path
+import sys
 from typing import Any
 
-import yaml
-
-from berg_agents.config.paths import plugins_dirs
 from plugin_system.discovery.plugin_metadata import PluginMetadata
 from plugin_system.discovery.plugin_sources import PluginSource
 
+from berg_agents.config.paths import plugins_dirs
+import yaml
 
 logger = logging.getLogger(__name__)
 
@@ -99,7 +97,7 @@ def _manifest_for_class(plugin_class: Any) -> Path | None:
     for name in packages_distributions().get(top_level, []):
         try:
             dist = distribution(name)
-        except Exception as exc:  # ruff: ignore[blind-except] - try the next name
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - try the next name
             logger.debug("Distribution %s unreadable: %s", name, exc)
             continue
         for shipped in dist.files or ():

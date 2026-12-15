@@ -190,9 +190,9 @@ extend-fixable = ["I",
     "D"]
 
 ignore = ["line-too-long",
-    "unused-noqa",
-    "blind-except",
-    "non-imperative-mood",
+    "unused-suppression-comment",
+    "catch-exception-or-base-exception",
+    "non-imperative-docstring-summary",
     "missing-todo-author",
     "missing-copyright-notice",
     "line-contains-todo",
@@ -222,13 +222,13 @@ extend-select = ["E",
     "FBT"]
 task-tags = ["TODO", "FIX", "BUG", "CHECK", "CONTROL"]
 extend-ignore = ["too-many-blank-lines", # Blank-line count is the formatter's job; E303 fights `ruff format` under preview.
-    "boolean-default-value-positional-argument",
-    "boolean-type-hint-positional-argument",
-    "too-many-arguments",
-    "missing-blank-line-after-summary",
+    "boolean-positional-parameter-default",
+    "boolean-annotated-positional-parameter",
+    "too-many-parameters",
+    "incorrect-blank-line-after-docstring-summary",
     "import-outside-top-level",
     "too-many-locals",
-    "too-many-statements", "verbose-log-message"]
+    "too-many-statements", "redundant-exception-in-logging-message"]
 
 [tool.ruff.lint.isort]
 detect-same-package = true # This will allow isort to detect when imports are from the same package and group them together.
@@ -296,7 +296,7 @@ line-length = 80
 
 [tool.ruff.lint.per-file-ignores]
 "*.ipynb" = ["unused-import",
-    "undefined-local-with-import-star",
+    "star-import",
     "line-too-long",
     "T20"]
 # Ignore unused imports and wildcard imports in Jupyter notebooks.
@@ -304,7 +304,7 @@ line-length = 80
     "magic-value-comparison",
     "ARG",
     "implicit-namespace-package",
-    "no-self-use", "unsorted-imports"]
+    "unused-self", "unsorted-imports"]
 "project_utils/*.py" = ["unused-import",
     "non-pep604-annotation-union",
     "non-pep604-annotation-optional",

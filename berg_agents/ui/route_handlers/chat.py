@@ -2286,7 +2286,15 @@ def register_chat_routes(
             # expire the card and move on.
             logger.info("stale chat request: %s", exc)
             return JSONResponse(
-                status_code=409, content={"detail": str(exc), "stale": True}
+                status_code=409,
+                content={
+                    # A fixed message, never the exception's own text: an
+                    # exception string can carry internals (ids, paths,
+                    # provider detail) and this response goes to the browser.
+                    # The client keys on the ``stale`` marker, not the text.
+                    "detail": "the card this answer belongs to is no longer "
+                    "waiting",
+                    "stale": True},
             )
         if minted is not None:
             # The run's task id is the session's address from here on: the

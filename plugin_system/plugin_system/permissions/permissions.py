@@ -19,15 +19,13 @@
 
 """Permission Categories."""
 
-import logging
-
 # Permission System
 from dataclasses import dataclass
 from enum import StrEnum
+import logging
 from typing import Any
 
 from plugin_system.discovery.plugin_registry import PluginRegistry
-
 
 logger = logging.getLogger(__name__)
 
@@ -104,7 +102,6 @@ class Permission:
     def _check_path_scope(self, path: str, allowed_patterns: list[str]) -> bool:
         """Check if path matches allowed patterns."""
         import fnmatch
-
         from pathlib import Path
 
         path_obj = Path(path)

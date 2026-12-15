@@ -399,13 +399,32 @@ def _seam_args(
     :param root_dir: The resolved workspace root.
     :return: The kwargs for the console tool function.
     """
-    import os
     import pathlib
+
+    from pydantic_ai_backends.permissions import PermissionDeniedError
 
     root = pathlib.Path(root_dir).expanduser().resolve()
 
-    def _validate_relative_user_path(raw: str) -> None:
-        # Reject path forms that can escape or bypass workspace anchoring.
+    def absolute(value: Any) -> str:
+        """One caller-supplied path, pinned inside the workspace root.
+
+        The seam is driven from a browser, so every path in the request is
+        untrusted input and an escape here reads or writes outside the
+        workspace. The forms that escape are rejected BEFORE a ``Path`` is
+        built from the input — an absolute path (which would make
+        ``Path(root) / raw`` discard the root), a Windows drive or UNC
+        root, or a path whose normalized parts climb out.
+
+        The join is resolved with ``Path.joinpath`` + ``resolve()`` and
+        checked against the root as a string, which is what catches a
+        symlink inside the root pointing outside it: ``resolve()`` follows
+        the link, and the resolved string does not start with the root.
+
+        :param value: The caller's path, any type.
+        :return: The absolute path, inside the root.
+        :raises PermissionDeniedError: When the path escapes the root.
+        """
+        raw = str(value or ".")
         p_posix = pathlib.PurePosixPath(raw)
         p_windows = pathlib.PureWindowsPath(raw)
         if (
@@ -414,26 +433,14 @@ def _seam_args(
             or p_windows.drive
             or p_windows.root
             or raw.startswith(("\\\\", "//"))
+            or ".." in pathlib.PurePosixPath(raw.replace("\\", "/")).parts
         ):
             raise PermissionDeniedError("path", raw)
 
-        normalized = os.path.normpath(raw.replace("\\", "/"))
-        parts = pathlib.PurePosixPath(normalized).parts
-        if ".." in parts:
+        joined = (root / raw).resolve()
+        if root not in joined.parents and joined != root:
             raise PermissionDeniedError("path", raw)
-
-    def absolute(value: Any) -> str:
-        raw = str(value or ".")
-        _validate_relative_user_path(raw)
-        candidate = pathlib.Path(raw).expanduser()
-        if not candidate.is_absolute():
-            candidate = root / candidate
-        candidate = candidate.resolve()
-        try:
-            candidate.relative_to(root)
-        except ValueError as exc:
-            raise PermissionDeniedError("path", str(candidate)) from exc
-        return str(candidate)
+        return str(joined)
 
     if tool == "read_file":
         return {"path": absolute(args.get("file_path", args.get("path")))}

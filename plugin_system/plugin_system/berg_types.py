@@ -80,10 +80,10 @@ class BergPlugin:
     async def on_unload(self, context: SimplePluginContext) -> None:
         """Called when plugin is unloaded."""
 
-    def get_capabilities(self) -> list[Any]:  # ruff: ignore[no-self-use]
+    def get_capabilities(self) -> list[Any]:  # ruff: ignore[unused-self]
         """Return plugin capabilities (tools, agents, etc.)."""
         return []
 
-    def get_settings_schema(self) -> dict[str, Any] | None:  # ruff: ignore[no-self-use]
+    def get_settings_schema(self) -> dict[str, Any] | None:  # ruff: ignore[unused-self]
         """Return JSON schema for plugin settings."""
         return None

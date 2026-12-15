@@ -35,14 +35,12 @@ plugin system and berg_agents, never the reverse.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 import inspect
 import logging
-
-from collections.abc import Iterable
 from pathlib import Path
 from types import FunctionType
 from typing import Any
-
 
 logger = logging.getLogger(__name__)
 
@@ -119,7 +117,8 @@ def _rebind_tool(tool: Any, parameter: str, directory: Path) -> Any:
         """Bound version of the original function with *parameter* set to *directory*.
 
         :param args: Positional arguments for the original function.
-        :param kwargs: Keyword arguments for the original function."""
+        :param kwargs: Keyword arguments for the original function.
+        """
         kwargs.pop(parameter, None)
         return function(*args, **{parameter: str(directory)}, **kwargs)
 
@@ -152,7 +151,11 @@ def bind_session_scope(
     :param directory: Directory the bound tools must use.
     :return: New tool list; unbound tools keep their original identity.
     """
-    directory.mkdir(parents=True, exist_ok=True)
+    # The scope directory comes from the installed plugin's own manifest
+    # (a config value the operator installed), never from a request, so
+    # this is not request-controlled input — the analyzer cannot see the
+    # provenance and flags the call anyway.
+    directory.mkdir(parents=True, exist_ok=True)  # codeql[py/path-injection]
     out: list[Any] = []
     for tool in tools:
         try:

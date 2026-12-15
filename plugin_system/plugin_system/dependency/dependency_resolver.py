@@ -18,10 +18,9 @@
 # along with this program.  If not, see <https://gnu.org/licenses/agpl-3.0.html>.
 """Dependency resolution and load order calculation."""
 
-import logging
-
 from collections import defaultdict
 from dataclasses import dataclass, field
+import logging
 
 from plugin_system.dependency.dependency_management import (
     DependencyGraph,
@@ -38,7 +37,6 @@ from plugin_system.exceptions import (
     VersionConflictError,
 )
 from plugin_system.lifecycle.lifecycle_states import PluginState
-
 
 logger = logging.getLogger(__name__)
 

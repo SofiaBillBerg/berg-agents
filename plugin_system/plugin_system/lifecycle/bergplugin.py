@@ -21,14 +21,12 @@
 
 from __future__ import annotations
 
-import logging
-
 from abc import ABC, abstractmethod
+import logging
 from typing import TYPE_CHECKING, Any
 
 from plugin_system.plugin_context import PluginContext
 from plugin_system.plugin_contract import PluginCapability
-
 
 if TYPE_CHECKING:
     from plugin_system.events.event_bus import EventBus
@@ -119,7 +117,7 @@ class BergPlugin(ABC):
         """
         logger.debug("Plugin %s configuration changed", self._plugin_id)
 
-    async def health_check(self, context: PluginContext) -> Any:  # ruff: ignore[no-self-use]
+    async def health_check(self, context: PluginContext) -> Any:  # ruff: ignore[unused-self]
         """Check plugin health.
 
         :param context: The plugin context.
@@ -131,7 +129,7 @@ class BergPlugin(ABC):
 
     # === Capabilities ===
 
-    def get_capabilities(self) -> list[PluginCapability]:  # ruff: ignore[no-self-use]
+    def get_capabilities(self) -> list[PluginCapability]:  # ruff: ignore[unused-self]
         """Return plugin capabilities."""
         return []
 

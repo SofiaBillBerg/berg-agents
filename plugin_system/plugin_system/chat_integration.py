@@ -29,13 +29,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
-
 from pathlib import Path
 from typing import TYPE_CHECKING as __TYPE_CHECKING
 from typing import Any
 
 from plugin_system.lifecycle.lifecycle_states import PluginState
-
 
 logger = logging.getLogger(__name__)
 
@@ -188,11 +186,12 @@ async def get_plugin_tools_for(
         # tools stay usable with their own defaults.
         return tools
 
+    from plugin_system.session_scope import bind_session_scope, session_dir_for
+
     from berg_agents.durable_management.projects import (
         project_dir,
         resolve_project,
     )
-    from plugin_system.session_scope import bind_session_scope, session_dir_for
 
     project = resolve_project(root_dir)
     out: list[Any] = []
