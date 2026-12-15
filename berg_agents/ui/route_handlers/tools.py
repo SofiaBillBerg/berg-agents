@@ -399,12 +399,32 @@ def _seam_args(
     :param root_dir: The resolved workspace root.
     :return: The kwargs for the console tool function.
     """
+    import os
     import pathlib
 
     root = pathlib.Path(root_dir).expanduser().resolve()
 
+    def _validate_relative_user_path(raw: str) -> None:
+        # Reject path forms that can escape or bypass workspace anchoring.
+        p_posix = pathlib.PurePosixPath(raw)
+        p_windows = pathlib.PureWindowsPath(raw)
+        if (
+            p_posix.is_absolute()
+            or p_windows.is_absolute()
+            or p_windows.drive
+            or p_windows.root
+            or raw.startswith(("\\\\", "//"))
+        ):
+            raise PermissionDeniedError("path", raw)
+
+        normalized = os.path.normpath(raw.replace("\\", "/"))
+        parts = pathlib.PurePosixPath(normalized).parts
+        if ".." in parts:
+            raise PermissionDeniedError("path", raw)
+
     def absolute(value: Any) -> str:
         raw = str(value or ".")
+        _validate_relative_user_path(raw)
         candidate = pathlib.Path(raw).expanduser()
         if not candidate.is_absolute():
             candidate = root / candidate
