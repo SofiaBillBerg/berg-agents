@@ -401,13 +401,18 @@ def _seam_args(
     """
     import pathlib
 
-    root = pathlib.Path(root_dir)
+    root = pathlib.Path(root_dir).expanduser().resolve()
 
     def absolute(value: Any) -> str:
         raw = str(value or ".")
         candidate = pathlib.Path(raw).expanduser()
         if not candidate.is_absolute():
             candidate = root / candidate
+        candidate = candidate.resolve()
+        try:
+            candidate.relative_to(root)
+        except ValueError as exc:
+            raise PermissionDeniedError("path", str(candidate)) from exc
         return str(candidate)
 
     if tool == "read_file":
