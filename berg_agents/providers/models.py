@@ -364,12 +364,16 @@ def resolve_model_instance(
             if root.endswith(suffix):
                 root = root[: -len(suffix)] or "/"
                 break
-        return AnthropicModel(  # type: ignore[return-value]
+        model = AnthropicModel(  # type: ignore[return-value]
             name,
             provider=AnthropicProvider(
                 base_url=root, api_key=api_key, http_client=http_client
             ),
         )  # ty: ignore[invalid-explicit-return]
+        from berg_agents.providers.pricing import attach
+
+        attach(model, resolved)
+        return model
     if base_url.rstrip("/").endswith("/messages"):
         raise ValueError(
             f"Provider base URL {base_url!r} looks like an Anthropic "
@@ -377,9 +381,13 @@ def resolve_model_instance(
             '"api": "anthropic-messages". Add that option instead of '
             "letting the OpenAI client append /chat/completions to it."
         )
-    return OpenAIChatModel(
+    model = OpenAIChatModel(
         name,
         provider=OpenAIProvider(
             base_url=base_url, api_key=api_key, http_client=http_client
         ),
     )
+    from berg_agents.providers.pricing import attach
+
+    attach(model, resolved)
+    return model

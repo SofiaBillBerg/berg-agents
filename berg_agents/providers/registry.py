@@ -201,6 +201,11 @@ def declared_default_model(cfg: dict[str, Any] | None = None) -> str | None:
         for model_id in models:
             if model_id == wanted or model_id.endswith(f"/{wanted}"):
                 return model_id
+    # A configured default may itself be qualified (``provider:model``).
+    # Keep the spelling: resolve_model then selects that provider block
+    # explicitly, rather than the first block that declares the bare name.
+    if _qualified_match(wanted, load_providers(cfg)) is not None:
+        return wanted
     return None
 
 
@@ -365,6 +370,51 @@ def _is_prefixed(provider: str, model_id: str, asked: str) -> bool:
     return asked == f"{provider}/{model_id}"
 
 
+def _qualified_match(
+    model_id: str, providers: dict[str, Any]
+) -> tuple[str, str] | None:
+    """Resolve a ``provider:model`` id against the configured provider block.
+
+    The prefix is only a provider when it is one the config declares, and
+    the remainder must be an exact model key under that provider. A model
+    id that itself contains colons (``bonsai-2:9b``) never reaches here
+    while it matches a declared key exactly; splitting is the fallback,
+    on the FIRST colon only, never a guess from a bare suffix.
+    """
+    prefix, _, remainder = model_id.partition(":")
+    block = providers.get(prefix)
+    if not isinstance(block, dict):
+        return None
+    models = block.get("models")
+    if isinstance(models, dict) and remainder in models:
+        return (prefix, remainder)
+    return None
+
+
+def _find_declared(
+    model_id: str, providers: dict[str, Any], table: dict[tuple[str, str], Any]
+) -> tuple[str, str, dict[str, Any]] | None:
+    """Find one declared entry for *model_id*, bare match first.
+
+    Bare ids keep their existing behaviour (first declaration wins), then
+    the UI's ``provider/model`` spelling, then the config-driven
+    ``provider:model`` spelling. Both qualified forms select ONE provider
+    block explicitly; no suffix guessing across providers.
+    """
+    for (pname, mid), kwargs in table.items():
+        if mid == model_id:
+            return (pname, mid, kwargs)
+    for (pname, mid), kwargs in table.items():
+        if _is_prefixed(pname, mid, model_id):
+            return (pname, mid, kwargs)
+    qualified = _qualified_match(model_id, providers)
+    if qualified is not None:
+        kwargs = table.get(qualified)
+        if kwargs is not None:
+            return (*qualified, kwargs)
+    return None
+
+
 def resolve_model(
     model_id: str | None, cfg: dict[str, Any] | None = None
 ) -> dict[str, Any]:
@@ -374,9 +424,13 @@ def resolve_model(
     resolved ``model_provider`` is always ``"openai"`` - the provider block
     only supplies connection options (base_url, api_key, timeouts, ...).
 
-    :param model_id: Model identifier exactly as declared under a provider's
-        ``models`` map (e.g. ``"qwen3.5:9b"``).  When ``None`` (or empty),
-        the first declared model is used as the default.
+    Both a bare declared id (``"qwen3.5:9b"``) and a config-qualified
+    ``"provider:model"`` id are accepted. The bare match wins; only when
+    none exists is the first colon treated as a provider separator, and
+    only when that provider declares the remainder as an exact model key.
+
+    :param model_id: Model id as declared, or ``provider:model``. When
+        ``None`` (or empty), the first declared model is used as the default.
     :param cfg: Optional config dict override (defaults to app settings).
     :return: Flat kwargs ready for a chat-model constructor.
     :raises KeyError: If *model_id* is not declared in any provider block.
@@ -385,15 +439,16 @@ def resolve_model(
     table = _iter_model_kwargs(providers)
 
     if model_id:
-        for (pname, mid), kwargs in table.items():
-            if mid == model_id or _is_prefixed(pname, mid, model_id):
-                display = kwargs.pop("_display_name", None)
-                return {
-                    "model": mid,
-                    "model_provider": "openai",
-                    "_provider": pname,
-                    "_display_name": display or f"{pname}: {mid}",
-                    **kwargs}
+        found = _find_declared(model_id, providers, table)
+        if found is not None:
+            pname, mid, kwargs = found
+            display = kwargs.pop("_display_name", None)
+            return {
+                "model": mid,
+                "model_provider": "openai",
+                "_provider": pname,
+                "_display_name": display or f"{pname}: {mid}",
+                **kwargs}
         known = ", ".join(sorted({mid for _, mid in table}))
         raise KeyError(
             f"Model '{model_id}' is not declared in any provider block. "
@@ -405,15 +460,16 @@ def resolve_model(
     # default and a turn default answer alike.
     chosen = resolve_default_model(cfg=cfg)["model"]
     if chosen:
-        for (pname, mid), kwargs in table.items():
-            if mid == chosen:
-                display = kwargs.pop("_display_name", None)
-                return {
-                    "model": mid,
-                    "model_provider": "openai",
-                    "_provider": pname,
-                    "_display_name": display or f"{pname}: {mid}",
-                    **kwargs}
+        found = _find_declared(chosen, providers, table)
+        if found is not None:
+            pname, mid, kwargs = found
+            display = kwargs.pop("_display_name", None)
+            return {
+                "model": mid,
+                "model_provider": "openai",
+                "_provider": pname,
+                "_display_name": display or f"{pname}: {mid}",
+                **kwargs}
     # Nothing configured at all: file order, after the warning above.
     for (pname, mid), kwargs in table.items():
         display = kwargs.pop("_display_name", None)
@@ -458,14 +514,14 @@ def provider_for_model(
         asked = str(resolve_default_model(cfg=cfg)["model"] or "")
     if not asked:
         asked = str(first_declared_model(cfg) or "")
-    for entry in list_models(cfg):
-        entry_model = str(entry.get("model") or "")
-        # Match the way `resolve_model` does - the bare config key and the
-        # `provider/model` spelling the UI displays are the same ask. An
-        # exact-key-only match answered the global provider for a prefixed
-        # id, which is the misattribution this function exists to prevent.
-        if entry_model == asked or asked.endswith(f"/{entry_model}"):
-            return str(entry.get("provider") or "")
+    # The same lookup as `resolve_model`: bare id first, then the UI's
+    # `provider/model` spelling, then a config-qualified `provider:model`
+    # id. A bare-suffix test misattributed a qualified id to whichever
+    # provider the global setting named, which is what this prevents.
+    providers = load_providers(cfg)
+    found = _find_declared(asked, providers, _iter_model_kwargs(providers))
+    if found is not None:
+        return found[0]
     # Undeclared: the configured provider, and nothing invented. An empty
     # answer is honest - a provider nobody declared is better than a name
     # this file made up, which is how a paid block came back as local.

@@ -251,6 +251,29 @@ class SessionView:
 _TEXT_SCAN_RECORDS = 25
 
 
+def conversation_has_unsettled_calls(messages: list[Any]) -> bool:
+    """True when any tool call in the history has no matching return.
+
+    The store's ``deferred_tool_requests`` slot only knows about parks the
+    current build stamped; a peer parked by an older build is invisible
+    there. Scanning the transcript itself lets the restore path treat the
+    two the same.
+    """
+    from pydantic_ai.messages import ToolCallPart, ToolReturnPart
+
+    called: set[str] = set()
+    returned: set[str] = set()
+    for message in messages:
+        for part in getattr(message, "parts", None) or []:
+            if isinstance(part, ToolCallPart):
+                call_id = str(getattr(part, "tool_call_id", "") or "")
+                if call_id:
+                    called.add(call_id)
+            elif isinstance(part, ToolReturnPart):
+                returned.add(str(getattr(part, "tool_call_id", "") or ""))
+    return bool(called - returned)
+
+
 def _message_text(message: Any) -> str:
     """One message's text, lowercased, for the history search.
 
@@ -388,21 +411,39 @@ class SessionStore:
     ) -> SessionSummary:
         """Commit a session's full message list (one CAS retry).
 
-        Replace-semantics: the list IS the conversation, and only the
-        tail it adds to the recorded chain is written.
+        Replace-semantics for the tail only: the list IS the recorded
+        conversation, and the longest prefix it shares with the recorded
+        chain is kept; the rest is appended. Compaction never rewrites
+        this store — the record holds the originals plus what the turns
+        added, and a shorter list is appended to the recorded chain,
+        never substituted for it.
 
+        :param summary: The session summary to persist.
+        :param messages: The conversation, as model messages.
         :raises ConversationConflict: When another writer moved the record
-            first — the caller retries from a fresh read.
             first — the caller retries from a fresh read.
         """
         record = await self._store.read_record(summary.id)
+        existing = (
+            await self._store.read_history(record.head_id)
+            if record is not None and record.head_id
+            else []
+        )
+        if len(messages) < len(existing):
+            # A turn that started from nothing would otherwise commit
+            # only its own fresh messages and erase the recorded chain:
+            # keep the record, append what the turn produced.
+            messages = [entry.message for entry in existing] + list(messages)
         now = datetime.now(UTC)
+        preserved = _extra_metadata(record)
         if record is None:
             record = ConversationRecord(
                 conversation_id=summary.id,
                 head_id=None,
                 title=summary.title,
-                metadata=_metadata_for(summary, len(messages), now),
+                metadata=_metadata_for(
+                    summary, len(messages), now, preserve=preserved
+                ),
                 updated_at=now,
             )
             expected = None
@@ -410,15 +451,12 @@ class SessionStore:
             record = dataclasses.replace(
                 record,
                 title=summary.title,
-                metadata=_metadata_for(summary, len(messages), now),
+                metadata=_metadata_for(
+                    summary, len(messages), now, preserve=preserved
+                ),
                 updated_at=now,
             )
             expected = str(record.revision)
-        existing = (
-            await self._store.read_history(record.head_id)
-            if record.head_id
-            else []
-        )
         tail = _tail_entries(existing, messages)
         record.head_id = (
             tail[-1].id if tail else (existing[-1].id if existing else None)
@@ -434,7 +472,9 @@ class SessionStore:
         # created with.
         details = {
             "title": summary.title,
-            "metadata": _metadata_for(summary, len(messages), now)}
+            "metadata": _metadata_for(
+                summary, len(messages), now, preserve=preserved
+            )}
         record = await self._store.write_details(
             summary.id, details, expected_revision=str(record.revision)
         )
@@ -461,6 +501,7 @@ class SessionStore:
             else 0,
             record.updated_at,
             subtitle=subtitle,
+            preserve=_extra_metadata(record),
         )
         written = await self._store.write_details(
             source.id,
@@ -539,7 +580,11 @@ class SessionStore:
             record,
             title=updated.title,
             metadata=_metadata_for(
-                updated, count, record.updated_at, subtitle=updated.subtitle
+                updated,
+                count,
+                record.updated_at,
+                subtitle=updated.subtitle,
+                preserve=_extra_metadata(record),
             ),
             updated_at=datetime.now(UTC),
         )
@@ -554,7 +599,11 @@ class SessionStore:
             {
                 "title": updated.title,
                 "metadata": _metadata_for(
-                    updated, count, record.updated_at, subtitle=updated.subtitle
+                    updated,
+                    count,
+                    record.updated_at,
+                    subtitle=updated.subtitle,
+                    preserve=_extra_metadata(record),
                 )},
             expected_revision=str(record.revision),
         )
@@ -622,6 +671,63 @@ class SessionStore:
                 "Conversation state save conflicted: %s", conversation_id
             )
 
+    async def save_working_history(
+        self, conversation_id: str, messages: list[Any]
+    ) -> bool:
+        """Carry the model's working view on the record's metadata.
+
+        The view is derived state: the recorded originals stay the
+        history. Written through the same CAS path as the rest of the
+        record's sidecar state; a lost race keeps the older view, which
+        only costs the next turn one extra compaction.
+
+        :param conversation_id: Session owning the view.
+        :param messages: The pass's post-compaction messages.
+        :return: True when the view was written.
+        """
+        from berg_agents.durable_management.working_history import (
+            WORKING_HISTORY_KEY,
+            dump,
+        )
+
+        record = await self._store.read_record(conversation_id)
+        if record is None:
+            return False
+        metadata = (
+            dict(record.metadata) if isinstance(record.metadata, dict) else {}
+        )
+        metadata[WORKING_HISTORY_KEY] = dump(messages)
+        record = dataclasses.replace(
+            record, metadata=metadata, updated_at=datetime.now(UTC)
+        )
+        try:
+            await self._store.write_record(
+                record, new_entries=(), expected_revision=str(record.revision)
+            )
+        except ConversationConflict:
+            logger.warning(
+                "Working history save conflicted: %s", conversation_id
+            )
+            return False
+        return True
+
+    async def working_history(self, conversation_id: str) -> list[Any] | None:
+        """Read the model's working view, or ``None`` to use the record.
+
+        :param conversation_id: Session whose view is wanted.
+        :return: Validated messages, or ``None`` when absent/unreadable.
+        """
+        from berg_agents.durable_management.working_history import (
+            WORKING_HISTORY_KEY,
+            load,
+        )
+
+        record = await self._store.read_record(conversation_id)
+        if record is None:
+            return None
+        metadata = record.metadata if isinstance(record.metadata, dict) else {}
+        return load(metadata.get(WORKING_HISTORY_KEY))
+
     async def stop_parked(
         self, conversation_id: str, detail: str
     ) -> dict[str, str] | None:
@@ -631,11 +737,15 @@ class SessionStore:
         the record, and the status endpoint reports them as waiting - a
         reload brings the cards back even though the user pressed Stop.
         This is the durable half of the Stop button: it clears the calls
-        the conversation is parked on and writes a ``stop`` marker next
-        to the record's other metadata, which the status route reports as
-        the cancelled outcome. The marker is not rebuilt by the next save
-        (turn writes reconstruct the metadata from its known keys), so it
-        never outlives the turn that follows the stop.
+        the conversation is parked on, clears any peer parks under it the
+        same way, and writes a ``stop`` marker next to the record's other
+        metadata, which the status route reports as the cancelled outcome.
+        The marker is not rebuilt by the next save (turn writes
+        reconstruct the metadata from its known keys), so it never
+        outlives the turn that follows the stop. Peer records get the
+        same marker, which does outlive the stop: a stopped peer's
+        transcript still names its unanswered call, and the durable
+        peer-park scan must not read that as a card waiting for the user.
 
         Two writes, park first: the calls live in the record blob and the
         marker in the metadata column, and no single call writes both. A
@@ -648,13 +758,16 @@ class SessionStore:
         :return: The recorded stop marker, or ``None`` when nothing is
             parked (or the stop could not be recorded).
         """
+        stop_marker = {"detail": detail, "at": datetime.now(UTC).isoformat()}
+        marker = None
         for attempt in range(_SAVE_ATTEMPTS):
             record = await self._store.read_record(conversation_id)
             if record is None:
-                return None
+                break
             if getattr(record, "deferred_tool_requests", None) is None:
-                # Nothing parked: stopping is a no-op and reports as one.
-                return None
+                # The parent is not parked itself; peer parks can still
+                # be cleared below.
+                break
             try:
                 cleared = dataclasses.replace(
                     record,
@@ -671,7 +784,7 @@ class SessionStore:
                     raise
                 await asyncio.sleep(_SAVE_BACKOFF_SECONDS * (attempt + 1))
                 continue
-            marker = {"detail": detail, "at": datetime.now(UTC).isoformat()}
+            marker = dict(stop_marker)
             metadata = (
                 dict(record.metadata)
                 if isinstance(record.metadata, dict)
@@ -688,9 +801,177 @@ class SessionStore:
                 logger.warning(
                     "stop marker for %s not written: %s", conversation_id, exc
                 )
-                return None
-            return marker
-        return None  # unreachable: the loop returns or raises
+            break
+        # Peers of a parked parent park on their own calls; a stop means
+        # none of them gets answered, so clear their parks too, and leave a
+        # stop marker on each record: a peer's transcript still names its
+        # unanswered call, and the durable scan must not read that as a
+        # park waiting for the user after the tree was explicitly stopped.
+        peers_cleared = 0
+        child_marker = json.dumps(stop_marker, sort_keys=True)
+        try:
+            for child in await child_runs(conversation_id):
+                child_id = child["conversation_id"]
+                try:
+                    await self.merge_metadata(child_id, {"stop": child_marker})
+                except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - one peer must not block the rest
+                    logger.warning(
+                        "peer stop marker skipped for %s: %s", child_id, exc
+                    )
+                try:
+                    if await self.clear_parked(child_id):
+                        peers_cleared += 1
+                except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - one peer must not block the rest
+                    logger.warning(
+                        "peer park clear skipped for %s: %s", child_id, exc
+                    )
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - advisory scan; the parent's own clear stands
+            logger.warning(
+                "peer park scan skipped for %s: %s", conversation_id, exc
+            )
+        if marker is None:
+            if peers_cleared:
+                return {
+                    "detail": detail,
+                    "at": datetime.now(UTC).isoformat(),
+                    "peers": peers_cleared}
+            return None
+        marker["peers"] = peers_cleared
+        return marker
+
+    async def merge_metadata(
+        self, conversation_id: str, mapping: dict[str, Any]
+    ) -> bool:
+        """Merge keys into the record's metadata, leaving the rest alone.
+
+        Shallow merge under one CAS: only the named keys are written, the
+        rest of the metadata survives. A peer's rebuild spec rides here
+        rather than in a new table.
+
+        :param conversation_id: The session to update.
+        :param mapping: Keys to set (or overwrite) in the metadata.
+        :return: Whether the write landed (False on repeated conflicts).
+        """
+        for attempt in range(_SAVE_ATTEMPTS):
+            record = await self._store.read_record(conversation_id)
+            if record is None:
+                return False
+            metadata = (
+                dict(record.metadata)
+                if isinstance(record.metadata, dict)
+                else {}
+            )
+            if all(
+                metadata.get(key) == value for key, value in mapping.items()
+            ):
+                return True
+            metadata.update(mapping)
+            try:
+                await self._store.write_details(
+                    conversation_id,
+                    {"metadata": metadata},
+                    expected_revision=str(record.revision),
+                )
+            except ConversationConflict:
+                if attempt == _SAVE_ATTEMPTS - 1:
+                    raise
+                await asyncio.sleep(_SAVE_BACKOFF_SECONDS * (attempt + 1))
+                continue
+            return True
+        return False
+
+    async def record_view(self, conversation_id: str) -> dict[str, Any] | None:
+        """A cheap view of a record's durable state, without its messages.
+
+        The status path reads this on every poll: the deferred requests and
+        the metadata (agent, rebuild spec, parked-peer linkage) are all it
+        needs, and a full transcript load would bury it.
+
+        :param conversation_id: The session to inspect.
+        :return: ``{"deferred": ..., "metadata": {...}}``, or ``None`` when
+            the record cannot be read.
+        """
+        try:
+            record = await self._store.read_record(conversation_id)
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a status read must not 500
+            logger.warning(
+                "record view skipped for %s: %s", conversation_id, exc
+            )
+            return None
+        if record is None:
+            return None
+        from berg_agents.durable_management.working_history import (
+            WORKING_HISTORY_KEY,
+        )
+
+        metadata = (
+            dict(record.metadata) if isinstance(record.metadata, dict) else {}
+        )
+        # The working view is a full message list: status polling must not
+        # copy it on every request. It has its own read path.
+        metadata.pop(WORKING_HISTORY_KEY, None)
+        return {
+            "deferred": getattr(record, "deferred_tool_requests", None),
+            "metadata": metadata}
+
+    async def clear_parked(self, conversation_id: str) -> bool:
+        """Clear one conversation's parked calls, leaving the rest alone.
+
+        The delegated peer of a stopped session parks on the same gate
+        the parent does; clearing only the parent would leave the peer
+        waiting on a decision nobody will come back to, so the stop
+        walks the tree and clears these too.
+
+        :param conversation_id: The session to unpark.
+        :return: Whether a park was cleared.
+        """
+        for attempt in range(_SAVE_ATTEMPTS):
+            record = await self._store.read_record(conversation_id)
+            if record is None or record.deferred_tool_requests is None:
+                return False
+            try:
+                cleared = dataclasses.replace(
+                    record,
+                    deferred_tool_requests=None,
+                    updated_at=datetime.now(UTC),
+                )
+                await self._store.write_record(
+                    cleared,
+                    new_entries=(),
+                    expected_revision=str(record.revision),
+                )
+            except ConversationConflict:
+                if attempt == _SAVE_ATTEMPTS - 1:
+                    raise
+                await asyncio.sleep(_SAVE_BACKOFF_SECONDS * (attempt + 1))
+                continue
+            return True
+        return False
+
+    async def parked_session_ids(self, limit: int = 20) -> list[str]:
+        """Sessions whose record still carries parked deferred calls.
+
+        Newest first, bounded by ``limit`` — the boot-time sweep looks at
+        recent parks, not the whole history.
+
+        :param limit: How many recent records to inspect.
+        :return: The session ids whose record holds parked calls.
+        """
+        try:
+            records = await self._store.read_records(limit=limit)
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - the sweep is advisory
+            logger.warning("parked session scan skipped: %s", exc)
+            return []
+        parked: list[str] = []
+        for record in records:
+            deferred = getattr(record, "deferred_tool_requests", None)
+            if deferred is None:
+                continue
+            calls = getattr(deferred, "approvals", None) or []
+            calls = list(calls) + list(getattr(deferred, "calls", None) or [])
+            if calls:
+                parked.append(str(record.conversation_id))
+        return parked
 
     async def stop_marker(self, conversation_id: str) -> dict[str, str] | None:
         """The stop marker recorded for a session, or ``None``.
@@ -725,22 +1006,47 @@ class SessionStore:
         return {"detail": str(marker.get("detail") or "stopped by user")}
 
 
+def _extra_metadata(record: Any) -> dict[str, Any]:
+    """The metadata keys berg's summary does not own, preserved on save.
+
+    Peers survive a rewrite: rebuild spec, final output. The stop marker
+    is the one deliberate exception — it is a one-turn notice, cleared by
+    the next save so the cancelled outcome does not outlive the turn that
+    follows the stop.
+    """
+    if record is None or not isinstance(record.metadata, dict):
+        return {}
+    owned = {
+        "subtitle",
+        "workspace",
+        "model",
+        "agent",
+        "agent_models",
+        "outcome",
+        "message_count",
+        "stop"}
+    return {k: v for k, v in record.metadata.items() if k not in owned}
+
+
 def _metadata_for(
     summary: SessionSummary,
     message_count: int,
     updated_at: datetime,
     *,
     subtitle: str | None = None,
+    preserve: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The record metadata berg's summary fields live in."""
-    return {
+    merged = dict(preserve) if preserve else {}
+    merged.update({
         "subtitle": summary.subtitle if subtitle is None else subtitle,
         "workspace": summary.workspace,
         "model": summary.model,
         "agent": summary.agent,
         "agent_models": dict(getattr(summary, "agent_models", {}) or {}),
         "outcome": summary.outcome,
-        "message_count": message_count}
+        "message_count": message_count})
+    return merged
 
 
 def _tail_entries(existing: list[Any], messages: list[Any]) -> list[Any]:
@@ -1066,6 +1372,71 @@ async def ensure_session(
     return summary
 
 
+async def child_runs(session_id: str) -> list[dict[str, str]]:
+    """Every run spawned (transitively) inside a session, oldest first.
+
+    Used to find parked peer runs under a session: the parent's pass
+    names its children through ``parent_run_id``. Depth-capped so a
+    pathological chain cannot walk the whole table.
+
+    :return: ``[{"conversation_id", "agent_name", "run_id", "parent_run_id"}]``
+    """
+    from berg_agents.durable_management import step_store
+
+    children: list[dict[str, str]] = []
+    seen: set[str] = set()
+    frontier = [session_id]
+    for _ in range(4):
+        next_frontier: list[str] = []
+        for current in frontier:
+            try:
+                own = await step_store.step_store().list_runs(
+                    conversation_id=current
+                )
+            except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - lineage is advisory
+                logger.info("child run scan skipped for %s: %s", current, exc)
+                continue
+            for run in own or []:
+                run_id = str(getattr(run, "run_id", "") or "")
+                if not run_id:
+                    continue
+                try:
+                    delegated = await step_store.step_store().list_runs(
+                        parent_run_id=run_id
+                    )
+                except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - lineage is advisory
+                    logger.info(
+                        "child run scan skipped for %s: %s", run_id, exc
+                    )
+                    continue
+                for child_run in delegated or []:
+                    child_id = str(getattr(child_run, "run_id", "") or "")
+                    conversation = str(
+                        getattr(child_run, "conversation_id", "") or ""
+                    )
+                    if not child_id or not conversation or child_id in seen:
+                        continue
+                    seen.add(child_id)
+                    children.append({
+                        "conversation_id": conversation,
+                        "agent_name": str(
+                            getattr(child_run, "agent_name", "") or ""
+                        ),
+                        "run_id": child_id,
+                        "parent_run_id": str(
+                            getattr(child_run, "parent_run_id", "") or ""
+                        ),
+                        "started_at": str(
+                            getattr(child_run, "started_at", "") or ""
+                        )})
+                    next_frontier.append(conversation)
+        frontier = next_frontier
+        if not frontier:
+            break
+    children.sort(key=lambda c: (c["started_at"], c["run_id"]))
+    return children
+
+
 async def record_turn(store: Any, session_id: str, messages: Any) -> Any | None:
     """Persist a completed turn's messages, retrying a write conflict.
 
@@ -1147,28 +1518,35 @@ async def record_turn(store: Any, session_id: str, messages: Any) -> Any | None:
 async def compact_session(
     store: Any, session_id: str, *, model: str, focus: str | None = None
 ) -> dict[str, Any]:
-    """Compact one session's stored history in place.
+    """Estimate what compaction would do; never rewrite the stored history.
 
-    The backend is stateless and the client re-sends the whole
-    transcript every turn, so shrinking the *stored* messages is what
-    actually carries: the adapter rebuilds context from the messages
-    this writes, not from a Conversation object. The caller must then
-    make the client reload the session, or the next turn re-sends the
-    long version and the compaction is undone.
+    Compaction is per model request: each request is sent compacted
+    against the model's window, and the recorded conversation keeps the
+    originals plus whatever turns added. The stored record is therefore
+    never rewritten by this function — the command only reports how far
+    past the target the session sits and how much a compaction would
+    reclaim, so the estimate is visible without mutating anything.
 
     :param store: Conversation store holding the session.
     :param session_id: Session to compact.
     :param model: Model id whose context window and tokenizer the
         strategy resolves against.
     :param focus: Optional instruction steering the summarizer.
-    :return: Dict with ``before``/``after`` message counts and the
-        compacted ``summary`` (None when there was nothing to do).
+    :return: Dict with ``before``/``after`` message counts, the token
+        estimates, and a ``note`` saying the history was left untouched.
     :raises LookupError: When the session does not exist.
     """
     saved = await store.get(conversation_id=session_id)  # LookupError → 404
     messages = list(saved.messages)
     if not messages:
-        return {"before": 0, "after": 0, "summary": saved.summary}
+        return {
+            "before": 0,
+            "after": 0,
+            "summary": saved.summary,
+            "tokens_before": 0,
+            "tokens_after": 0,
+            "persisted": False,
+            "note": "nothing to compact"}
 
     from berg_agents.capabilities.context_capabilities import build_compaction
     from pydantic_ai_harness.compaction import compact_now
@@ -1178,48 +1556,27 @@ async def compact_session(
         raise RuntimeError("compaction strategy unavailable")
     tokens_before = _estimate_tokens(messages, model)
     compacted = await compact_now(strategy, messages, model=model, focus=focus)
-    if list(compacted) == messages:
-        # The strategy declined (history already under target): report
-        # honestly rather than claiming a compaction that did nothing.
-        return {
-            "before": len(messages),
-            "after": len(messages),
-            "summary": saved.summary,
-            "tokens_before": tokens_before,
-            "tokens_after": tokens_before}
-
-    for _ in range(2):
-        try:
-            await store.save(summary=saved.summary, messages=compacted)
-            break
-        except ConversationConflict:
-            logger.warning("Compact write conflict, retrying: %s", session_id)
-            try:
-                saved = await store.get(conversation_id=session_id)
-            except LookupError:
-                return {"before": len(messages), "after": len(messages)}
-    else:  # pragma: no cover - conflict twice is a busy writer
-        logger.warning("Compact gave up after conflict: %s", session_id)
-        return {"before": len(messages), "after": len(messages)}
-
-    # `store.save` returns the summary, not the stored record, so read
-    # the persisted messages back rather than trusting a local value.
-    after = len(list((await store.get(conversation_id=session_id)).messages))
-    tokens_after = _estimate_tokens(compacted, model)
+    tokens_after = _estimate_tokens(list(compacted), model)
     logger.info(
-        "Session %s compacted %d → %d messages (~%s → ~%s tokens)",
+        "Session %s compaction estimate %d → %d messages (~%s → ~%s tokens); "
+        "history left untouched",
         session_id,
         len(messages),
-        after,
+        len(compacted),
         tokens_before,
         tokens_after,
     )
     return {
         "before": len(messages),
-        "after": after,
+        "after": len(compacted),
         "summary": saved.summary,
         "tokens_before": tokens_before,
-        "tokens_after": tokens_after}
+        "tokens_after": tokens_after,
+        "persisted": False,
+        "note": (
+            "history is never rewritten; compaction is applied to each "
+            "model request, not to the record"
+        )}
 
 
 def _estimate_tokens(messages: Any, model: str = "") -> int:
