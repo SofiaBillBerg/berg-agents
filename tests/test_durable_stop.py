@@ -20,7 +20,10 @@ behind instead.
 from __future__ import annotations
 
 import dataclasses
+from collections.abc import Iterable
+from datetime import UTC, datetime
 import json
+from typing import Any
 
 import pytest
 from pydantic_ai.conversation_store import (
@@ -33,11 +36,10 @@ from berg_agents.durable_management import conversation_store
 from berg_agents.durable_management.conversation_store import (
     SessionStore,
     SessionSummary,
-    _metadata_for,
 )
 
 
-def _parked_record(**overrides):
+def _parked_record(**overrides: Any) -> ConversationRecord:
     call = ToolCallPart(
         tool_name="write_file",
         args={"path": "probe.txt", "content": "x"},
@@ -64,18 +66,27 @@ def _parked_record(**overrides):
 class FakeRawStore:
     """The harness store's CAS behavior, in memory."""
 
-    def __init__(self, record=None) -> None:
+    def __init__(self, record: ConversationRecord | None = None) -> None:
+        """Hold one record in memory, CAS-checked on write."""
         self.record = record
         self.write_calls = 0
         self.details_writes: list[dict] = []
         self.forced_conflicts = 0
 
-    async def read_record(self, conversation_id):
+    async def read_record(
+        self, conversation_id: str
+    ) -> ConversationRecord | None:
+        """Return the held record, or None when it was never written."""
         return self.record
 
     async def write_record(
-        self, record, *, new_entries=(), expected_revision=None
-    ):
+        self,
+        record: ConversationRecord,
+        *,
+        new_entries: Iterable[Any] = (),
+        expected_revision: str | None = None,
+    ) -> None:
+        """Write the record; CAS on the revision when one is expected."""
         if self.forced_conflicts:
             self.forced_conflicts -= 1
             raise ConversationConflict(record.conversation_id)
@@ -89,8 +100,14 @@ class FakeRawStore:
         self.write_calls += 1
 
     async def write_details(
-        self, conversation_id, details, *, expected_revision, expected=None
-    ):
+        self,
+        conversation_id: str,
+        details: dict[str, Any],
+        *,
+        expected_revision: str,
+        expected: dict[str, Any] | None = None,
+    ) -> ConversationRecord:
+        """Apply the details' metadata to the held record."""
         if self.record is None:
             raise LookupError(conversation_id)
         if str(self.record.revision) != str(expected_revision):
@@ -102,11 +119,13 @@ class FakeRawStore:
         return self.record
 
 
-def _store(record):
+def _store(record: ConversationRecord) -> SessionStore:
+    """A session store over the in-memory raw store."""
     return SessionStore(FakeRawStore(record))
 
 
 async def test_stop_parked_clears_park_and_marks() -> None:
+    """A parked record is unparked and marked; other metadata survives."""
     raw = FakeRawStore(_parked_record())
     store = SessionStore(raw)
 
@@ -123,6 +142,7 @@ async def test_stop_parked_clears_park_and_marks() -> None:
 
 
 async def test_stop_parked_without_park_is_a_noop() -> None:
+    """A record with no park is left alone and reports no stop."""
     record = _parked_record(deferred_tool_requests=None)
     raw = FakeRawStore(record)
     store = SessionStore(raw)
@@ -136,11 +156,13 @@ async def test_stop_parked_without_park_is_a_noop() -> None:
 
 
 async def test_stop_parked_missing_record_is_none() -> None:
+    """A missing record yields no marker rather than an error."""
     store = SessionStore(FakeRawStore(None))
     assert await store.stop_parked("nope", "stopped by user") is None
 
 
 async def test_stop_parked_retries_a_write_conflict() -> None:
+    """A conflicted write is retried until the park clears."""
     raw = FakeRawStore(_parked_record())
     raw.forced_conflicts = 1
     store = SessionStore(raw)
@@ -152,6 +174,7 @@ async def test_stop_parked_retries_a_write_conflict() -> None:
 
 
 async def test_stop_parked_conflict_exhaustion_raises() -> None:
+    """A conflicted write that never lands propagates the conflict."""
     raw = FakeRawStore(_parked_record())
     raw.forced_conflicts = 99
     store = SessionStore(raw)
@@ -161,6 +184,7 @@ async def test_stop_parked_conflict_exhaustion_raises() -> None:
 
 
 async def test_stop_marker_roundtrip_and_garbage() -> None:
+    """A stored marker reads back; a malformed one reads as absent."""
     raw = FakeRawStore(_parked_record())
     store = SessionStore(raw)
     await store.stop_parked("s1__berg-agents", "stopped by user")
@@ -173,13 +197,14 @@ async def test_stop_marker_roundtrip_and_garbage() -> None:
 
 
 async def test_stop_marker_absent() -> None:
+    """A record that never stopped reports no marker."""
     store = SessionStore(
         FakeRawStore(_parked_record(deferred_tool_requests=None))
     )
     assert await store.stop_marker("s1__berg-agents") is None
 
 
-def test_metadata_rebuild_drops_the_stop_marker() -> None:
+async def test_metadata_rebuild_drops_the_stop_marker() -> None:
     """The marker must not outlive the next turn's save.
 
     ``save`` rebuilds metadata from the keys berg owns; the ``stop``
@@ -192,23 +217,33 @@ def test_metadata_rebuild_drops_the_stop_marker() -> None:
         title="t",
         subtitle="s",
         workspace="w",
-        updated_at=__import__("datetime").datetime.now(
-            __import__("datetime").UTC
-        ),
+        updated_at=datetime.now(UTC),
         message_count=1,
         model="m",
         outcome="",
         revision="r",
     )
-    meta = _metadata_for(summary, 1, summary.updated_at)
-    assert "stop" not in meta
+    record = _parked_record(
+        metadata={
+            **_parked_record().metadata,
+            "stop": '{"detail": "stopped by user", "at": "2026-12-14T00:00:00+00:00"}'}
+    )
+    raw = FakeRawStore(record)
+    store = SessionStore(raw)
+
+    await store.save(summary=summary, messages=[])
+
+    assert "stop" not in raw.details_writes[-1]["metadata"]
+    assert "stop" not in (raw.record.metadata or {})
 
 
-async def test_durable_stop_status_shape(monkeypatch) -> None:
+async def test_durable_stop_status_shape(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """The status payload matches a live stop's settled shape."""
 
     class _StubStore:
-        async def stop_marker(self, session_id):
+        async def stop_marker(self, session_id: str) -> dict[str, str] | None:
             return {"detail": "stopped by user"}
 
     monkeypatch.setattr(
@@ -226,9 +261,13 @@ async def test_durable_stop_status_shape(monkeypatch) -> None:
         "success": False}
 
 
-async def test_durable_stop_status_absent(monkeypatch) -> None:
+async def test_durable_stop_status_absent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A session that never stopped reports no durable stop status."""
+
     class _StubStore:
-        async def stop_marker(self, session_id):
+        async def stop_marker(self, session_id: str) -> dict[str, str] | None:
             return None
 
     monkeypatch.setattr(
