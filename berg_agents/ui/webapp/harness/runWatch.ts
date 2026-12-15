@@ -380,11 +380,11 @@ export function useRunWatch(deps: UseRunWatchDeps): RunWatch {
       } catch {
         // Backend unreachable - the next watch retries.
       }
-      // Every non-live path (idle, settled, unreadable status) re-arms:
-      // the watch is exactly the mechanism that notices a run opened
-      // in another tab, and one that stops when no run is live never
-      // starts following.
-      if (!cancelled) {
+      // Only re-arm while something is unaccounted for: a run being
+      // followed, or one this tab started that has not settled yet. An
+      // idle settled session polls nothing — the SSE stream carries
+      // live transitions now.
+      if (!cancelled && (isFollowingRef.current || startedRunRef.current)) {
         timer = setTimeout(
           () => void watch(),
           sawLive ? FOLLOW_POLL_LIVE_MS : FOLLOW_POLL_IDLE_MS,
@@ -392,9 +392,17 @@ export function useRunWatch(deps: UseRunWatchDeps): RunWatch {
       }
     };
     void watch();
+    // Coming back to the tab is the one moment the server's news is
+    // worth a check even when nothing was following: a run may have
+    // started and settled while the tab was parked.
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void watch();
+    };
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       cancelled = true;
       clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisible);
     };
   }, [
     sessionId,

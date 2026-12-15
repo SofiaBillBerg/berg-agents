@@ -105,7 +105,6 @@ export function useSlashCommands(deps: UseSlashCommandsDeps): SlashCommands {
     sendMessage,
     clearMessages,
     sessionId,
-    openSession,
     messages,
     approvalBatch,
     respondToAllApprovals} = deps;
@@ -344,10 +343,11 @@ export function useSlashCommands(deps: UseSlashCommandsDeps): SlashCommands {
       }
 
       // -----------------------------------------------------------------
-      // /compact [optional focus] — shrink this session's history.
-      // The client owns the transcript (every turn re-sends it), so
-      // compaction has to end in a reload or the next turn undoes it.
-      // -----------------------------------------------------------------
+      // /compact [optional focus] — report what compaction would do.
+      // Compaction is applied per model request against the model's
+      // window; the stored history is never rewritten, so there is
+      // nothing to reload and nothing to undo.
+      // ---------------------------------------------------------------
       if (cmdLower === "compact") {
         const session = sessionId;
         if (!session) {
@@ -366,17 +366,13 @@ export function useSlashCommands(deps: UseSlashCommandsDeps): SlashCommands {
             return { handled: true, card: `❌ /compact failed: ${err}` };
           }
           const data = await res.json();
-          // Reload from the server so the client's copy matches
-          // what was just stored. Without this the next turn
-          // re-sends the full history and undoes the compaction.
-          await openSession(session);
-          const saved =
+          const estimate =
             data.tokens_before && data.tokens_after
               ? `\n~${Math.round(data.tokens_before / 1000)}k → ~${Math.round(data.tokens_after / 1000)}k tokens`
               : "";
           return {
             handled: true,
-            card: `/compact\n${data.before} → ${data.after} messages${saved}`};
+            card: `/compact\nhistory untouched (${data.before} messages); compaction applies per request.${estimate}`};
         } catch (e) {
           console.error(e);
           return { handled: true, card: `❌ /compact failed: ${e}` };
@@ -439,9 +435,9 @@ export function useSlashCommands(deps: UseSlashCommandsDeps): SlashCommands {
     // Every value this callback reads must be listed, or a command keeps
     // using the one it closed over: `/compact` takes `sessionId`, so after
     // a session switch an unlisted id would compact the WRONG session.
-    // `sendMessage` and `openSession` are plain async functions whose
-    // identity moves each render; listing them only makes this callback
-    // re-derive, which costs nothing — no effect depends on it.
+    // `sendMessage` is a plain async function whose identity moves each
+    // render; listing it only makes this callback re-derive, which costs
+    // nothing — no effect depends on it.
     [
       agents,
       apiBase,
@@ -449,7 +445,6 @@ export function useSlashCommands(deps: UseSlashCommandsDeps): SlashCommands {
       clearMessages,
       executeTool,
       messages,
-      openSession,
       routerStats,
       sendMessage,
       sessionId],

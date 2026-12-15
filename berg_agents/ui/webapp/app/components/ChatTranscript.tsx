@@ -42,7 +42,7 @@
 import type { ChatMessage } from "@/harness";
 
 import React, { useRef, useState } from "react";
-import { RiPauseCircleLine } from "@remixicon/react";
+import { RiArchive2Line, RiPauseCircleLine } from "@remixicon/react";
 import { math } from "@streamdown/math";
 
 import { ToolCard } from "./ToolCard";
@@ -69,6 +69,17 @@ export interface ChatTranscriptProps {
   onAnswerApproval?: (callId: string, approved: boolean) => void;
   /** The session whose run tree carries the pending gates. */
   sessionId?: string;
+  /**
+   * The derived model view for this session, when one is stored. The
+   * authoritative history is still recorded and rendered in full; this
+   * only says that the next request uses a shorter working view.
+   */
+  workingHistory?: {
+    present: boolean;
+    working_messages: number;
+    authoritative_messages: number;
+    compacted: boolean;
+  } | null;
   /** Optional tool results to display as collapsible cards */
   toolResults?: ToolResult[];
 }
@@ -98,7 +109,8 @@ export function ChatTranscript({
   onExport,
   toolResults,
   onAnswerApproval,
-  sessionId}: ChatTranscriptProps) {
+  sessionId,
+  workingHistory}: ChatTranscriptProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
 
   // Follow the live edge only while the reader is AT it.
@@ -150,6 +162,24 @@ export function ChatTranscript({
 
   return (
     <>
+      {workingHistory?.present && workingHistory.compacted ? (
+        <div
+          className="mb-2 flex shrink-0 items-center gap-2 rounded-md border border-border/60 bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground"
+          role="note"
+        >
+          <RiArchive2Line aria-hidden className="size-4 shrink-0" />
+          <span>
+            <span className="font-medium text-foreground">
+              Compacted for the model: {workingHistory.working_messages} of{" "}
+              {workingHistory.authoritative_messages} recorded messages in its
+              working view
+            </span>
+            {" · "}
+            an earlier stretch is carried as a summary; your full history is
+            still here and still searchable.
+          </span>
+        </div>
+      ) : null}
       <Card className="mb-2 flex min-h-0 flex-1 flex-col">
         <CardContent className="flex min-h-0 flex-1 flex-col p-1.5">
           {/* Auto-scroll toggle - stays with the transcript so the user can

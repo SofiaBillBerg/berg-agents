@@ -705,3 +705,45 @@ export function createHitlResponders(deps: HitlResponderDeps): HitlResponders {
     respondToQuestion,
     declineAllQuestions};
 }
+
+/** Expire approvals the server no longer holds.
+ *
+ * Rewriting an outstanding approval to a terminal state is what keeps a
+ * dead park from masquerading as a live card. Used when the session
+ * demonstrably holds nothing waiting (restored page, stopped turn, 409
+ * from the answer route): the user is done deciding, so every
+ * unanswered approval part becomes an inert ``output-denied`` record,
+ * the same shape a restore produces for a dead run. Answers already
+ * given are left alone.
+ *
+ * @param messages - The messages to rewrite, in place-by-reference.
+ * @returns The input unchanged (same reference) when nothing expired.
+ */
+export function expireStaleApprovals(
+  messages: readonly UIMessage[],
+): UIMessage[] {
+  let changed = false;
+  const next = messages.map((m) => {
+    if (m.role !== "assistant" || !Array.isArray(m.parts)) return m;
+    let touched = false;
+    const parts = (m.parts as unknown as Array<Record<string, unknown>>).map(
+      (p) => {
+        if (typeof p !== "object" || p === null) return p;
+        const state = p.state as string | undefined;
+        if (
+          state !== "approval-requested" &&
+          !(state === "approval-responded" && p.output === undefined)
+        ) {
+          return p;
+        }
+        const { approval: _dropped, ...rest } = p as Record<string, unknown>;
+        touched = true;
+        return { ...rest, state: "output-denied" };
+      },
+    );
+    if (!touched) return m;
+    changed = true;
+    return { ...m, parts } as unknown as UIMessage;
+  });
+  return changed ? next : (messages as UIMessage[]);
+}

@@ -85,10 +85,10 @@ export function TodoSurface({
   onClose,
   className,
   style}: SurfaceProps) {
-  // One reader for the list: SWR owns the fetch, the 15s poll and the
-  // revalidation an agent's plan-tool call triggers through refreshKey.
-  // refreshKey is part of the KEY, not an effect dependency, so a bump
-  // re-reads without a second state machine beside the data.
+  // One reader for the list: SWR owns the fetch, the refreshKey and
+  // focus do the revalidating. The 15s poll used to exist before the
+  // tool-call refresh wiring; agent edits land through refreshKey,
+  // so the timer only burned requests.
   const {
     data,
     error: loadError,
@@ -96,7 +96,7 @@ export function TodoSurface({
     mutate} = useSWR(
     ["plan-todos", refreshKey],
     async () => parseTodoItems(await callTool("list_todo_items")),
-    { refreshInterval: 15000, keepPreviousData: true },
+    { revalidateOnFocus: true, keepPreviousData: true },
   );
   const todos = data ?? [];
   const [filter, setFilter] = useState<TodoFilter>("all");

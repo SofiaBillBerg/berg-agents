@@ -44,6 +44,7 @@ import {
   SidebarSeparator,
   SidebarTrigger} from "@/components/ui/sidebar.tsx";
 import { API_BASE } from "@/envConfig";
+import { useLiveSessions } from "@/harness";
 
 /** One session as the server reports it. */
 interface ServerSession {
@@ -63,50 +64,11 @@ const fetchSessions = async (url: string) => {
   return (await resp.json()).sessions as ServerSession[];
 };
 
-/** Revalidate on focus and every few seconds: a session that starts working
- *  should appear as live without the user reloading the page. */
+/** Revalidate on focus and on any live-set change; no fixed timer —
+ * a session that starts working announces it over the shared
+ * /api/chat/live stream, and the list re-reads when that flips. */
 const CATALOG_SWR_OPTIONS = {
-  revalidateOnFocus: true,
-  refreshInterval: 5000} as const;
-
-/**
- * Which sessions are running right now.
- *
- * One SSE subscription for the whole sidebar; the server pushes the full
- * id set on connect and after every change, so a reconnect resyncs without
- * any catch-up logic. No per-session polling: a peer working in its own
- * session lights up the moment its run starts and clears when it ends. A
- * session absent from the set is simply idle - a run that ended is not an
- * error here.
- */
-function useLiveSessions(): Set<string> {
-  const [live, setLive] = React.useState<Set<string>>(() => new Set());
-  React.useEffect(() => {
-    const source = new EventSource(`${API_BASE}/api/chat/live`);
-    const onMessage = (event: MessageEvent) => {
-      try {
-        const payload = JSON.parse(event.data as string) as {
-          live?: unknown;
-        };
-        const ids = Array.isArray(payload.live)
-          ? payload.live.filter((x): x is string => typeof x === "string")
-          : [];
-        setLive(new Set(ids));
-      } catch {
-        // A malformed frame is not worth tearing down the stream for;
-        // the next frame resyncs the set.
-      }
-    };
-    source.addEventListener("message", onMessage);
-    // onerror is left alone on purpose: EventSource reconnects on its own,
-    // and every (re)connect is answered with the current set.
-    return () => {
-      source.removeEventListener("message", onMessage);
-      source.close();
-    };
-  }, []);
-  return live;
-}
+  revalidateOnFocus: true} as const;
 
 /**
  * What a row shows: the session's own title once it has been renamed, and
@@ -164,7 +126,10 @@ interface SessionRun {
  * @param sessionId - The session to read, or null to read nothing.
  * @returns Its runs, empty until the request answers.
  */
-function useSessionRuns(sessionId: string | null): SessionRun[] {
+function useSessionRuns(
+  sessionId: string | null,
+  active: boolean,
+): SessionRun[] {
   const key = sessionId
     ? `${API_BASE}/api/sessions/${encodeURIComponent(sessionId)}/runs`
     : null;
@@ -175,7 +140,9 @@ function useSessionRuns(sessionId: string | null): SessionRun[] {
       if (!resp.ok) return { runs: [] };
       return resp.json();
     },
-    { refreshInterval: 5000 },
+    // Poll only while the session is actually running; idle sessions
+    // load once and wait for the live-set flip or a focus to revalidate.
+    { refreshInterval: active ? 4000 : 0, revalidateOnFocus: true },
   );
   return data?.runs ?? [];
 }
@@ -246,10 +213,26 @@ export default function SessionSidebar({
     [onWidthChange, width],
   );
 
-  const live = useLiveSessions();
-  const runs = useSessionRuns(sessionId);
+  const { live, waiting } = useLiveSessions();
+  const sessionActive =
+    sessionId !== null && (live.has(sessionId) || waiting.has(sessionId));
+  const runs = useSessionRuns(sessionId, sessionActive);
   const [renamingId, setRenamingId] = React.useState<string | null>(null);
   const [draft, setDraft] = React.useState("");
+  // A session that starts (or stops) working reorders the list by
+  // updated_at; re-read when the live set actually changes, not on a
+  // timer.
+  const liveKey = React.useMemo(
+    () => [...live, ...waiting].sort().join("|"),
+    [live, waiting],
+  );
+  const previousLiveKey = React.useRef(liveKey);
+  React.useEffect(() => {
+    if (previousLiveKey.current !== liveKey) {
+      previousLiveKey.current = liveKey;
+      void mutate();
+    }
+  }, [liveKey, mutate]);
 
   /** Rename in place: the row's own title, sent to the session's record. */
   const commitRename = React.useCallback(
@@ -301,7 +284,8 @@ export default function SessionSidebar({
               <SidebarMenu>
                 {sessions.map((session) => {
                   const active = session.id === sessionId;
-                  const isLive = live.has(session.id);
+                  const isWaiting = waiting.has(session.id);
+                  const isLive = !isWaiting && live.has(session.id);
                   const renaming = renamingId === session.id;
                   return (
                     <SidebarMenuItem key={session.id}>
@@ -337,15 +321,20 @@ export default function SessionSidebar({
                       ) : (
                         <SidebarMenuButton
                           isActive={active}
-                          tooltip={`${rowLabel(session)}\n${session.id}${isLive ? "\nRunning now" : ""}`}
+                          tooltip={`${rowLabel(session)}\n${session.id}${isWaiting ? "\nWaiting on you" : isLive ? "\nRunning now" : "\nReady"}`}
                           onClick={() => onOpen(session.id)}
                         >
-                          {/* Live marker: a session that is working right now
-                            is the one worth opening, and nothing on screen
-                            said so. */}
+                          {/* Live marker: waiting (needs the user) beats
+                            working beats resting. */}
                           <span
-                            aria-label={isLive ? "Running now" : "Idle"}
-                            className={`size-1.5 shrink-0 rounded-full ${isLive ? "bg-success" : "bg-muted-foreground/40"}`}
+                            aria-label={
+                              isWaiting
+                                ? "Waiting on you"
+                                : isLive
+                                  ? "Running now"
+                                  : "Ready"
+                            }
+                            className={`size-1.5 shrink-0 rounded-full ${isWaiting ? "bg-warning" : isLive ? "bg-success" : "bg-muted-foreground/40"}`}
                             role="status"
                           />
                           <span className="min-w-0 flex-1 truncate text-left">

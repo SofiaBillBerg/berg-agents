@@ -109,25 +109,17 @@ export const CATALOG_KEYS = {
   tools: `${API_BASE}/api/tools`} as const;
 
 /**
- * How often a catalog is re-read on its own, in ms.
- *
- * A catalog is not only changed through the UI: a plugin file is edited
- * on disk, an agent's definition is saved, a new tool registers. Nothing
- * posts an event when that happens, so without a poll the browser keeps
- * serving the list it read at mount until someone reloads. Polling is
- * what closes that gap — the endpoints are cheap, local reads.
- */
-export const CATALOG_REFRESH_MS = 15_000;
-
-/**
- * Shared SWR options for every catalog reader: re-poll on the interval,
- * and keep the last good list visible while a re-poll fails (the fetchers
- * throw, so SWR records the error without dropping `data`). Pass this as
- * the third `useSWR` argument so the cadence lives in one place instead
- * of being restated — and drift — at each call site.
+ * Shared SWR options for every catalog reader: revalidate on focus and
+ * on explicit mutation (a plugin toggled, an agent activated, the
+ * catalogs are invalidated together), and keep the last good list
+ * visible while a revalidation fails (the fetchers throw, so SWR records
+ * the error without dropping `data`). These catalogs change only when a
+ * human flips something, so polling them on a timer only produced noise
+ * — a file edit on disk is picked up on the next focus, which is the
+ * honest trade for zero background requests.
  */
 export const CATALOG_SWR_OPTIONS = {
-  refreshInterval: CATALOG_REFRESH_MS,
+  revalidateOnFocus: true,
   keepPreviousData: true} as const;
 
 /**

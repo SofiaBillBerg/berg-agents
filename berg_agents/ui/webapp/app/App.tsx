@@ -78,7 +78,7 @@ import { Switch } from "@/components/ui/switch.tsx";
 import { Tooltip, TooltipTrigger } from "@/components/ui/tooltip.tsx";
 import { buildExportMarkdown } from "@/utils/utils";
 import { API_BASE } from "@/envConfig";
-import { useAISDKChat } from "@/harness";
+import { useAISDKChat, useLiveSessions } from "@/harness";
 
 // Import KaTeX styles for math rendering
 import "katex/dist/katex.min.css";
@@ -148,6 +148,7 @@ function ChatContent() {
     stop,
     clearMessages,
     restoreMessages,
+    workingHistory,
     steer,
     pendingSteering,
     approvalBatch,
@@ -188,6 +189,11 @@ function ChatContent() {
   useEffect(() => {
     setRuntimeSessionId(aiChat.sessionId ?? "");
   }, [aiChat.sessionId]);
+
+  // Waiting is a property of the session, not of this client's stream:
+  // a park that survived a backend restart belongs to no live run, so
+  // the chip reads the pushed waiting set like the sidebar does.
+  const { waiting: waitingSessions } = useLiveSessions();
 
   // Commands for the slash-autocomplete palette
   // Memoised on the catalog, because the palette's key handler reads it
@@ -429,8 +435,11 @@ function ChatContent() {
   // dismissed dialog never loses the information.
 
   // -------------------------------------------------------------------------
-  // Status determination (error / streaming / idle)
+  // Status determination (error / streaming / waiting / idle)
   // -------------------------------------------------------------------------
+  const sessionIdNow = sessionId ?? "";
+  const sessionWaiting =
+    sessionIdNow !== "" && waitingSessions.has(sessionIdNow);
   const statusInfo = chatError
     ? { label: "Error", color: "var(--berg-status-error)", pulse: false }
     : isStreaming
@@ -438,7 +447,12 @@ function ChatContent() {
           label: "Thinking...",
           color: "var(--berg-status-info)",
           pulse: true}
-      : { label: "Idle", color: "var(--berg-muted)", pulse: false };
+      : sessionWaiting
+        ? {
+            label: "Waiting on you",
+            color: "var(--berg-status-warn)",
+            pulse: true}
+        : { label: "Ready", color: "var(--berg-muted)", pulse: false };
 
   return (
     <LazyComponentErrorBoundary componentName="Chat">
@@ -933,6 +947,7 @@ function ChatContent() {
                       sessionId={sessionId ?? undefined}
                       toolResults={toolResults}
                       transcript={transcriptWithAnswers}
+                      workingHistory={workingHistory}
                       onAnswerApproval={respondToApproval}
                     />
                   </div>
@@ -1024,6 +1039,7 @@ function ChatContent() {
                   sessionId={sessionId ?? undefined}
                   toolResults={toolResults}
                   transcript={transcriptWithAnswers}
+                  workingHistory={workingHistory}
                   onAnswerApproval={respondToApproval}
                 />
               )}

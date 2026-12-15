@@ -153,7 +153,26 @@ export function useSurfaces(deps: UseSurfacesDeps): SurfaceMachine {
         ui: p.ui as Record<string, unknown> | null,
         tools: Array.isArray(p.tools) ? (p.tools as string[]) : []});
     }
-    return found;
+    // One button per panel: berg ships Todos natively, and the legacy
+    // shared-todo plugin declares the same panel from its own bundle,
+    // which would render a second, identical "Todos" button. Native
+    // entries were pushed first, so they win a label collision.
+    const seen = new Set<string>();
+    return found.filter((entry) => {
+      const label = String(
+        (entry.ui as { label?: unknown } | null)?.label ?? entry.id,
+      )
+        .trim()
+        .toLowerCase();
+      if (seen.has(label)) {
+        console.info(
+          `surface "${entry.id}" hidden: duplicates a shipped surface`,
+        );
+        return false;
+      }
+      seen.add(label);
+      return true;
+    });
   }, [plans, plugins]);
 
   const activeSurface = surfaces.find((s) => s.id === sideSurfaceId);

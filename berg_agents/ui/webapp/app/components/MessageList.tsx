@@ -44,6 +44,7 @@ import useSWR from "swr";
 
 import { MarkdownRenderer } from "./MarkdownRenderer.tsx";
 
+import { useLiveSessions } from "@/harness";
 import { API_BASE } from "@/envConfig";
 import { Button } from "@/components/ui/button";
 import {
@@ -478,18 +479,28 @@ type RunTree = {
  * @param sessionId - The session whose tree is read.
  * @param onAnswerApproval - Answers the call through the run's own batch.
  */
+function useRunTreeActive(sessionId: string | undefined): boolean {
+  const { live, waiting } = useLiveSessions();
+  return !!sessionId && (live.has(sessionId) || waiting.has(sessionId));
+}
+
 function PendingGates({
   sessionId,
   onAnswerApproval}: {
   sessionId?: string;
   onAnswerApproval?: (callId: string, approved: boolean) => void;
 }) {
+  const active = useRunTreeActive(sessionId);
   const { data } = useSWR<RunTree>(
     sessionId
       ? `${API_BASE}/api/sessions/${encodeURIComponent(sessionId)}/runs`
       : null,
     (url: string) => fetch(url).then((r) => (r.ok ? r.json() : null)),
-    { refreshInterval: 4000 },
+    // Poll only while the session is doing something; idle sessions
+    // fetch once on mount and revalidate on focus.
+    {
+      refreshInterval: active ? 4000 : 0,
+      revalidateOnFocus: true},
   );
   // Only the calls the HITL strip cannot answer: the tree's top-level
   // pending list is THIS session's own, which that strip already renders
@@ -536,12 +547,17 @@ function PendingGates({
 }
 
 function useRunTree(sessionId: string | undefined): RunTree | null {
+  const active = useRunTreeActive(sessionId);
   const { data } = useSWR<RunTree | null>(
     sessionId
       ? `${API_BASE}/api/sessions/${encodeURIComponent(sessionId)}/runs`
       : null,
     (url: string) => fetch(url).then((r) => (r.ok ? r.json() : null)),
-    { refreshInterval: 4000 },
+    // Same deal as the gate panel: fetch once, then only while the
+    // session is live or parked.
+    {
+      refreshInterval: active ? 4000 : 0,
+      revalidateOnFocus: true},
   );
   return data ?? null;
 }

@@ -55,7 +55,20 @@ export interface UseServerSessionsDeps {
 }
 
 /** The session handle and the four ways it changes. */
+export interface WorkingHistoryInfo {
+  /** A derived model view is stored for this session. */
+  present: boolean;
+  /** Messages the model sees on its next request. */
+  working_messages: number;
+  /** Authoritative recorded messages, never shortened by compaction. */
+  authoritative_messages: number;
+  /** The stored view is shorter than the recorded history. */
+  compacted: boolean;
+}
+
 export interface ServerSessions {
+  /** The derived model view for the open session, when one is stored. */
+  workingHistory: WorkingHistoryInfo | null;
   /** Active server-side session id, or null before one is adopted. */
   sessionId: string | null;
   /** Active session title for the chrome row. */
@@ -70,6 +83,7 @@ export interface ServerSessions {
   restoreMessages: (
     msgs: unknown[],
     sessionId?: string | null,
+    workingHistory?: WorkingHistoryInfo | null,
   ) => Promise<void>;
   /** Replace the transcript with the server's saved copy.
         (The data is returned for callers that need the session record;
@@ -95,6 +109,8 @@ export function useServerSessions(deps: UseServerSessionsDeps): ServerSessions {
   // below always carries the current id.
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [sessionTitle, setSessionTitle] = useState<string | null>(null);
+  const [workingHistory, setWorkingHistory] =
+    useState<WorkingHistoryInfo | null>(null);
 
   // Callbacks that fire outside React's render (Stop, follow, reconnect)
   // need the current session id without re-subscribing on every session
@@ -105,6 +121,7 @@ export function useServerSessions(deps: UseServerSessionsDeps): ServerSessions {
   const adoptSession = useCallback((id: string | null) => {
     sessionIdRef.current = id;
     setSessionId(id);
+    setWorkingHistory(null);
   }, []);
 
   // Restore server-session messages into the live chat.
@@ -116,8 +133,13 @@ export function useServerSessions(deps: UseServerSessionsDeps): ServerSessions {
   // Duplicate message ids (e.g. one request dumped to two UI messages)
   // are suffixed — React keys must be unique and ids are otherwise opaque.
   const restoreMessages = useCallback(
-    async (msgs: unknown[], sessionId?: string | null) => {
+    async (
+      msgs: unknown[],
+      sessionId?: string | null,
+      workingHistory?: WorkingHistoryInfo | null,
+    ) => {
       if (!Array.isArray(msgs)) return;
+      setWorkingHistory(workingHistory ?? null);
       let paused = false;
       // The server's authoritative list of parked calls, when the run is
       // live on one. Cards are rebuilt from it: a card the client dropped
@@ -220,6 +242,8 @@ export function useServerSessions(deps: UseServerSessionsDeps): ServerSessions {
       await restoreMessages(
         Array.isArray(data.messages) ? data.messages : [],
         id,
+        (data as { working_history?: WorkingHistoryInfo | null })
+          .working_history ?? null,
       );
       return data;
     },
@@ -313,7 +337,12 @@ export function useServerSessions(deps: UseServerSessionsDeps): ServerSessions {
             if (resp.ok && !cancelled) {
               const data = await resp.json();
               if (Array.isArray(data.messages) && data.messages.length > 0) {
-                await restoreMessages(data.messages, storedId);
+                await restoreMessages(
+                  data.messages,
+                  storedId,
+                  (data as { working_history?: WorkingHistoryInfo | null })
+                    .working_history ?? null,
+                );
               }
               adoptSession(storedId);
               if (data.session && typeof data.session.title === "string") {
@@ -365,6 +394,7 @@ export function useServerSessions(deps: UseServerSessionsDeps): ServerSessions {
   }, [apiBase, adoptSession, openSession, restoreMessages]);
 
   return {
+    workingHistory,
     sessionId,
     sessionTitle,
     setSessionTitle,

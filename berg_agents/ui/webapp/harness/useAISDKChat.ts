@@ -36,6 +36,7 @@ import type { PendingQuestion, PendingQuestionAnswer } from "./askUser";
 import type { ChatMessage } from "./messageParts";
 import type { PendingApproval } from "./hitl";
 import type { FailureNotice } from "./recovery";
+import type { WorkingHistoryInfo } from "./sessions";
 
 import { DefaultChatTransport } from "ai";
 import React, { useCallback, useEffect, useRef, useState } from "react";
@@ -52,6 +53,7 @@ import {
   approvalBatchFrom,
   withPendingApprovals,
   createHitlResponders,
+  expireStaleApprovals,
   pendingApprovalsFrom,
   questionBatchFrom} from "./hitl";
 import { storeSessionId } from "./sessionIdentity";
@@ -88,6 +90,8 @@ export interface UseAISDKChatReturn {
   pendingSteering: string[];
   /** Replace the live conversation (history restore). */
   restoreMessages: (msgs: unknown[]) => void;
+  /** The derived model view for the open session, when one is stored. */
+  workingHistory: WorkingHistoryInfo | null;
   /** Tool calls currently awaiting user approval. */
   pendingApprovals: PendingApproval[];
   /** Full active approval batch from the last assistant message: pending
@@ -298,6 +302,7 @@ export function useAISDKChat(): UseAISDKChatReturn {
   // changes. Created here because it needs the SDK's message setter;
   // the transport above reaches it through the refs it was given.
   const {
+    workingHistory,
     sessionId,
     sessionTitle,
     setSessionTitle,
@@ -372,17 +377,24 @@ export function useAISDKChat(): UseAISDKChatReturn {
       trigger: "submit-message" as const,
       sessionId: id};
     try {
-      await fetch(`${API_BASE}/api/chat/stream`, {
+      const resp = await fetch(`${API_BASE}/api/chat/stream`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body)});
+      if (resp.status === 409) {
+        // The server no longer holds this park (a stop, or the run
+        // ended elsewhere): the card can never be answered, so it
+        // stops offering the buttons instead of looking actionable.
+        console.warn("[useAISDKChat] approval no longer held by the run");
+        setUIMessages((prev) => expireStaleApprovals(prev));
+      }
     } catch (err) {
       // The answer did not land. The card stays open and the run stays
       // parked - nothing is rejected on the user's behalf - so the notice
       // below explains it rather than the run losing the decision.
       console.warn("[useAISDKChat] direct approval answer failed", err);
     }
-  }, []);
+  }, [setUIMessages]);
 
   const isStreaming = status === "streaming" || status === "submitted";
 
@@ -426,22 +438,49 @@ export function useAISDKChat(): UseAISDKChatReturn {
   useEffect(() => {
     convergeMessagesRef.current = uiMessages;
   }, [uiMessages]);
+  const [tabVisible, setTabVisible] = useState(
+    () =>
+      typeof document === "undefined" || document.visibilityState === "visible",
+  );
   useEffect(() => {
-    // Polled rather than run once, because the mismatch it corrects is
-    // created by a stream replay that can land at any moment - and a
-    // run parked with no card stays that way until something looks.
+    const onVisibility = () =>
+      setTabVisible(
+        typeof document === "undefined" ||
+          document.visibilityState === "visible",
+      );
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, []);
+  // A parked card is the one thing worth re-checking without a user
+  // event: the user may answer it in another tab or stop the run, and
+  // this tab would otherwise hold a stale card forever. Only while a
+  // card is actually on screen, and only while the tab is visible;
+  // otherwise nothing polls at all.
+  const hasApprovalCards = approvalBatchFrom(uiMessages).length > 0;
+  useEffect(() => {
+    if (!tabVisible || (!hasApprovalCards && !isStreaming)) return;
     let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let timer: ReturnType<typeof setInterval> | undefined;
     const check = async () => {
       const id = sessionIdRef.current;
-      if (!id || cancelled) return schedule();
+      if (!id || cancelled) return;
       try {
         const resp = await fetch(
           `${API_BASE}/api/chat/status?session=${encodeURIComponent(id)}`,
         );
         if (resp.ok && !cancelled) {
-          const state = (await resp.json()) as { pending?: unknown };
+          const state = (await resp.json()) as {
+            pending?: unknown;
+            state?: unknown;
+          };
           const pending = Array.isArray(state.pending) ? state.pending : [];
+          // Nothing is parked or executing server-side: any approval card
+          // still in the transcript is a dead decision. Expiring it is the
+          // stopped case users actually hit; a running pass keeps its
+          // answered parts (they are about to execute).
+          if (state.state !== "waiting" && state.state !== "running") {
+            setUIMessages((prev) => expireStaleApprovals(prev));
+          }
           const messages = convergeMessagesRef.current;
           // Rebuild on an id mismatch, not a length one: a parked peer's
           // call replaces its parent's card at the same batch length.
@@ -468,20 +507,26 @@ export function useAISDKChat(): UseAISDKChatReturn {
           }
         }
       } catch {
-        // Unreachable: the next tick tries again rather than leaving
+        // Unreachable: the next check tries again rather than leaving
         // the card missing.
       }
-      schedule();
-    };
-    const schedule = () => {
-      if (!cancelled) timer = setTimeout(() => void check(), 2000);
     };
     void check();
+    if (isStreaming) {
+      // 2s while the turn is live: matches how fast the SDK's own
+      // stream advances; cheap and the interesting transitions happen
+      // inside the stream anyway.
+      timer = setInterval(() => void check(), 2000);
+    } else if (hasApprovalCards) {
+      // 5s while parked and idle: cards can go stale from another tab
+      // or the Stop button, but nothing here needs faster.
+      timer = setInterval(() => void check(), 5000);
+    }
     return () => {
       cancelled = true;
-      if (timer) clearTimeout(timer);
+      if (timer) clearInterval(timer);
     };
-  }, [sessionIdRef, setUIMessages]);
+  }, [sessionIdRef, setUIMessages, hasApprovalCards, isStreaming, tabVisible]);
   const {
     respondToApproval,
     respondToAllApprovals,
@@ -685,19 +730,21 @@ export function useAISDKChat(): UseAISDKChatReturn {
     // closed so it stops looking like it is still being written.
     setUIMessages(
       (msgs) =>
-        msgs.map((m) => {
-          if (m.role !== "assistant") return m;
-          // Not every part kind carries a state; only the ones that
-          // stream text, reasoning or tool input do.
-          const parts = m.parts.map((p) => {
-            const state = (p as { state?: unknown }).state;
-            return state === "streaming"
-              ? ({ ...p, state: "done" } as typeof p)
-              : p;
-          });
-          const changed = parts.some((p, i) => p !== m.parts[i]);
-          return changed ? { ...m, parts } : m;
-        }) as unknown as UIMessage[],
+        expireStaleApprovals(
+          msgs.map((m) => {
+            if (m.role !== "assistant") return m;
+            // Not every part kind carries a state; only the ones that
+            // stream text, reasoning or tool input do.
+            const parts = m.parts.map((p) => {
+              const state = (p as { state?: unknown }).state;
+              return state === "streaming"
+                ? ({ ...p, state: "done" } as typeof p)
+                : p;
+            });
+            const changed = parts.some((p, i) => p !== m.parts[i]);
+            return changed ? { ...m, parts } : m;
+          }),
+        ) as unknown as UIMessage[],
     );
     if (id) {
       void fetch(
@@ -733,6 +780,7 @@ export function useAISDKChat(): UseAISDKChatReturn {
     steer,
     pendingSteering,
     restoreMessages,
+    workingHistory,
     pendingApprovals,
     approvalBatch,
     respondToApproval,
