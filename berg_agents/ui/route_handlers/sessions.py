@@ -314,6 +314,109 @@ async def _recover_transcript(
     return recovered
 
 
+def _attach_peer_pending(
+    tree: list[dict[str, Any]], peer_pending: dict[str, list[dict[str, Any]]]
+) -> None:
+    """Attach each peer's parked calls to its run row, in place."""
+    for entry in tree:
+        child = str(entry.get("conversation_id") or "")
+        rows = peer_pending.get(child)
+        if rows:
+            entry["pending"] = rows
+
+
+def _own_pending(
+    sessions: Any, session_id: str, durable_own: list[dict[str, Any]] | None
+) -> list[dict[str, Any]]:
+    """The session's own parked calls: live run first, the record otherwise."""
+    own = _pending_calls_for(live_run_for(session_id))
+    if not own and durable_own is not None:
+        own = durable_own
+    return own
+
+
+def _peer_pending_rows(
+    peers: list[dict[str, Any]], delegation_of: dict[str, str]
+) -> dict[str, list[dict[str, Any]]]:
+    """Shape peer parked-call dicts for the run tree and status API."""
+    rows: dict[str, list[dict[str, Any]]] = {}
+    for peer in peers:
+        if not peer["pending"]:
+            continue
+        cid = peer["conversation_id"]
+        delegation = delegation_of.get(cid)
+        rows[cid] = [
+            {
+                "tool_call_id": call_id,
+                **decision,
+                **(
+                    {"parent_tool_call_id": delegation}
+                    if delegation is not None
+                    else {}
+                )}
+            for call_id, decision in peer["pending"].items()
+        ]
+    return rows
+
+
+async def _durable_peer_pending(
+    sessions: Any, session_id: str
+) -> tuple[dict[str, list[dict[str, Any]]], list[dict[str, Any]] | None]:
+    """Peer parks recovered from the records, for the run tree and status.
+
+    Returns ``(peer_pending, durable_own)``: pending entries keyed by the
+    peer's conversation id (with ``parent_tool_call_id`` set when the
+    parent's own parked delegation call names the peer), and, when the
+    parent record parks something, its own pending list with matched peer
+    delegations replaced by their peer's calls. Both are empty on any
+    read failure — the live path needs them only as a supplement, never
+    as a hard requirement.
+
+    A peer's park is only answerable while its parent can still be
+    answered: when neither a live run nor the parent's record holds the
+    park, the parent is finished (or stopped) and no peer park it left
+    behind can ever be answered, so none is reported. A stopped parent's
+    transcript still names the unanswered call, which is exactly the
+    zombie card this gates out.
+    """
+    try:
+        root_dir = str(sessions._harness_root_dir())
+        from berg_agents.durable_management import conversation_store
+        from berg_agents.ui.live_run import (
+            match_parked_peers,
+            merged_pending_calls,
+            parked_peer_calls,
+            pending_calls,
+        )
+
+        store = conversation_store.get_store(root_dir)
+        view = await store.record_view(session_id)
+        parent_pending = (
+            pending_calls(view["deferred"])
+            if view is not None and view["deferred"] is not None
+            else {}
+        )
+        if not parent_pending and live_run_for(session_id) is None:
+            # No live run and no durable park on the session: the tree is
+            # dead. Any peer park still on record is unanswerable.
+            return {}, None
+        peers = await parked_peer_calls(session_id, root_dir)
+        pairs, _ = match_parked_peers(parent_pending, peers)
+        delegation_of = {
+            pair["conversation_id"]: pair["delegation_id"] for pair in pairs
+        }
+        peer_pending = _peer_pending_rows(peers, delegation_of)
+        durable_own = (
+            await merged_pending_calls(session_id, root_dir, parent_pending)
+            if parent_pending
+            else None
+        )
+        return peer_pending, durable_own
+    except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a durable read must not break the tree
+        logger.info("durable peer tree read skipped: %s", exc)
+        return {}, None
+
+
 async def _session_runs(sessions: Any, session_id: str) -> dict[str, Any]:
     """The runs a session is coordinating, live and durable.
 
@@ -405,21 +508,6 @@ async def _session_runs(sessions: Any, session_id: str) -> dict[str, Any]:
         # addition, not the only source.
         logger.info("session runs durable read skipped: %s", exc)
 
-    # A child whose conversation id the library minted names no session
-    # record, so the sidebar's link adopts it into an empty conversation.
-    # Record it here, once, and the link opens the peer's own session.
-    await _record_peer_sessions(
-        sessions,
-        session_id,
-        [
-            (
-                str(run.get("conversation_id", "") or ""),
-                str(run.get("agent", "") or ""),
-            )
-            for run in runs
-        ],
-    )
-
     # One row per peer, on the key the frontend reads, with the live
     # entry winning over its recorded counterpart.
     deduped: dict[str, dict[str, Any]] = {}
@@ -437,10 +525,22 @@ async def _session_runs(sessions: Any, session_id: str) -> dict[str, Any]:
         ):
             deduped[child] = entry
     tree = list(deduped.values())
+    # A peer parked before this process started leaves no live handle
+    # behind: its pending calls are read from its own record instead, so
+    # A peer parked before this process started leaves no live handle
+    # behind: its pending calls are read from its own record instead, so
+    # the tree can show them. The matcher reuses the live pairing rules
+    # (delegation-arg against the parent's parked delegation calls).
+    peer_pending, durable_own = await _durable_peer_pending(
+        sessions, session_id
+    )
+    _attach_peer_pending(tree, peer_pending)
+
     # The parent's own parked calls, which is where a peer's gate lands
     # when the library carries it up: the decision is answered in THIS
-    # session, so it is listed against it.
-    own = _pending_calls_for(live_run_for(session_id))
+    # session, so it is listed against it. A live run answers from its
+    # own pending; otherwise the durable record is the source.
+    own = _own_pending(sessions, session_id, durable_own)
     # One entry per parked call: a peer's calls are listed under its run
     # above and, while the parent run is parked inside the delegation,
     # also as the parent's own pending.
@@ -453,57 +553,6 @@ async def _session_runs(sessions: Any, session_id: str) -> dict[str, Any]:
         seen.add(call_id)
         pending.append(call)
     return {"parent": session_id, "runs": tree, "pending": pending}
-
-
-async def _record_peer_sessions(
-    sessions: Any, parent_session: str, children: list[tuple[str, str]]
-) -> None:
-    """Give every peer in a run tree a session record of its own.
-
-    A peer's conversation id is whatever the library gave its run, which
-    is a bare uuid when the call named no chat trace. Such an id is a
-    valid session id but has no record, so following it from the tree
-    lands on a conversation the client has to invent. This creates the
-    record the link needs, named after the peer that owns it.
-
-    A record the peer's own run already wrote (with its messages) is left
-    alone - only a missing record is created. The ``agent`` recorded on a
-    created record is the peer's own resolvable name, so reopening the
-    session runs the agent that delegated turn ran as.
-
-    :param sessions: Session manager (workspace root the store resolves).
-    :param parent_session: The session that coordinated the peers.
-    :param children: ``(child conversation id, agent name)`` pairs the tree
-        read.
-    :return: None.
-    """
-    from berg_agents.coordination.peer_sessions import resolvable_agent
-    from berg_agents.durable_management import conversation_store
-
-    root = sessions._harness_root_dir()
-    store = conversation_store.get_store(root)
-    workspace = conversation_store.project_name(root)
-    for child, agent in dict.fromkeys(children):
-        if not child or child == parent_session:
-            continue
-        try:
-            await store.get(conversation_id=child)
-            continue
-        except LookupError:
-            pass
-        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - one peer does not block the tree
-            logger.info("peer session %s not read: %s", child, exc)
-            continue
-        try:
-            await conversation_store.ensure_session(
-                store,
-                child,
-                workspace=workspace,
-                subtitle=f"peer of {parent_session}",
-                agent=resolvable_agent(agent),
-            )
-        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a record is an addition, not the link
-            logger.info("peer session %s not recorded: %s", child, exc)
 
 
 def _pending_calls_for(run: Any) -> list[dict[str, Any]]:
@@ -642,6 +691,71 @@ def register_coordination_routes(
         return await _session_runs(sessions, session_id)
 
 
+async def _delete_session(
+    sessions: SessionManager, session_id: str
+) -> dict[str, Any]:
+    """Delete a session record, its transcript, and its gauge reading.
+
+    Split out of :func:`register_session_routes` to keep the route
+    registration readable. Idempotent: deleting an already-deleted
+    session is a success, and a record that vanished mid-delete is too.
+    """
+    from berg_agents.durable_management import conversation_store, transcripts
+
+    store = conversation_store.get_store(sessions._harness_root_dir())
+    try:
+        saved = await store.get(conversation_id=session_id)
+    except LookupError:
+        # Already deleted (a double-click or a concurrent tab beat
+        # this one): the end state is what the caller asked for.
+        return {"ok": True}
+    from pydantic_ai.conversation_store import ConversationConflict
+
+    try:
+        await store.delete(source=saved.summary)
+    except ConversationConflict:
+        # Lost the race to a writer between the read and the write
+        # (a concurrent save or a racing delete moved the revision):
+        # if the record is already gone, the delete has happened —
+        # report success; otherwise the caller can retry.
+        try:
+            await store.get(conversation_id=session_id)
+        except LookupError:
+            return {"ok": True}
+        raise HTTPException(
+            status_code=409,
+            detail=f"Session {session_id} changed while deleting; retry.",
+        ) from None
+    # The durable JSONL transcript goes with the session: deleting
+    # one and leaving the other would be a two-copies problem.
+    transcripts.delete_transcript(
+        session_id, resolve_project(sessions._harness_root_dir())
+    )
+    # And the gauge's last reading goes with it, so a reused id
+    # cannot inherit a stale number.
+    context_usage.forget(session_id)
+    return {"ok": True}
+
+
+def working_history_status(
+    view: Any, authoritative: int
+) -> dict[str, Any] | None:
+    """The honest, stored facts the UI can show about a working view.
+
+    A view is a complete message list, not a diff, so the only derived
+    number is its message count against the authoritative record's. There
+    is no covered prefix or saved-at timestamp to report.
+    """
+    if view is None:
+        return None
+    count = len(view)
+    return {
+        "present": True,
+        "working_messages": count,
+        "authoritative_messages": authoritative,
+        "compacted": count < authoritative}
+
+
 def register_session_routes(
     router: APIRouter, *, sessions: SessionManager
 ) -> None:
@@ -771,6 +885,17 @@ def register_session_routes(
         messages = await _messages_for_restore(
             sessions, store, session_id, saved
         )
+        # The derived model view, when present: the UI shows a banner that
+        # the model sees a shorter history than the one recorded here. The
+        # only stored facts are the view's own message count and the
+        # authoritative count; no covered-prefix count is invented.
+        status = None
+        try:
+            status = working_history_status(
+                await store.working_history(session_id), len(messages)
+            )
+        except Exception:  # ruff: ignore[catch-exception-or-base-exception] - a view read must not 500 a restore
+            status = None
         from berg_agents.ui.live_run import (
             _strip_tool_result_text,
             _voice_turn_notes,
@@ -812,6 +937,7 @@ def register_session_routes(
         ]
         return {
             "session": conversation_store.summary_to_dict(saved.summary),
+            "working_history": status,
             # The live SSE stream serializes these same models with
             # by_alias + exclude_none (the AI SDK wire shape is
             # camelCase: toolCallId, not tool_call_id). A restore that
@@ -863,33 +989,7 @@ def register_session_routes(
         :return: Dict with ``ok``.
         :raises HTTPException: 404 for unknown sessions, 409 when busy.
         """
-        from berg_agents.durable_management import conversation_store
-        from pydantic_ai_harness.step_persistence.conversations import (
-            SessionConflict,
-        )
-
-        store = conversation_store.get_store(sessions._harness_root_dir())
-        try:
-            saved = await store.get(conversation_id=session_id)
-        except LookupError:
-            raise HTTPException(
-                status_code=404, detail=f"Unknown session '{session_id}'."
-            ) from None
-        try:
-            await store.delete(source=saved.summary)
-        except SessionConflict as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-        # The durable JSONL transcript goes with the session: deleting
-        # one and leaving the other would be a two-copies problem.
-        from berg_agents.durable_management import transcripts
-
-        transcripts.delete_transcript(
-            session_id, resolve_project(sessions._harness_root_dir())
-        )
-        # And the gauge's last reading goes with it, so a reused id
-        # cannot inherit a stale number.
-        context_usage.forget(session_id)
-        return {"ok": True}
+        return await _delete_session(sessions, session_id)
 
 
 def _peer_discoverable(sessions: SessionManager, session_id: str) -> bool:

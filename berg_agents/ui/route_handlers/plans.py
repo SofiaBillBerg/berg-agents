@@ -27,6 +27,7 @@ model writes to would show the user a list nobody is working on.
 
 from __future__ import annotations
 
+import inspect
 import logging
 from typing import Any
 
@@ -36,6 +37,49 @@ from berg_agents.ui.sessions import SessionManager
 from fastapi import APIRouter, HTTPException
 
 logger = logging.getLogger(__name__)
+
+
+def _declared_kwargs(
+    function: Any, body: dict[str, Any], tool_name: str
+) -> dict[str, Any]:
+    """Keep only the arguments the tool declares.
+
+    Transport layers tack context onto the body (a client sends its
+    session id with every call); passing it through to a tool that does
+    not declare it turns a harmless extra key into a TypeError. Extra
+    keys are dropped, missing declared ones are the tool's own
+    responsibility (its defaults or its TypeError).
+
+    :param function: The tool's python callable.
+    :param body: The decoded request body.
+    :param tool_name: Named in the log when keys are dropped.
+    :return: The filtered kwargs.
+    """
+    try:
+        signature = inspect.signature(function)
+    except (TypeError, ValueError):
+        # No introspectable signature: pass the body through and let
+        # the call fail loudly rather than silently strip arguments.
+        return dict(body)
+    params = signature.parameters
+    if any(
+        parameter.kind is inspect.Parameter.VAR_KEYWORD
+        for parameter in params.values()
+    ):
+        return dict(body)
+    declared = {
+        name
+        for name, parameter in params.items()
+        if parameter.kind
+        in {
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            inspect.Parameter.KEYWORD_ONLY}
+    }
+    kept = {key: value for key, value in body.items() if key in declared}
+    dropped = sorted(set(body) - declared)
+    if dropped:
+        logger.info("plan tool %s: dropped caller keys %s", tool_name, dropped)
+    return kept
 
 
 def register_plan_routes(
@@ -69,7 +113,9 @@ def register_plan_routes(
         """Run one plan tool against this project's store.
 
         :param tool_name: Plan tool to run (``create_todo``, ``list_todos``…).
-        :param args: Arguments for the tool, passed through unchanged.
+        :param args: Arguments for the tool. Keys it does not declare are
+            dropped: transport layers tack their own context (a session
+            id, a trace id) onto the body and must not fail the call.
         :return: ``{"result": <the tool's return value>}``.
         :raises HTTPException: 404 for an unknown tool, 400 for a bad call.
         """
@@ -84,7 +130,13 @@ def register_plan_routes(
                 continue
             function = getattr(tool, "function", tool)
             try:
-                return {"result": function(**body)}
+                call_args = _declared_kwargs(function, body, tool_name)
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=400, detail=f"{tool_name}: {exc}"
+                ) from exc
+            try:
+                return {"result": function(**call_args)}
             except TypeError as exc:
                 # A model-shaped call the tool does not take; name it
                 # rather than letting it read as a server failure.

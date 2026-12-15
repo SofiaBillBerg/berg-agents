@@ -295,6 +295,14 @@ class BergAgentsApp:
                 reload_dirs=include_dirs or None,
                 reload_excludes=excluded_dirs or None,
                 log_level=effective_log_level,
+                # Open streaming connections (SSE) never close on their
+                # own, and uvicorn waits for connections before the
+                # lifespan shutdown runs — without a bound, one open
+                # stream hangs a --reload here forever. Bound the wait:
+                # connections get this long to finish, then tasks are
+                # cancelled and the lifespan shutdown runs, which is
+                # what wakes the stream loops to unsubscribe.
+                timeout_graceful_shutdown=2,
             )
             return
 
@@ -304,6 +312,7 @@ class BergAgentsApp:
             host=host,
             port=port,
             log_level=effective_log_level,
+            timeout_graceful_shutdown=2,
         )
 
     def execute(

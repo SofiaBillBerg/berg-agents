@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 from collections import OrderedDict
 import contextlib
+import json
 import logging
 from typing import Any
 
@@ -33,10 +34,79 @@ _runs: dict[str, LiveRun] = {}
 #: ever be momentarily stale, never wedged.
 _live_listeners: set[asyncio.Queue[list[str]]] = set()
 
+#: Set when the app begins shutdown; SSE loops exit promptly instead of
+#: keeping the lifespan (and uvicorn's stop) waiting on open streams.
+_shutdown = asyncio.Event()
+
+
+def request_live_stream_shutdown() -> None:
+    """End every ``/api/chat/live`` stream in this process."""
+    _shutdown.set()
+
+
+def stream_shutdown_requested() -> bool:
+    """Whether the process is shutting down (SSE loops should end)."""
+    return _shutdown.is_set()
+
 
 def live_session_ids() -> list[str]:
-    """The session ids with a live run registered right now."""
-    return sorted(_runs)
+    """The session ids with a live run registered right now.
+
+    A registered-but-finished run (a stopped one is never released) is
+    not live, so a session whose run is over does not light up.
+    """
+    return sorted(
+        sid for sid, run in _runs.items() if run.state in _ACTIVE_RUN_STATES
+    )
+
+
+def waiting_live_session_ids() -> list[str]:
+    """The registered runs parked on the user's decision right now."""
+    return sorted(sid for sid, run in _runs.items() if run.state == "waiting")
+
+
+#: Short-lived cache for the durable half of the waiting set: the answer
+#: costs a scan of the newest records, and every SSE client wants it.
+_durable_waiting_cache: dict[str, Any] = {"at": 0.0, "ids": []}
+
+#: Seconds a durable-waiting answer is reused before rescanning.
+_DURABLE_WAITING_TTL = 3.0
+
+
+async def waiting_session_ids(root_dir: str | None = None) -> list[str]:
+    """Every session waiting on a decision, live or durable.
+
+    Live parks cover runs this process holds; durable parks cover the
+    same state with no live run, i.e. a restart stranded the park. The
+    durable half is cached for a few seconds so N open tabs cost one
+    scan, not N.
+    """
+    waiting = set(waiting_live_session_ids())
+    loop = asyncio.get_running_loop()
+    now = loop.time()
+    if now - float(_durable_waiting_cache["at"]) > _DURABLE_WAITING_TTL:
+        try:
+            from berg_agents.durable_management import conversation_store
+
+            store = conversation_store.get_store(root_dir)
+            ids = await store.parked_session_ids(100)
+            _durable_waiting_cache["ids"] = list(ids)
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a status read must not break the stream
+            logger.info("durable waiting scan skipped: %s", exc)
+        _durable_waiting_cache["at"] = now
+    waiting.update(_durable_waiting_cache["ids"])
+    return sorted(waiting)
+
+
+async def live_frame(root_dir: str | None = None) -> dict[str, Any]:
+    """The full SSE payload: live ids and waiting ids.
+
+    ``waiting`` is a superset of ``live`` for parked-and-held runs and
+    additionally carries durably parked sessions with no live run.
+    """
+    return {
+        "live": live_session_ids(),
+        "waiting": await waiting_session_ids(root_dir)}
 
 
 def subscribe_live() -> asyncio.Queue[list[str]]:
@@ -78,6 +148,10 @@ _OUTCOME_HISTORY = 128
 
 #: The states a run cannot leave: it is over, and nothing is coming.
 _TERMINAL_STATES = frozenset({"done", "failed"})
+
+#: The states in which a run is actively occupying its session. A parked
+#: run is in ``waiting``; a finished or stopped run is not live at all.
+_ACTIVE_RUN_STATES = frozenset({"running", "waiting"})
 
 #: Delegation calls whose execution runs a peer. When a peer parks on its
 #: own gated call, the library raises the suspension into the parent's run
@@ -219,8 +293,6 @@ def _short_args(call: Any) -> str:
     :param call: The unanswered ``ToolCallPart``.
     :return: The call's arguments, truncated.
     """
-    import json
-
     try:
         raw = json.dumps(getattr(call, "args", None) or {}, default=str)
     except Exception:  # ruff: ignore[catch-exception-or-base-exception] - naming only
@@ -512,8 +584,18 @@ class LiveRun:
         self.detail = ""
         self.outcome: dict[str, Any] | None = None
         self.cancelled = False
-        #: History the last pass built, fed to the next pass.
+        #: History the last pass built, fed to the next pass. This is the
+        #: view the MODEL sees: after a compaction it is the compacted
+        #: view, NOT the recorded conversation.
         self.history: list[Any] = []
+        #: The recorded conversation: every original message plus every
+        #: message the runs have added since. Compaction never rewrites
+        #: this; it is what the record and transcript are persisted from.
+        self._full_history: list | None = None
+        #: Whether the stored working view has been applied to this run's
+        #: conversation (or ruled out for this leg of it). Guards a
+        #: resume in the same process from applying the view twice.
+        self._working_view_applied: bool = False
         #: Messages the user sent mid-turn; the next pass reads them.
         self._steers: list[str] = []
         #: The live AgentRun, so a steer reaches it mid-turn.
@@ -526,6 +608,9 @@ class LiveRun:
         self._parked_peers: dict[str, dict[str, Any]] = {}
         #: The parent's own pending calls that no parked peer claims.
         self._parked_rest: dict[str, dict[str, Any]] = {}
+        #: Outputs of peers that finished before a durable resume: merged
+        #: into the parent's deferred results alongside live-driven ones.
+        self._predelivered: dict[str, Any] = {}
         #: Which reader owns this run's feed; one run has one feed.
         self._feed_owner: bool | None = None
         #: The running store write, kept so it is not collected mid-flight.
@@ -611,6 +696,95 @@ class LiveRun:
         self.agent_name = agent_name
         self.task = asyncio.create_task(self._resume(agent, model_id, deferred))
 
+    def resume_from_park(
+        self,
+        *,
+        agent: Any,
+        model_id: str,
+        agent_name: str,
+        peers: dict[str, dict[str, Any]],
+        rest: dict[str, dict[str, Any]],
+        predelivered: dict[str, Any],
+        answers: dict[str, dict[str, Any]],
+    ) -> bool:
+        """Stage a park recovered from the records, then take the answers.
+
+        The park is the parent's deferred call (delegation included); a
+        parked peer's own calls replace the delegation's card, exactly as
+        they do live. Everything a live park carries — the peer handles,
+        the unclaimed parent calls, the delivered-on-arrival returns —
+        is staged here, so the rest of the resume flows through the same
+        machinery a live run uses: a re-parked peer simply waits for the
+        next round of answers.
+
+        :param agent: The rebuilt agent for the parent pass.
+        :param model_id: Recorded with the outcome.
+        :param agent_name: The logical name recorded on the pass's steps.
+        :param peers: ``{delegation call id: parked peer bookkeeping}``.
+        :param rest: The parent's own parked calls no peer claims.
+        :param predelivered: ToolReturns for peers that finished before a
+            restart, keyed by delegation call id.
+        :param answers: The user's answers, keyed by call id.
+        :return: Whether the answers were taken; the run is left unstaged and
+            unregistered otherwise, so the caller can drop it whole.
+        """
+        self._parked_peers = dict(peers)
+        self._parked_rest = dict(rest)
+        self._predelivered = dict(predelivered)
+        self.state = "waiting"
+        self.pending = _park_pending(self)
+        if self.pending:
+            if not self.answer(answers):
+                # Answers incomplete: drop the staged state unregistered and
+                # untouched; the durable record still says parked, so the
+                # next attempt rebuilds from it.
+                self._parked_peers = {}
+                self._parked_rest = {}
+                self._predelivered = {}
+                self.pending = {}
+                self.state = "failed"
+                return False
+        else:
+            # Everything the parent was parked on is predelivered or has
+            # no decision left: drive the delivery straight away.
+            self._answers = {}
+            self.resumed.set()
+        self.agent_name = agent_name
+        register(self)
+        self.task = asyncio.create_task(
+            self._resume_parked(agent, model_id, agent_name)
+        )
+        return True
+
+    async def _resume_parked(
+        self, agent: Any, model_id: str, agent_name: str
+    ) -> None:
+        """Drive the parked peers, then the parent's pass.
+
+        The peers resume first: each delivers its final output as the
+        delegation call's tool return. A peer still parked when the pass
+        would start keeps the whole run parked; the user answers the new
+        calls and the same method continues.
+
+        :param agent: The rebuilt parent agent.
+        :param model_id: Recorded with the outcome.
+        :param agent_name: The logical name recorded on the pass's steps.
+        """
+        delivered = await self._drive_parked_peers(dict(self._predelivered))
+        if delivered is None:
+            return
+        from pydantic_ai.messages import DeferredToolResults
+
+        approvals, calls = _parent_resume_results(
+            self._resume_payload(), set(self._parked_rest), delivered
+        )
+        self.pending = {}
+        await self._resume(
+            agent,
+            model_id,
+            DeferredToolResults(approvals=approvals, calls=calls),
+        )
+
     async def _resume(self, agent: Any, model_id: str, deferred: Any) -> None:
         """Drive the resumed pass to its end, as a live run would.
 
@@ -619,6 +793,9 @@ class LiveRun:
         :param deferred: The decisions to resume with.
         """
         from pydantic_ai.messages import DeferredToolRequests
+
+        await self._apply_working_history()
+        self.state = "running"
 
         kwargs: dict[str, Any] = {
             "output_type": [str, DeferredToolRequests],
@@ -652,7 +829,7 @@ class LiveRun:
             self.state = "failed"
             await self._persist_failure(
                 _failure_detail(exc, model_id, self.session_id),
-                list(self.history or []),
+                list(self._full_history or self.history or []),
                 exc,
             )
             self.detail = _failure_detail(exc, model_id, self.session_id)
@@ -715,6 +892,7 @@ class LiveRun:
         """
         from pydantic_ai.messages import DeferredToolRequests
 
+        await self._apply_working_history(history)
         kwargs: dict[str, Any] = {
             "output_type": [str, DeferredToolRequests],
             # The session's usage is cumulative, so the library default
@@ -766,7 +944,7 @@ class LiveRun:
                 # the browser, and losing them is the disappearance.
                 await self._persist_failure(
                     _failure_detail(exc, model_id, self.session_id),
-                    list(history or []),
+                    list(self._full_history or history or []),
                     exc,
                     prompt,
                 )
@@ -793,7 +971,7 @@ class LiveRun:
             if isinstance(output, DeferredToolRequests):
                 # Park until the user decides (see ``_await_park``).
                 if not await self._await_park(
-                    agent, result, _pending_calls(output), kwargs
+                    agent, result, pending_calls(output), kwargs
                 ):
                     break
                 # The resume continues the SAME turn: the pass's history
@@ -910,11 +1088,70 @@ class LiveRun:
             f"[model {model_id or 'unknown'}; session {self.session_id}]"
         )
         self.state = "failed"
-        await self._persist_failure(detail, list(history or []), None, prompt)
+        await self._persist_failure(
+            detail, list(self._full_history or history or []), None, prompt
+        )
         self.detail = detail
         logger.error("turn FAILED: %s", detail)
         self.outcome = {"kind": "run", "detail": detail, "success": False}
         return _GATE_FAILED
+
+    async def _apply_working_history(self, history: Any = None) -> None:
+        """Give the model the stored working view, keep the originals.
+
+        ``history`` is the explicit message list a caller passed (the
+        message_history path); the conversation path reads the loaded
+        conversation instead.
+
+        The record is authoritative and holds every original; the working
+        history is the derived view the last pass ended on (summary,
+        receipts and retained tail). When one is stored, the model gets
+        exactly those messages, without re-summarizing the record. When
+        it is missing or unreadable, the model sees the full record and
+        the next compaction rebuilds the view.
+
+        The originals this run started from are pinned as
+        ``_full_history`` either way; that is what gets persisted. A
+        park/resume in this process re-enters here, and applying the view
+        twice would nest it — so it happens once per run.
+        """
+        if self._working_view_applied:
+            if self._full_history is None and self.conversation is not None:
+                self._full_history = list(self.conversation.messages)
+            return
+        self._working_view_applied = True
+        conv = self.conversation
+        if conv is None:
+            # No conversation to re-view: the plain message list (if
+            # any) is the originals, and the model sees it as-is.
+            self._full_history = list(history) if history else []
+            return
+        originals = list(conv.messages)
+        self._full_history = list(originals)
+        try:
+            from berg_agents.durable_management import conversation_store
+
+            store = conversation_store.get_store(self.root_dir)
+            view = await store.working_history(self.session_id)
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a view read must not break the turn
+            logger.info("working history read skipped: %s", exc)
+            return
+        if view is None:
+            return
+        from pydantic_ai import Conversation
+
+        self.conversation = Conversation(
+            messages=view,
+            usage=conv.usage,
+            conversation_id=conv.conversation_id,
+            deferred_tool_requests=conv.deferred_tool_requests,
+        )
+        logger.info(
+            "working history applied for %s: %d messages replace %d originals",
+            self.session_id,
+            len(view),
+            len(originals),
+        )
 
     def _carry_into_next_pass(self, kwargs: dict[str, Any]) -> None:
         """Close the finished pass and carry it into the next one.
@@ -947,12 +1184,46 @@ class LiveRun:
 
         :param result: The agent result whose messages end this pass.
         """
-        self.history = list(getattr(result, "all_messages", list)())
+        all_messages_list = list(getattr(result, "all_messages", list)())
+        # ``all_messages`` is the post-compaction view: a pass in which
+        # compaction fired returns the summary and the kept tail, not the
+        # originals. The record and transcript must receive the
+        # conversation as it actually happened: everything before this
+        # pass, plus this pass's own messages. ``new_messages`` is
+        # exactly those, whatever the compaction view looks like.
+        new_messages = list(getattr(result, "new_messages", list)() or ())
+        prior = (
+            self._full_history
+            if self._full_history is not None
+            else list(self.history)
+        )
+        self._full_history = [*prior, *new_messages]
+        self.history = all_messages_list
         conversation = getattr(result, "conversation", None)
         if conversation is not None:
             self.conversation = conversation
             await self._persist_state(conversation)
         await self._persist()
+        # Persist the model's view after every pass, not only on the pass
+        # that compacted: the next turn (also after a restart) then starts
+        # from exactly these messages, and a pass that only appended turns
+        # carries them onto the stored view. The record above stays
+        # originals-only. Best effort: losing the view costs a re-summary,
+        # never a message.
+        try:
+            from berg_agents.durable_management import conversation_store
+
+            store = conversation_store.get_store(self.root_dir)
+            if await store.save_working_history(
+                self.session_id, all_messages_list
+            ):
+                logger.info(
+                    "working history persisted for %s: %d messages",
+                    self.session_id,
+                    len(all_messages_list),
+                )
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - the view must never break the turn
+            logger.warning("working history persist skipped: %s", exc)
 
     async def _persist_state(self, conversation: Any) -> None:
         """Carry the conversation's usage and parked calls onto the record.
@@ -974,7 +1245,12 @@ class LiveRun:
         the append-only copy beside it. Both are failure-isolated: a
         store hiccup must never end a turn that already ran.
         """
-        if not self.history:
+        persist = (
+            self._full_history
+            if self._full_history is not None
+            else self.history
+        )
+        if not persist:
             return
         try:
             from berg_agents.durable_management import (
@@ -985,11 +1261,11 @@ class LiveRun:
 
             root = self.root_dir
             transcripts.append_new_messages(
-                self.session_id, resolve_project(root), self.history
+                self.session_id, resolve_project(root), persist
             )
             store = conversation_store.get_store(root)
             await conversation_store.record_turn(
-                store, self.session_id, self.history
+                store, self.session_id, persist
             )
         except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - logged
             logger.warning("session persist skipped: %s", exc)
@@ -1030,11 +1306,30 @@ class LiveRun:
         from pydantic_ai.messages import ModelRequest, UserPromptPart
 
         # The run's own conversation: everything it did before the
-        # failure, partial response included.
+        # failure, partial response included. When the pass reached a
+        # compaction, the partial IS the compacted view - the originals
+        # it stands for are not inside it. Persisting it over ``prior``
+        # (the recorded originals) would lose them, so the originals
+        # always win; the partial only contributes its own tail.
         conversation = getattr(exc, "conversation", None) if exc else None
         partial = list(getattr(conversation, "messages", None) or [])
-        if partial:
-            messages = [*partial, _failed_turn_note(detail)]
+        pre_pass = list(self.history or [])
+        if partial and _starts_with(partial, pre_pass):
+            messages = [
+                *prior,
+                *partial[len(pre_pass) :],
+                _failed_turn_note(detail)]
+        elif partial:
+            logger.info(
+                "turn failed after a compaction; persisting the recorded "
+                "history plus the failure note, not the compacted view"
+            )
+            messages = list(prior)
+            if prompt:
+                messages.append(
+                    ModelRequest(parts=[UserPromptPart(content=prompt)])
+                )
+            messages.append(_failed_turn_note(detail))
         else:
             messages = list(prior)
             if prompt:
@@ -1150,7 +1445,9 @@ class LiveRun:
         )
         return True
 
-    async def _drive_parked_peers(self) -> dict[str, Any] | None:
+    async def _drive_parked_peers(
+        self, initial: dict[str, Any] | None = None
+    ) -> dict[str, Any] | None:
         """Resume each parked peer on the user's answers, until it answers.
 
         Each peer continues from the message history its handle carries,
@@ -1160,10 +1457,12 @@ class LiveRun:
         the delegation call's result, which the parent resume merges in -
         the parent pass never re-executes the delegation.
 
+        :param initial: ToolReturns for peers that finished before a
+            durable resume started; merged in as if they had just finished.
         :return: ``{parent_tool_call_id: ToolReturn}`` for the parent
             resume, or None when the run was cancelled.
         """
-        delivered: dict[str, Any] = {}
+        delivered: dict[str, Any] = dict(initial or {})
         while self._parked_peers:
             if self.cancelled:
                 return None
@@ -1180,6 +1479,7 @@ class LiveRun:
                     parked["messages"],
                     _peer_deferred_results(answers),
                     _clone_for_peer(self.deps),
+                    parked.get("conversation"),
                 )
                 if result is None:
                     # The resume failed (logged by the helper): the peer
@@ -1521,6 +1821,25 @@ def _fabrication_feedback(invented: list[str]) -> str:
     )
 
 
+def _starts_with(seq: list[Any], prefix: list[Any]) -> bool:
+    """True when ``seq`` opens with ``prefix``, object-identity first.
+
+    Used to tell a run's untouched message view apart from one a
+    compaction rewrote. Identity covers the common case (the same
+    message objects flow through), equality covers rebuilt-but-equal
+    messages; anything else means the view was rewritten and the prefix
+    is not there to build on.
+    """
+    if not prefix:
+        return True
+    if len(seq) < len(prefix):
+        return False
+    try:
+        return all(a is b or a == b for a, b in zip(seq[: len(prefix)], prefix))
+    except Exception:  # ruff: ignore[catch-exception-or-base-exception] - uncomparable messages mean "rewritten"
+        return False
+
+
 def _failed_turn_note(detail: str) -> Any:
     """The message that closes a turn which failed: why it has no answer.
 
@@ -1607,7 +1926,7 @@ def _adopt_deferred_peers(
     :param run: The parked run (for its session and deps).
     :param agent: The parent agent this pass ran under.
     :param result: The pass result that ended on the deferred calls.
-    :param parent_pending: The pass's pending calls, as ``_pending_calls``
+    :param parent_pending: The pass's pending calls, as ``pending_calls``
         reads them.
     :return: ``{delegation_call_id: parked peer}`` for every delegation
         call whose peer can actually be resumed.
@@ -1644,7 +1963,7 @@ def _adopt_deferred_peers(
         adopted[cid] = {
             "handle": handle,
             "agent": peer_agent,
-            "pending": _pending_calls(handle.deferred_requests),
+            "pending": pending_calls(handle.deferred_requests),
             "messages": messages}
     return adopted
 
@@ -1882,31 +2201,43 @@ def _peer_deferred_results(answers: dict[str, dict[str, Any]]) -> Any:
 
 
 async def _resume_peer_once(
-    agent: Any, messages: list[Any], results: Any, deps: Any
+    agent: Any,
+    messages: list[Any],
+    results: Any,
+    deps: Any,
+    conversation: Any = None,
 ) -> Any:
     """Run one suspended peer pass to its next answer or its park.
 
     The peer's events stream through its own delegation handler, exactly
-    as they did when the library ran it inside the delegation.
+    as they did when the library ran it inside the delegation. When the
+    peer comes back from its own record, its stored conversation is
+    passed through, so the resumed run keeps the same conversation id and
+    its turns land on the same record instead of forking a fresh one.
 
     :param agent: The peer agent.
     :param messages: The suspended run's messages.
     :param results: The decisions for its parked calls.
     :param deps: The peer's deps for this pass.
+    :param conversation: The peer's stored Conversation, when available.
     :return: The pass result, or None when the pass itself failed.
     """
     from pydantic_ai.messages import DeferredToolRequests
 
+    run_kwargs: dict[str, Any] = {
+        "message_history": list(messages),
+        "deferred_tool_results": results,
+        "deps": deps,
+        "output_type": [str, DeferredToolRequests],
+        "usage_limits": _unbounded_usage()}
+    if conversation is not None:
+        # Passing the conversation keeps id, usage and any deferred
+        # requests it carries; message_history becomes redundant then.
+        run_kwargs.pop("message_history")
+        run_kwargs["conversation"] = conversation
     result = None
     try:
-        async with agent.run_stream_events(
-            None,
-            message_history=list(messages),
-            deferred_tool_results=results,
-            deps=deps,
-            output_type=[str, DeferredToolRequests],
-            usage_limits=_unbounded_usage(),
-        ) as events:
+        async with agent.run_stream_events(None, **run_kwargs) as events:
             async for event in events:
                 result = getattr(event, "result", None)
                 if result is not None:
@@ -1925,9 +2256,14 @@ def _repark_peer(parked: dict[str, Any], output: Any, result: Any) -> None:
     :param result: The resumed pass result, whose messages the next
         resume continues from.
     """
-    parked["pending"] = _pending_calls(output)
+    parked["pending"] = pending_calls(output)
     parked["messages"] = list(getattr(result, "all_messages", list)())
     handle = parked["handle"]
+    if handle is None:
+        # Rebuilt from the record by a durable resume: the re-park is
+        # persisted by the peer's own after_run, so there is no live
+        # handle to update.
+        return
     handle.deferred_requests = output
     try:
         handle.message_history = result.all_messages_json().decode()
@@ -1947,6 +2283,10 @@ def _settle_peer_handle(handle: Any) -> None:
 
     :param handle: The peer's task handle.
     """
+    if handle is None:
+        # Rebuilt from the record by a durable resume: there is no handle
+        # left to mark; the record is already written by the pass itself.
+        return
     handle.deferred_requests = None
     try:
         from subagents_pydantic_ai.types import TaskStatus
@@ -1968,7 +2308,6 @@ def _peer_output_text(output: Any) -> str:
     if callable(dump):
         return str(dump())
     import dataclasses
-    import json
 
     if dataclasses.is_dataclass(output) and not isinstance(output, type):
         return json.dumps(dataclasses.asdict(output), default=str)
@@ -1993,7 +2332,7 @@ def _fallback_denial(answer: dict[str, Any]) -> str:
     return "The user declined this call."
 
 
-def _pending_calls(deferred: Any) -> dict[str, dict[str, Any]]:
+def pending_calls(deferred: Any) -> dict[str, dict[str, Any]]:
     """The calls a parked pass holds, as plain dicts.
 
     Two kinds park: one that wants a decision (``approvals``) and one that
@@ -2038,6 +2377,39 @@ def _pending_calls(deferred: Any) -> dict[str, dict[str, Any]]:
     return out
 
 
+def scan_peer_messages(messages: list[Any]) -> dict[str, dict[str, Any]]:
+    """Unanswered tool calls left in a transcript.
+
+    Peers written before their deferred requests were stamped carry the
+    park only in their message history: a tool call with no matching
+    tool return is a call the user still owes a decision.
+
+    :param messages: The peer's stored messages.
+    :return: Pending entries shaped like ``pending_calls``.
+    """
+    from pydantic_ai.messages import ToolCallPart, ToolReturnPart
+
+    calls: dict[str, ToolCallPart] = {}
+    returned: set[str] = set()
+    for message in messages:
+        for part in getattr(message, "parts", None) or []:
+            if isinstance(part, ToolCallPart):
+                call_id = str(getattr(part, "tool_call_id", "") or "")
+                if call_id:
+                    calls[call_id] = part
+            elif isinstance(part, ToolReturnPart):
+                returned.add(str(getattr(part, "tool_call_id", "") or ""))
+    pending: dict[str, dict[str, Any]] = {}
+    for call_id, part in calls.items():
+        if call_id in returned:
+            continue
+        pending[call_id] = {
+            "tool_name": str(getattr(part, "tool_name", "") or ""),
+            "args": getattr(part, "args", {}) or {},
+            "kind": "approval"}
+    return pending
+
+
 def _call_args(call: Any) -> Any:
     """A parked call's arguments, as the model sent them."""
     args = getattr(call, "args", None)
@@ -2053,6 +2425,144 @@ def _steer_text(run: LiveRun) -> str:
     text = "\n\n".join(run._steers)
     run._steers.clear()
     return text
+
+
+async def parked_peer_calls(
+    session_id: str, root_dir: str
+) -> list[dict[str, Any]]:
+    """The parked peer runs under a session, oldest first.
+
+    A peer's park lives on its own record: its deferred requests and the
+    rebuild spec its recorder wrote. A peer that already finished carries
+    no deferred requests and is reported with ``finished`` set, so a
+    restart can deliver its recorded output instead of running it again.
+
+    :param session_id: The session to scan.
+    :param root_dir: Workspace root, for the conversation store.
+    :return: Peer entries, oldest first.
+    """
+    from berg_agents.coordination.peer_sessions import final_message_text
+    from berg_agents.durable_management import conversation_store
+    from berg_agents.durable_management.conversation_store import child_runs
+
+    try:
+        children = await child_runs(session_id)
+    except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - lineage is advisory
+        logger.info("parked peer scan skipped for %s: %s", session_id, exc)
+        return []
+    store = conversation_store.get_store(root_dir)
+    peers: list[dict[str, Any]] = []
+    for child in children:
+        cid = child["conversation_id"]
+        view = await store.record_view(cid)
+        if view is None:
+            continue
+        metadata = view["metadata"]
+        if metadata.get("stop"):
+            # A stopped tree's parks are dead letters, not pending
+            # decisions; a stop tombstones every peer it clears.
+            continue
+        deferred = view["deferred"]
+        deferred_pending = (
+            pending_calls(deferred) if deferred is not None else {}
+        )
+        try:
+            conv = await store.conversation(cid)
+            messages = list(getattr(conv, "messages", None) or [])
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - unreadable parks are skipped, not guessed
+            logger.info("peer transcript unreadable for %s: %s", cid, exc)
+            continue
+        scanned_pending = scan_peer_messages(messages)
+        pending = deferred_pending or scanned_pending
+        peers.append({
+            **child,
+            "pending": pending,
+            "finished": not pending,
+            "final_text": (
+                str(metadata.get("last_output") or "")
+                or final_message_text(messages)
+                if not pending
+                else ""
+            ),
+            "metadata": metadata})
+    return peers
+    return peers
+
+
+def match_parked_peers(
+    parent_pending: dict[str, dict[str, Any]], peers: list[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Pair parked parent delegation calls with their peers.
+
+    The peer's park is what parks the parent's delegation call, but no
+    id is shared between the two records, so the pairing is by name and
+    creation order: a delegation that names a peer (``subagent_type``)
+    takes the oldest unmatched parked peer of that name; anything else
+    takes the oldest — which is the order the delegations were issued
+    in, so identical simultaneous peers pair the same way. A call left
+    without a peer is one the user can act on directly (a gate park
+    from before its peer existed).
+
+    :param parent_pending: ``pending_calls`` of the parent's deferred.
+    :param peers: ``parked_peer_calls`` output, oldest first.
+    :return: ``(pairs, unmatched)`` — each pair carries the parent call
+        id, the peer's conversation id, agent name, pending calls and
+        finish state; unmatched is the leftover delegation call ids.
+    """
+    pairs: list[dict[str, Any]] = []
+    unmatched: list[str] = []
+    remaining = list(peers)
+    for call_id, call in parent_pending.items():
+        if (call.get("tool_name") or "") not in _DELEGATION_TOOLS:
+            continue
+        args = _decision_args(call)
+        name = str(args.get("subagent_type") or args.get("name") or "").strip()
+        index = None
+        if name:
+            for i, peer in enumerate(remaining):
+                if str(peer.get("agent_name") or "").strip() == name:
+                    index = i
+                    break
+        elif remaining:
+            index = 0
+        if index is None:
+            unmatched.append(call_id)
+            continue
+        pairs.append({"delegation_id": call_id, **remaining.pop(index)})
+    return pairs, unmatched
+
+
+async def merged_pending_calls(
+    session_id: str, root_dir: str, parent_pending: dict[str, dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Parent's parked calls with peer parked calls substituted in.
+
+    Delegation calls whose peer is itself parked are replaced by the
+    peer's own calls, each carrying ``parent_tool_call_id`` — exactly
+    what a live park shows. Anything that fails to pair is left as the
+    parent's own card, never hidden.
+    """
+    try:
+        peers = await parked_peer_calls(session_id, root_dir)
+    except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - status must not 500
+        logger.info("peer merge skipped for %s: %s", session_id, exc)
+        return [
+            {"tool_call_id": cid, **decision}
+            for cid, decision in parent_pending.items()
+        ]
+    pairs, _ = match_parked_peers(parent_pending, peers)
+    merged = dict(parent_pending)
+    for pair in pairs:
+        if pair["finished"]:
+            continue
+        merged.pop(pair["delegation_id"], None)
+        for cid, decision in pair["pending"].items():
+            merged[cid] = {
+                **decision,
+                "parent_tool_call_id": pair["delegation_id"]}
+    return [
+        {"tool_call_id": cid, **decision} for cid, decision in merged.items()
+    ]
 
 
 def get(session_id: str | None) -> LiveRun | None:
@@ -2118,9 +2628,16 @@ async def durable_pending_status(
     parked = getattr(conversation, "deferred_tool_requests", None)
     if parked is None:
         return None
-    pending = _pending_calls(parked)
+    pending = pending_calls(parked)
     if not pending:
         return None
+    merged = await merged_pending_calls(session_id, root_dir, pending)
+    if not merged:
+        # Nothing the user can answer: a delegation whose peer finished
+        # before the crash owns no card, and deliveries are the resume's
+        # job. Report the park as waiting with no pending so a following
+        # status poll is honest about there being nothing to click.
+        merged = []
     return {
         "live": True,
         "state": "waiting",
@@ -2128,10 +2645,7 @@ async def durable_pending_status(
         "outcome": None,
         "generation": 0,
         "steering": [],
-        "pending": [
-            {"tool_call_id": call_id, **decision}
-            for call_id, decision in pending.items()
-        ]}
+        "pending": list(merged)}
 
 
 async def durable_stop_status(

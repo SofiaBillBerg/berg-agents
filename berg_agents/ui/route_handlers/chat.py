@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
+import contextlib
 from dataclasses import replace
 import logging
 from typing import Any
@@ -87,12 +88,6 @@ _SSE_HEARTBEAT_SECONDS = 15.0
 MAX_TOOL_RESULT_CHARS = 100_000
 
 _MAX_EMPTY_STREAM_ATTEMPTS = 2
-
-#: How long one SSE connection to ``/api/chat/live`` may live. The client's
-#: EventSource reconnects on its own, so a bounded stream is
-#: indistinguishable from an unbounded one in the UI - while an unbounded
-#: one blocks uvicorn's graceful shutdown indefinitely.
-_LIVE_STREAM_SECONDS = 30.0
 
 #: A tool part's type, in either spelling the client may send: the AI
 #: SDK's static form (``tool-<name>``) or the dynamic form
@@ -1228,40 +1223,39 @@ async def _restore_peer_snapshot(
         logger.warning("snapshot backfill skipped: %s", exc)
 
 
-def _live_set_response() -> Response:
-    """SSE response streaming the set of sessions that have a live run.
+def _live_set_response(sessions: SessionManager) -> Response:
+    """SSE response streaming the set of sessions with a live run.
 
-    The full set goes out on connect and after every change, so a
-    reconnecting client resyncs with no cursor to track. The comment line
-    every 25 seconds keeps proxies from reaping an idle stream, and the
-    stream ends after ``_LIVE_STREAM_SECONDS`` so a graceful restart (an
-    uvicorn reload, a shutdown) never waits on a tab that is never going
-    to disconnect by itself.
+    The full payload goes out on connect, on every change, and on a short
+    tick, so a reconnecting client resyncs with no cursor to track and a
+    park that appears without a live run (one that survived a restart)
+    still reaches the sidebar within seconds. Each frame is
+    ``{"live": [ids], "waiting": [ids]}``. The stream never ends on its
+    own: it ends only when the browser closes it or the server begins
+    shutdown (``live_run.sse_shutdown``), so a tab holds one connection
+    for its lifetime instead of reconnecting every 30 seconds.
     """
     import json
 
     from berg_agents.ui import live_run as live_run_module
     from starlette.responses import StreamingResponse
 
+    root_dir = str(sessions._harness_root_dir())
+
     async def stream() -> Any:
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + _LIVE_STREAM_SECONDS
         queue = live_run_module.subscribe_live()
         try:
             yield "retry: 2000\n\n"
-            while True:
-                remaining = deadline - loop.time()
-                if remaining <= 0:
+            while not live_run_module.stream_shutdown_requested():
+                # A wake is a hint, not the data: the frame is built
+                # fresh each tick so the waiting half can never lag the
+                # live half.
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(queue.get(), timeout=2.0)
+                if live_run_module.stream_shutdown_requested():
                     return
-                try:
-                    snapshot = await asyncio.wait_for(
-                        queue.get(), timeout=min(25.0, remaining)
-                    )
-                    yield f"data: {json.dumps({'live': snapshot})}\n\n"
-                except TimeoutError:
-                    if loop.time() >= deadline:
-                        return
-                    yield ": berg-live\n\n"
+                frame = await live_run_module.live_frame(root_dir)
+                yield f"data: {json.dumps(frame)}\n\n"
         finally:
             live_run_module.unsubscribe_live(queue)
 
@@ -1288,8 +1282,11 @@ async def _track_chat_session(
     The run's id is adopted through :func:`_adopt_session` the moment it
     is minted.
 
-    Failure-isolated: sessions must never break chat, so any error
-    logs and returns ``(None, None)``.
+    Failure-isolated: sessions must never break chat. When the client
+    sent an id and tracking fails partway (a transient store hiccup), the
+    turn still runs in THAT session with no record context — never in a
+    freshly minted one. Silently relocating the message would strand it
+    where the user is not looking.
     """
     session_id: str | None = None
     conversation: Any = None
@@ -1315,8 +1312,12 @@ async def _track_chat_session(
         ).conversation(session_id)
     except Exception as exc:
         logger.warning("Session tracking skipped: %s", exc, exc_info=True)
-        session_id = None
-        conversation = None
+        # A failure must never silently mint a different session: the
+        # message belongs to the session the client named, even if this
+        # pass cannot read it back. The turn proceeds there (and any
+        # downstream failure is visible in that session) instead of
+        # appearing to work from a session the user is not looking at.
+        return session_id, None
     return session_id, conversation
 
 
@@ -1500,6 +1501,23 @@ async def _stop_requested_run(
     return {"stopped": stopped or durable}
 
 
+# One resume per session at a time. The client re-sends an approval
+# answer while the first POST is still in flight, and both would
+# otherwise rebuild the park from the record and spawn the delegation
+# twice — the doubled peers and duplicated work that showed up on a
+# restart-then-approve. The lock is held only around the check and the
+# rebuild-and-register, not the pass itself.
+_resume_locks: dict[str, asyncio.Lock] = {}
+
+
+def _resume_lock(session_id: str) -> asyncio.Lock:
+    """The resume lock for one session, created on first use."""
+    lock = _resume_locks.get(session_id)
+    if lock is None:
+        lock = _resume_locks[session_id] = asyncio.Lock()
+    return lock
+
+
 async def _resume_parked_turn(
     sessions: SessionManager,
     *,
@@ -1508,14 +1526,19 @@ async def _resume_parked_turn(
     agent: str,
     model_id: str,
     build_agent: Any,
+    answers: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[Any, str | None] | None:
-    """Resume a turn this process no longer holds, from its own record.
+    """Resume a turn this process no longer holds (single-flight).
 
     A run parked on a card survives a restart in one place: the
     conversation's record, which carries the calls it is waiting on. An
     answer that arrives with no live run to give it to starts a run from
     that conversation and hands it the decisions — the same shape a live
     run takes, from the durable half.
+
+    Concurrent answers for the same park share one rebuild: the second
+    caller finds the run the first one registered and follows it,
+    instead of driving the resume a second time.
 
     :param sessions: Session manager (active selection + workspace root).
     :param session_id: The session the answer names.
@@ -1528,8 +1551,39 @@ async def _resume_parked_turn(
     """
     if not session_id:
         return None
+    async with _resume_lock(session_id):
+        existing = live_run_for(session_id)
+        if existing is not None:
+            return existing, None
+        return await _resume_parked_turn_locked(
+            sessions,
+            session_id=session_id,
+            deferred=deferred,
+            agent=agent,
+            model_id=model_id,
+            build_agent=build_agent,
+            answers=answers,
+        )
+
+
+async def _resume_parked_turn_locked(
+    sessions: SessionManager,
+    *,
+    session_id: str | None,
+    deferred: Any,
+    agent: str,
+    model_id: str,
+    build_agent: Any,
+    answers: dict[str, dict[str, Any]] | None = None,
+) -> tuple[Any, str | None] | None:
+    """Rebuild a parked run from its record; call under the resume lock.
+
+    See :func:`_resume_parked_turn` for the contract; callers other than
+    it must hold ``_resume_lock(session_id)``.
+    """
+    if not session_id:
+        return None
     from berg_agents.durable_management import conversation_store
-    from pydantic_ai.messages import DeferredToolResults
 
     root_dir = str(sessions._harness_root_dir())
     store = conversation_store.get_store(root_dir)
@@ -1541,25 +1595,29 @@ async def _resume_parked_turn(
     parked = getattr(conversation, "deferred_tool_requests", None)
     if parked is None:
         return None
-    calls = _answers_from_deferred(deferred)
-    # One rule for every parked call, guard pauses included: resume only
-    # on a complete decision set naming every parked call. An answer
-    # naming the guard-paused call IS the user stepping in (approve or
-    # deny alike), which releases it and clears the unattended stretch;
-    # anything less hands pydantic-ai decisions for ids it no longer
-    # holds and every later call reads as unanswered.
-    parked_calls = list(parked.approvals) + list(parked.calls)
-    parked_ids = {
-        str(getattr(call, "tool_call_id", "")) for call in parked_calls
-    }
-    if not parked_ids or not parked_ids <= set(calls):
+    from berg_agents.ui.live_run import (
+        match_parked_peers,
+        parked_peer_calls,
+        pending_calls,
+    )
+
+    parent_pending = pending_calls(parked)
+    if not parent_pending:
         return None
-    origins = {
-        str(getattr(call, "tool_call_id", "")): str(
-            (getattr(call, "metadata", None) or {}).get("origin") or ""
-        )
-        for call in parked_calls
-    }
+    calls = answers if answers is not None else _answers_from_deferred(deferred)
+    # Peer delegation parks are answered on the peer's own calls; the
+    # delegation call itself carries no user decision. Match the parent's
+    # parked calls to their peers before checking completeness.
+    peer_records = await parked_peer_calls(session_id, root_dir)
+    peers, _unmatched = match_parked_peers(parent_pending, peer_records)
+    delegated = {pair["delegation_id"] for pair in peers}
+    peer_call_ids = {cid for pair in peers for cid in pair["pending"]}
+    required = (set(parent_pending) - delegated) | peer_call_ids
+    # Resume only on a complete decision set naming every outstanding
+    # call; an answer naming a guard-paused call IS the user stepping in.
+    parked_calls = list(parked.approvals) + list(parked.calls)
+    if not required <= set(calls):
+        return None
     if any(_is_guard_pause(call) for call in parked_calls):
         try:
             from berg_agents.durable_management import guard_progress
@@ -1567,7 +1625,74 @@ async def _resume_parked_turn(
             await guard_progress.reset(session_id)
         except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - logged; the resume still proceeds
             logger.warning("guard reset on durable resume skipped: %s", exc)
-    run = register_live_run(LiveRun(session_id))
+
+    from berg_agents.coordination.peer_sessions import final_message_text
+    from berg_agents.coordination.subagents import berg_agent_factory
+    from pydantic_ai.tools import ToolReturn
+
+    # A peer parked on its own calls is rebuilt from the record and
+    # resumed first; a peer that already finished delivers its recorded
+    # final message as the delegation's ToolReturn, so the parent never
+    # re-executes the delegation.
+    predelivered: dict[str, Any] = {}
+    peer_map: dict[str, dict[str, Any]] = {}
+    for pair in peers:
+        delegation_id = pair["delegation_id"]
+        if pair["finished"]:
+            text = pair["final_text"]
+            if not text:
+                try:
+                    peer_conv = await store.conversation(
+                        pair["conversation_id"]
+                    )
+                    text = final_message_text(
+                        list(getattr(peer_conv, "messages", None) or [])
+                    )
+                except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - degrade to the generic line
+                    logger.info(
+                        "peer final text unreadable for %s: %s",
+                        pair["conversation_id"],
+                        exc,
+                    )
+            predelivered[delegation_id] = ToolReturn(
+                text or "The peer completed without a final message."
+            )
+            continue
+        metadata = (
+            pair["metadata"] if isinstance(pair["metadata"], dict) else {}
+        )
+        spec = metadata.get("spec")
+        spec = (
+            spec
+            if isinstance(spec, dict) and spec
+            else {"name": pair["agent_name"]}
+        )
+        try:
+            peer_agent = berg_agent_factory(
+                spec, session_id=session_id, root_dir=root_dir
+            )
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - an unrebuildable peer keeps the parent parked
+            logger.warning(
+                "peer rebuild failed for %s: %s", pair["conversation_id"], exc
+            )
+            return None
+        try:
+            peer_conv = await store.conversation(pair["conversation_id"])
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - without the peer the parent cannot resume
+            logger.warning(
+                "peer record read skipped for %s: %s",
+                pair["conversation_id"],
+                exc,
+            )
+            return None
+        peer_map[delegation_id] = {
+            "handle": None,
+            "agent": peer_agent,
+            "messages": list(getattr(peer_conv, "messages", None) or []),
+            "conversation": peer_conv,
+            "pending": pair["pending"]}
+
+    run = LiveRun(session_id)
     run.root_dir = root_dir
     run.conversation = conversation
     # root_dir, explicitly. Without it `_assemble` falls back to "." and the
@@ -1580,20 +1705,129 @@ async def _resume_parked_turn(
         session_id=session_id, agent=agent, model_id=model_id, root_dir=root_dir
     )
     run.deps = await _turn_deps(sessions, session_id, model_id)
-    run.resume(
+    if not run.resume_from_park(
         agent=agent_obj,
         model_id=model_id,
         agent_name=agent or DEFAULT_AGENT,
-        deferred=DeferredToolResults(
-            approvals=_approval_results(calls, origins),
-            calls={
-                call_id: answer["result"]
-                for call_id, answer in calls.items()
-                if answer.get("kind") == "answer"
-            },
-        ),
-    )
+        peers=peer_map,
+        rest={
+            cid: dict(call)
+            for cid, call in parent_pending.items()
+            if cid not in delegated
+        },
+        predelivered=predelivered,
+        answers=calls,
+    ):
+        return None
     return run, None
+
+
+async def resume_finished_peer_parks(
+    sessions: SessionManager, *, limit: int = 20
+) -> list[str]:
+    """On startup, deliver peer outputs for parks whose peers finished
+    while this process was down — no prompt, exactly `auto-deliver`.
+
+    A peer that finished records its final message on its own record. A
+    parent still parked on the delegation call it spawned would, on the
+    next restart, be resumable only by re-running the peer or by the
+    user answering a card for work already done. Neither is right: the
+    decision was already made, so the recorded output is delivered as
+    the delegation's ToolReturn and the parent continues.
+
+    Failure-isolated per session; returns the resumed session ids.
+    """
+    from berg_agents.durable_management import conversation_store
+
+    resumed: list[str] = []
+    try:
+        root_dir = str(sessions._harness_root_dir())
+        store = conversation_store.get_store(root_dir)
+        candidates = await store.parked_session_ids(limit)
+    except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a sweep must not break boot
+        logger.warning("peer park sweep skipped: %s", exc)
+        return resumed
+
+    def build_agent(
+        *,
+        session_id: str,
+        agent: str,
+        model_id: str,
+        root_dir: str | None = None,
+    ) -> Any:
+        return _build_turn_agent(
+            sessions,
+            session_id=session_id,
+            agent=agent,
+            model_id=model_id,
+            root_dir=root_dir,
+        )
+
+    for sid in candidates:
+        try:
+            if live_run_for(sid) is not None:
+                continue
+            done = await _resume_finished_peer_session(
+                sessions, root_dir, sid, build_agent
+            )
+            if done:
+                resumed.append(sid)
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - one bad session must not stop the sweep
+            logger.warning("peer park resume skipped for %s: %s", sid, exc)
+    return resumed
+
+
+async def _resume_finished_peer_session(
+    sessions: SessionManager, root_dir: str, sid: str, build_agent: Any
+) -> bool:
+    """Resume one parked parent whose delegation peers have all finished.
+
+    Returns whether a resume was started. A peer that still owes its own
+    decision keeps the session skipped; the user answers it as usual.
+    """
+    from berg_agents.durable_management import conversation_store
+    from berg_agents.ui.live_run import (
+        match_parked_peers,
+        parked_peer_calls,
+        pending_calls,
+    )
+
+    store = conversation_store.get_store(root_dir)
+    conversation = await store.conversation(sid)
+    parked = getattr(conversation, "deferred_tool_requests", None)
+    pending = pending_calls(parked) if parked is not None else {}
+    if not pending:
+        return False
+    peers_list = await parked_peer_calls(sid, root_dir)
+    peers, _ = match_parked_peers(pending, peers_list)
+    delegated = {pair["delegation_id"] for pair in peers}
+    if not delegated:
+        return False
+    if any(not pair["finished"] for pair in peers):
+        # A peer still owes answers — the park is genuinely open;
+        # the user answers it as usual.
+        return False
+    if set(pending) - delegated:
+        # The parent is also parked on something of its own —
+        # that decision belongs to the user, not the sweep.
+        return False
+    view = await store.get(conversation_id=sid)
+    summary = view.summary
+    agent_name = str(getattr(summary, "agent", "") or "")
+    model_id = str(getattr(summary, "model", "") or "")
+    run = await _resume_parked_turn(
+        sessions,
+        session_id=sid,
+        deferred=None,
+        agent=agent_name,
+        model_id=model_id,
+        build_agent=build_agent,
+        answers={},
+    )
+    if run is None:
+        return False
+    logger.info("peer park auto-resumed on boot for %s", sid)
+    return True
 
 
 async def _turn_deps(
@@ -1612,6 +1846,7 @@ async def _turn_deps(
     :return: The configured :class:`AgentDeps`.
     """
     from berg_agents.agent_utilities.deps import AgentDeps
+    from berg_agents.agents.monitor_queue import shared_message_queue
 
     chosen = model_id
     try:
@@ -1623,7 +1858,12 @@ async def _turn_deps(
     except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - the request's pick stands
         logger.warning("recorded model read skipped: %s", exc)
     return AgentDeps(
-        workspace_root=str(sessions._harness_root_dir()), chat_model=chosen
+        workspace_root=str(sessions._harness_root_dir()),
+        chat_model=chosen,
+        # The same queue the built agent drains: monitor events steer
+        # through deps.message_queue into that drain (see
+        # agents/monitor_queue.py).
+        message_queue=shared_message_queue(),
     )
 
 
@@ -1874,7 +2114,7 @@ def _chat_error_hint(text: str) -> str:
 def _track_context_usage(agent: Any) -> None:
     """Report the chat agent's context usage into the gauge holder.
 
-    ``ReportContextUsage`` already emits ``ContextUsageEvent`` on every
+    ``ReportContextUsage`` already emits ``ContextUsageMeasuredEvent`` on every
     model request; without a subscriber nothing read it, so the user
     could not see the context filling or compaction arriving - and,
     since the cache settings ride the same request, could not see
@@ -1893,10 +2133,10 @@ def _track_context_usage(agent: Any) -> None:
         return
     try:
         from berg_agents.ui import context_usage
-        from pydantic_ai_harness.compaction import ContextUsageEvent
+        from pydantic_ai_harness.compaction import ContextUsageMeasuredEvent
 
         def _on_usage(ctx: Any, event: Any) -> None:
-            # pydantic-ai delivers more than ContextUsageEvent to a
+            # pydantic-ai delivers more than ContextUsageMeasuredEvent to a
             # handler registered by type (PartStartEvent and friends
             # arrive too), so filter on the fields we actually read
             # rather than trusting the subscription's type.
@@ -1909,7 +2149,7 @@ def _track_context_usage(agent: Any) -> None:
         # NOTE: handler FIRST. `on_event(event_type, handler)` registers
         # the handler as an extra *event type* and silently fires never —
         # which is exactly what happened before this was caught.
-        agent.on_event(_on_usage, ContextUsageEvent)
+        agent.on_event(_on_usage, ContextUsageMeasuredEvent)
         agent._berg_usage_subscribed = True
     except Exception as exc:
         logger.warning(f"Context usage gauge unavailable: {exc}")
@@ -2167,14 +2407,14 @@ def register_chat_routes(
 
     @router.get("/api/chat/live")
     async def chat_live() -> Response:
-        """The set of sessions with a live run, pushed as it changes.
+        """The live session set, pushed as it changes.
 
-        One subscription for the whole sidebar; the full set is sent on
-        connect and re-sent after every change, so a dropped or reconnected
-        client resyncs with no cursor to track. The comment line every 25
-        seconds keeps proxies from reaping an idle stream, and the stream
-        ends after ``_LIVE_STREAM_SECONDS`` so a graceful restart (an
-        uvicorn reload, a shutdown) never waits on a tab that is never
-        going anywhere to disconnect by itself.
+        One subscription for the whole sidebar; each frame carries
+        ``{"live": [ids], "waiting": [ids]}``. ``waiting`` adds sessions
+        parked durably on a decision, which no live run holds; the frame
+        is re-sent every couple of seconds and on every change, so a
+        dropped or reconnected client resyncs with no cursor to track.
+        The stream lives as long as the browser keeps it open; the server
+        ends it only on shutdown.
         """
-        return _live_set_response()
+        return _live_set_response(sessions)

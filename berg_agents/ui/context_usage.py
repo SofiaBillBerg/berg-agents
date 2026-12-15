@@ -18,7 +18,7 @@
 """Live context-window usage, so a gauge can show what compaction sees.
 
 ``ReportContextUsage`` (a harness capability on the chat agent) emits a
-``ContextUsageEvent`` on every model request. Nothing consumed it, so the
+``ContextUsageMeasuredEvent`` on every model request. Nothing consumed it, so the
 user had no way to see the context filling up or compaction approaching —
 it just happened, mid-conversation, with the history suddenly shorter.
 
@@ -57,7 +57,7 @@ def record(session_id: str | None, event: Any) -> None:
 
     :param session_id: Session the run belongs to (None is ignored —
         there is nothing to attribute the reading to).
-    :param event: ``ContextUsageEvent`` (used/window/fraction/resolved).
+    :param event: ``ContextUsageMeasuredEvent`` (used/window/fraction/resolved).
     """
     if not session_id:
         return

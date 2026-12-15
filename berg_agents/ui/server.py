@@ -232,9 +232,38 @@ async def _lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         )
     except Exception as exc:
         logger.warning("Postgres not started: %s", exc)
+    # Sessions whose delegated peer finished while this process was down
+    # would otherwise sit parked on a decision nobody needs to make: the
+    # peer's recorded output is delivered as the delegation's ToolReturn
+    # and the parent turn continues on its own. Bounded and logged.
+    try:
+        from berg_agents.ui.route_handlers.chat import (
+            resume_finished_peer_parks,
+        )
+
+        sessions = getattr(app.state, "sessions", None)
+        if sessions is not None:
+            resumed = await resume_finished_peer_parks(sessions)
+            if resumed:
+                logger.info(
+                    "Auto-delivered peer results on boot for %d session(s): %s",
+                    len(resumed),
+                    ", ".join(resumed),
+                )
+    except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a sweep must not block boot
+        logger.warning("Peer park auto-delivery skipped: %s", exc)
     try:
         yield
     finally:
+        # Open SSE streams have no deadline of their own; end them so
+        # uvicorn's stop does not wait on live browser tabs. The stream
+        # loops check this event on every wake (2s) and unsubscribe.
+        try:
+            from berg_agents.ui import live_run as _live_run
+
+            _live_run.request_live_stream_shutdown()
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - shutdown must not fail on this
+            logger.warning("live-stream shutdown signal failed: %s", exc)
         try:
             from berg_agents.durable_management import postgres
 
