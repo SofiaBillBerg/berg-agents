@@ -365,7 +365,6 @@ def _select_conversation_model(context: Any) -> Any:
     # flattened every agent onto one model, so a peer could never reach
     # the advanced model its complexity tier is configured for.
     return context.model
-    
 
 
 def _delegation_gate_enabled() -> bool:
@@ -522,6 +521,7 @@ def _deep_agent_for_one_path(
     :param root_dir: Workspace root the project resolves from.
     :return: The configured deep agent.
     """
+    from berg_agents.agents.monitor_queue import shared_message_queue
     from berg_agents.coordination.bus import BergMessageBus
     from berg_agents.coordination.subagents import (
         berg_default_model,
@@ -574,6 +574,17 @@ def _deep_agent_for_one_path(
     if workspace is not None:
         capabilities.remove(workspace)
 
+    # Price by the provider and model the user configured, not the wire
+    # name pydantic-ai gives an OpenAI-compatible model. The library's
+    # CostTracking is switched off for the deep agent and replaced with
+    # berg's one subclass (same lifecycle, configured identity lookup);
+    # this touches no endpoint, credentials or wire protocol.
+    from berg_agents.providers.pricing import BergCostTracking
+    from pydantic_ai_shields import CostTracking
+
+    if not any(isinstance(c, CostTracking) for c in capabilities):
+        capabilities.append(BergCostTracking())
+
     # The console capability parks on DeferredToolRequests, so the output
     # union is stated here for every agent it rides.
     from pydantic_ai.messages import DeferredToolRequests
@@ -620,8 +631,11 @@ def _deep_agent_for_one_path(
         include_subagents=coordinating,
         include_teams=coordinating,
         include_checkpoints=False,
-        # No entry-point console: berg's ConsoleCapability above owns the
-        # file tools on the native path; other agents keep berg's file tools.
+        # The one queue monitor events steer into; the turn's deps carry
+        # the same instance (see agents/monitor_queue.py).
+        message_queue=shared_message_queue(),
+        # No entry-point console: berg's ConsoleCapability owns the file
+        # tools for every agent (see _assemble).
         include_filesystem=False,
         include_execute=False,
         interrupt_on={},
@@ -629,7 +643,9 @@ def _deep_agent_for_one_path(
         include_plan=False,
         include_memory=False,
         include_skills=False,
-        include_monitoring=True,  # False,
+        # Monitoring watches long-lived commands and steers their output
+        # back into the run; only shell-spawning profiles get it.
+        include_monitoring=bool(profile.allow_shell and not profile.read_only),
         include_builtin_subagents=False,
         include_history_archive=False,
         web_search=False,
@@ -645,6 +661,9 @@ def _deep_agent_for_one_path(
         # configured.
         context_manager=False,
         thinking=False,
+        # berg's BergCostTracking capability above replaces the library's
+        # default one: it resolves prices from configured provider/model.
+        cost_tracking=False,
     )
     # The task manager is the one seam the library exposes for the bus
     # (``agent._task_manager``); a delegated peer registers on it as

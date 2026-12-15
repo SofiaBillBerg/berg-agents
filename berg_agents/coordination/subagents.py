@@ -261,6 +261,15 @@ def berg_agent_factory(
     from berg_agents.coordination.peer_sessions import peer_session_recording
     from berg_agents.ui.delegation_stream import delegation_event_stream_handler
 
+    # The minimal rebuild input, persisted on the peer's record so a
+    # restart can rebuild this exact peer to resume it. Roster peers
+    # rebuild from the name alone; ad-hoc ones need these.
+    peer_spec = {
+        "name": requested_name,
+        "description": description,
+        "instructions": instructions,
+        "model": str(config.get("model") or "")}
+
     # A peer's own stream is relayed onto the turn that delegated it, so
     # its work is visible instead of a card that answers once at the end.
     # Set on the instance because ``Agent``'s constructor takes no handler
@@ -275,7 +284,9 @@ def berg_agent_factory(
             *_peer_recorder(requested_name),
             # The peer's own conversation, written under the peer's own id:
             # a peer session must read as a session, not an empty row.
-            *peer_session_recording(requested_name, session_id or "", root_dir)],
+            *peer_session_recording(
+                requested_name, session_id or "", root_dir, spec=peer_spec
+            )],
         # The peer's own tier, so auto-mode and the complexity pool pick
         # for the work it is doing rather than inheriting whatever the
         # spawning agent was running. The tier is berg's own setting for

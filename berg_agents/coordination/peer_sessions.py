@@ -92,9 +92,35 @@ def resolvable_agent(name: str) -> str:
     return name
 
 
+#: Cap on the assistant text persisted for reply-on-behalf-of replay. The
+#: full turn is in the messages table anyway; this is the working copy a
+#: resumed parent reads without parsing the whole transcript.
+_MAX_LAST_OUTPUT = 32_000
+
+
 def _peer_subtitle(parent_session: str) -> str:
     """The sidebar line for a peer: which session spawned it."""
     return f"peer of {parent_session}" if parent_session else "peer"
+
+
+def final_message_text(messages: list[Any]) -> str:
+    """The last assistant text in a run's messages, if any."""
+    try:
+        from pydantic_ai.messages import ModelResponse, TextPart
+
+        for message in reversed(messages):
+            if not isinstance(message, ModelResponse):
+                continue
+            parts = [
+                str(getattr(p, "content", ""))
+                for p in getattr(message, "parts", [])
+                if isinstance(p, TextPart) and getattr(p, "content", "")
+            ]
+            if parts:
+                return "\n".join(parts)
+    except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - the text is a convenience, never load-bearing
+        logger.info("peer final text unreadable: %s", exc)
+    return ""
 
 
 async def _ensure_peer_record(
@@ -118,6 +144,64 @@ async def _ensure_peer_record(
     )
 
 
+async def _record_run_end(store: Any, child: str, result: Any) -> None:
+    """Persist what the peer is waiting on, or that it is done.
+
+    A peer that stops on a gated call parks with its deferred requests on
+    its own record, so a restart can resume it without any handle. A peer
+    that finished carries no deferred requests, and its final text rides
+    the record so a parent resuming after a crash can deliver it without
+    re-running anything. Stamped on every pass, so a re-park overwrites a
+    stale state either way.
+    """
+    from pydantic_ai import Conversation
+    from pydantic_ai.usage import RunUsage
+
+    conversation = getattr(result, "conversation", None)
+    deferred = (
+        getattr(conversation, "deferred_tool_requests", None)
+        if conversation is not None
+        else None
+    )
+    if conversation is None:
+        # No conversation on the result: synthesize one, so the deferred
+        # slot still lands on the record.
+        output = getattr(result, "output", None)
+        try:
+            from pydantic_ai.messages import DeferredToolRequests
+
+            deferred = (
+                output if isinstance(output, DeferredToolRequests) else None
+            )
+        except Exception:  # ruff: ignore[catch-exception-or-base-exception] - leave empty on any surprise
+            deferred = None
+        conversation = Conversation(
+            messages=list(getattr(result, "all_messages", list)() or []),
+            usage=RunUsage(),
+            conversation_id=child,
+            deferred_tool_requests=deferred,
+        )
+    else:
+        conversation = Conversation(
+            messages=list(conversation.messages),
+            usage=getattr(conversation, "usage", RunUsage()),
+            conversation_id=child,
+            deferred_tool_requests=deferred,
+        )
+    await store.save_conversation_state(child, conversation)
+    if deferred is None:
+        text = final_message_text(list(conversation.messages))
+        if text:
+            try:
+                await store.merge_metadata(
+                    child, {"last_output": text[:_MAX_LAST_OUTPUT]}
+                )
+            except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - convenience field only
+                logger.info(
+                    "peer last output not recorded for %s: %s", child, exc
+                )
+
+
 class PeerSessionRecord(AbstractCapability[Any]):
     """Write the peer's own conversation under the peer's own session id.
 
@@ -130,12 +214,23 @@ class PeerSessionRecord(AbstractCapability[Any]):
     """
 
     def __init__(
-        self, *, peer_name: str, parent_session: str, root_dir: str
+        self,
+        *,
+        peer_name: str,
+        parent_session: str,
+        root_dir: str,
+        spec: dict[str, str] | None = None,
     ) -> None:
-        """Bind the recorder to one peer and its delegating session."""
+        """Bind the recorder to one peer and its delegating session.
+
+        :param spec: The minimal rebuild input for this peer (name,
+            description, instructions, model). Persisted on the record so
+            a restart can rebuild the peer that is parked on a decision.
+        """
         self._peer_name = peer_name
         self._parent = parent_session
         self._root = root_dir or "."
+        self._spec = dict(spec) if spec else None
 
     async def before_run(self, ctx: RunContext[Any]) -> None:
         """Create the peer's session record, so it exists mid-delegation."""
@@ -153,6 +248,17 @@ class PeerSessionRecord(AbstractCapability[Any]):
             logger.info(
                 "peer session pre-create skipped for %s: %s", child, exc
             )
+        if self._spec is not None:
+            # The spec rides the record so a restart can rebuild this exact
+            # peer; rewritten each pass, it survives config edits between
+            # passes rather than only the first.
+            try:
+                from berg_agents.durable_management import conversation_store
+
+                store = conversation_store.get_store(self._root)
+                await store.merge_metadata(child, {"spec": self._spec})
+            except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - never break a delegation
+                logger.info("peer spec not recorded for %s: %s", child, exc)
 
     async def after_run(self, ctx: RunContext[Any], *, result: Any) -> Any:
         """Persist the peer's messages under its own conversation id."""
@@ -188,6 +294,7 @@ class PeerSessionRecord(AbstractCapability[Any]):
             store = conversation_store.get_store(root)
             await conversation_store.record_turn(store, child, messages)
             await self._record_agent(store, child)
+            await _record_run_end(store, child, result)
         except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a peer outlives its recorder
             logger.warning("peer session not recorded for %s: %s", child, exc)
         return result
@@ -213,7 +320,11 @@ class PeerSessionRecord(AbstractCapability[Any]):
 
 
 def peer_session_recording(
-    peer_name: str, parent_session: str, root_dir: str | Path | None
+    peer_name: str,
+    parent_session: str,
+    root_dir: str | Path | None,
+    *,
+    spec: dict[str, str] | None = None,
 ) -> list[PeerSessionRecord]:
     """The recorder a peer carries, or none when it cannot be built.
 
@@ -224,6 +335,9 @@ def peer_session_recording(
         session's agent when it resolves).
     :param parent_session: The session that delegated to the peer.
     :param root_dir: Workspace root the transcript resolves against.
+    :param spec: The minimal rebuild input (name, description,
+        instructions, model) persisted on the peer's record, so a
+        restart can rebuild this exact peer to resume it.
     :return: A single recording capability, or empty on failure.
     """
     try:
@@ -232,6 +346,7 @@ def peer_session_recording(
                 peer_name=peer_name,
                 parent_session=parent_session,
                 root_dir=str(root_dir or "."),
+                spec=spec,
             )
         ]
     except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a peer outlives its recorder

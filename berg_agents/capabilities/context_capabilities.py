@@ -38,7 +38,7 @@ to Ollama/OpenAI-compatible endpoints):
     ``FallbackCompaction`` so a model error during compaction degrades to
     a deterministic trim instead of killing the request.
 ``ReportContextUsage``
-    Emits ``ContextUsageEvent`` (used/window/fraction) so the web UI can
+    Emits ``ContextUsageMeasuredEvent`` (used/window/fraction) so the web UI can
     show a live context gauge.
 ``Memory``
     Cross-session notebook: ``write_memory``/``read_memory``/
@@ -152,6 +152,34 @@ class ModelLimit(NamedTuple):
     output: int | None
 
 
+def _lookup_model(models: dict[str, Any], model_id: str) -> Any:
+    """Find a config entry for the id the runtime actually uses.
+
+    The bare config key wins, so ids that contain colons themselves
+    (``bonsai-2:9b``, ``hf.co/name:latest``) are never split. A qualified
+    ``provider:model`` id is then looked up under that exact provider,
+    which matters when two providers declare the same bare model name.
+    Finally the wire's canonical prefix (``openai:bonsai-2:9b``) is
+    stripped segment by segment: that prefix is not a configured provider
+    and must not claim a model owned by another block.
+    """
+    entry = models.get(model_id)
+    if entry is not None:
+        return entry
+    if ":" in model_id:
+        provider, _, remainder = model_id.partition(":")
+        entry = models.get(f"{provider}/{remainder}")
+        if entry is not None:
+            return entry
+    candidate = model_id
+    while ":" in candidate:
+        candidate = candidate.split(":", 1)[1]
+        entry = models.get(candidate)
+        if entry is not None:
+            return entry
+    return None
+
+
 def _model_limit(model_id: str | None) -> ModelLimit | None:
     """The ``limit`` block THIS model declares, both fields, or None.
 
@@ -174,7 +202,7 @@ def _model_limit(model_id: str | None) -> ModelLimit | None:
     try:
         from berg_agents.config.settings import get_settings
 
-        entry = _models_by_id(get_settings()).get(model_id)
+        entry = _lookup_model(_models_by_id(get_settings()), model_id)
     except Exception as exc:  # Defensive: compaction must never break.
         logger.debug("model limit unreadable for %s: %s", model_id, exc)
         return None
@@ -289,7 +317,7 @@ def _declared_window_for(model_id: str) -> int | None:
             "model context window unreadable for %s: %s", model_id, exc
         )
         return None
-    entry = models.get(model_id)
+    entry = _lookup_model(models, model_id)
     if not isinstance(entry, dict):
         return None
     limit = entry.get(_LIMIT_KEY)
@@ -627,6 +655,15 @@ def build_compaction_capabilities(model_id: str | None = None) -> list[Any]:
         # refuses size kwargs outright), so the fraction and the model's
         # window - declared, else the global fallback - sit there, linked
         # to this one strategy.
+        # The retained tail is derived from the same target the tiers
+        # escalate against, not a fixed message count: a fixed floor
+        # larger than the target can never be compacted below it and the
+        # strategies decline forever. Half the target leaves room for
+        # the summary itself; never zero so short histories keep context.
+        target = max(
+            1, int((window.model_window or window.fallback) * _TARGET_FRACTION)
+        )
+        keep_tokens = max(256, target // 2)
         compaction = FallbackCompaction(
             id="chat-fallback_compaction",
             fallback_chain=[
@@ -639,7 +676,7 @@ def build_compaction_capabilities(model_id: str | None = None) -> list[Any]:
                         SummarizingCompaction(
                             # Inherits the running agent's model; reached
                             # only when cheaper tiers fall short.
-                            keep_messages=20,
+                            keep_tokens=keep_tokens,
                             receipts=True,
                         )],
                     # A fraction resolves against the model's real
@@ -654,8 +691,8 @@ def build_compaction_capabilities(model_id: str | None = None) -> list[Any]:
                 # no model call, so an errored summarization degrades to
                 # a shorter history instead of a dead request. As a chain
                 # strategy its own trigger never fires; `compact()` trims
-                # to keep_messages.
-                SlidingWindowCompaction(keep_messages=20, receipts=True)],
+                # to keep_tokens.
+                SlidingWindowCompaction(keep_tokens=keep_tokens, receipts=True)],
         )
         threshold = CompactionThreshold(
             fraction=_TARGET_FRACTION,

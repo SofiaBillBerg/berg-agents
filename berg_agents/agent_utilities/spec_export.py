@@ -689,6 +689,10 @@ def _own_tool_names(agent: str) -> list[str]:
             return []
     names: set[str] = set()
     for toolset in getattr(agent_obj, "toolsets", None) or []:
+        # The deep agent's monitor toolset is capability-provided, not
+        # the profile's own tools, on whichever profiles carry it.
+        if getattr(toolset, "id", None) == "deep-monitor":
+            continue
         names.update(
             str(name) for name in getattr(toolset, "tools", None) or {}
         )

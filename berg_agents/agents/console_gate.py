@@ -34,6 +34,10 @@ from pydantic_ai_backends.capability import (
 
 logger = logging.getLogger(__name__)
 
+#: The monitor tool that spawns a shell command, mapped to the execute
+#: operation so the compiled ruleset governs it like any other command.
+_MONITOR_SPAWN_TOOL = "start_monitor"
+
 
 def _shell_allowed() -> bool:
     """Whether the execute tool may be offered at all.
@@ -57,7 +61,13 @@ def _operation_target(call: Any, args: Any) -> tuple[str, str] | None:
     :param args: Its arguments.
     :return: ``(operation, target)``, or None for a call no rule governs.
     """
-    operation = TOOL_OPERATIONS.get(str(getattr(call, "tool_name", "") or ""))
+    tool_name = str(getattr(call, "tool_name", "") or "")
+    if tool_name == _MONITOR_SPAWN_TOOL:
+        # start_monitor spawns a shell command through the deep agent's
+        # monitor toolset, which the console operations do not name;
+        # its command is governed as execute.
+        return "execute", str(args.get("command", "*"))
+    operation = TOOL_OPERATIONS.get(tool_name)
     if operation is None:
         return None
     if operation in PATH_OPERATIONS:
@@ -85,6 +95,9 @@ class BergConsoleCapability(ConsoleCapability):
         :return: The arguments, unchanged.
         :raises ApprovalRequired: When the verdict is "ask" and the user
             has not approved this call yet.
+        :raises PermissionDeniedError: When the verdict is "deny" for a
+            monitor spawn - that toolset has no guard of its own, so the
+            refusal happens here, before anything is spawned.
         """
         if getattr(ctx, "tool_call_approved", False) or self._checker is None:
             return args
@@ -92,7 +105,16 @@ class BergConsoleCapability(ConsoleCapability):
         if marked is None:
             return args
         operation, target = marked
-        if self._checker.check_sync(operation, target) != "ask":
+        verdict = self._checker.check_sync(operation, target)
+        if (
+            verdict == "deny"
+            and operation == "execute"
+            and str(getattr(call, "tool_name", "") or "") == _MONITOR_SPAWN_TOOL
+        ):
+            from pydantic_ai_backends.permissions import PermissionDeniedError
+
+            raise PermissionDeniedError(operation, target)
+        if verdict != "ask":
             return args
         from pydantic_ai.exceptions import ApprovalRequired
 
