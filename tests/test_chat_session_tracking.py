@@ -23,8 +23,9 @@ moment one message was sent.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 import asyncio
+
+from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
 

@@ -449,8 +449,9 @@ def test_the_permissions_block_compiles_to_one_ruleset() -> None:
     checker matters: a ruleset whose verdicts drift from the lists
     would park allowed commands and wave denied ones through.
     """
-    from berg_agents.config.permissions import compile_ruleset
     from pydantic_ai_backends.permissions import PermissionChecker
+
+    from berg_agents.config.permissions import compile_ruleset
 
     block = {
         "mode": "auto",

@@ -2,43 +2,65 @@ flavor = "quarto"
 
 [format]
 line-width = 100
-wrap = "semantic"
+wrap = "reflow"
 math-delimiter-style = "preserve"
 math = "reflow"
 math-indent = 2
 line-ending = "lf"
+tab-stops = "normalize"
+tab-width = 4
+smart-punctuation = "unicode"
+table-indent = 0
 
 [extensions]
+auto-identifiers = true
 autolinks = true
+backtick-code-blocks = true
+blank-before-blockquote = true
+blank-before-header = true
 citations = true
+definition-lists = true
 emoji = true
+example-lists = true
+executable-code = true
 fancy-lists = true
+fenced-code-attributes = true
+fenced-code-blocks = true
 hard-line-breaks = false
+header-attributes = true
 implicit-figures = true
+implicit-header-references = true
+inline-code-attributes = true
 inline-images = true
 inline-links = true
 link-attributes = true
+mark=true
 pandoc-title-block = true
+pymdownx-details = true
+python-markdown-admonitions = true
 quarto-callouts = true
 quarto-crossrefs = true
 quarto-shortcodes = true
 reference-links = true
 shortcut-reference-links = true
+smart = true
+smart-quotes = true
+startnum = true
 task-lists = true
 yaml-metadata-block = true
 
 [formatters]
 r = "arity"
 python = "ruff"
-js = "prettier"
-ts = "prettier"
+javascript = "prettier"
+typescript = "prettier"
 [linters]
 r = "arity"
 python = "ruff"
 sh = "shfmt"
-js = "eslint"
-ts = "eslint"
+javascript = "eslint"
+typescript = "eslint"
 
 [flavors]
-gfm = ["README.md"]
-quarto = ["***/**/*.md", "**/**/*.qmd", "**/**/*.rmd"]
+gfm = ["**/*.md"]
+quarto = ["**/**/*.qmd", "**/**/*.rmd"]

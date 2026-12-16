@@ -27,9 +27,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+
 from types import SimpleNamespace
 
 import pytest
+
 from pydantic_ai.usage import RequestUsage, RunUsage
 
 from berg_agents.providers.models import resolve_model_instance

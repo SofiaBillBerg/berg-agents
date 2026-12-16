@@ -20,12 +20,14 @@ behind instead.
 from __future__ import annotations
 
 import dataclasses
+import json
+
 from collections.abc import Iterable
 from datetime import UTC, datetime
-import json
 from typing import Any
 
 import pytest
+
 from pydantic_ai.conversation_store import (
     ConversationConflict,
     ConversationRecord,
