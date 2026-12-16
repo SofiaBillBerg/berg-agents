@@ -75,11 +75,7 @@ def main() -> None:
         ]
 
         for file in files:
-            _, ext = (
-                pathlib.Path(file).stem,
-                pathlib.Path(file).suffix,
-                pathlib.Path(file).parent,
-            )
+            ext = pathlib.Path(file).suffix
             header = get_commented_header(ext.lower())
 
             if not header:
