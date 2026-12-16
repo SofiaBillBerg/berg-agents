@@ -23,13 +23,11 @@ Integrates with berg_agents approval system when available.
 """
 
 import asyncio
-import logging
-
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
+import logging
 from typing import Any
-
 
 logger = logging.getLogger(__name__)
 
