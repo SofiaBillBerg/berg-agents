@@ -58,7 +58,7 @@ class AgentCapability(PluginCapability):
     """A plugin capability that provides an agent."""
 
     type: str = "agent"
-    agent_class: type[AbstractAgent] = None
+    agent_class: type[AbstractAgent] = None  # ruff: ignore[builtin-attribute-shadowing] - `type` is the capability discriminator
     complexity_level: TaskComplexity = TaskComplexity.STANDARD
 
 
@@ -66,7 +66,7 @@ class AgentCapability(PluginCapability):
 class ProviderCapability(PluginCapability):
     """A plugin capability that provides a provider."""
 
-    type: str = "provider"
+    type: str = "provider"  # ruff: ignore[builtin-attribute-shadowing] - `type` is the capability discriminator
     provider_id: str = ""
     models: dict[str, dict[str, Any]] | None = None  # model_id -> model_info
 
@@ -75,9 +75,9 @@ class ProviderCapability(PluginCapability):
 class BackendCapability(PluginCapability):
     """A plugin capability that provides a backend."""
 
-    type: str = "backend"
+    type: str = "backend"  # ruff: ignore[builtin-attribute-shadowing] - `type` is the capability discriminator
     backend_type: str = ""  # "search", "memory", "storage"
-    backend_class: type[Any] = None
+    backend_class: type[Any] = None  # ruff: ignore[builtin-attribute-shadowing] - `type` is the capability discriminator
 
 
 @dataclass

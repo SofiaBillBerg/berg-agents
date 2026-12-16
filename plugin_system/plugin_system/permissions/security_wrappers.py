@@ -62,7 +62,7 @@ class SecureFilesystem:
         # Audit log
         await self._audit("read_file", {"path": path})
         # Perform operation
-        return Path(path).read_text(encoding="utf-8")
+        return await asyncio.to_thread(Path(path).read_text, encoding="utf-8")
 
     async def write_file(self, path: str, content: str) -> None:
         """Write file with permission check."""
@@ -75,7 +75,9 @@ class SecureFilesystem:
         # Audit log
         await self._audit("write_file", {"path": path, "size": len(content)})
         # Perform operation
-        Path(path).write_text(content, encoding="utf-8")
+        await asyncio.to_thread(
+            Path(path).write_text, content, encoding="utf-8"
+        )
 
     async def _audit(self, operation: str, details: dict[str, Any]) -> None:
         """Write to audit log."""

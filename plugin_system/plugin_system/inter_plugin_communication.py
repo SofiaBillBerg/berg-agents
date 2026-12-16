@@ -176,7 +176,7 @@ class EventAggregator:
         """
         collected: list[Event] = []
 
-        async def collect(event: Event) -> None:
+        async def collect(event: Event) -> None:  # ruff: ignore[unused-async] - an awaited event-bus callback
             """Aggregate incoming events.
 
             :param event:

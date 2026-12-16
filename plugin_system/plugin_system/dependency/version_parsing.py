@@ -23,6 +23,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import total_ordering
 import re
@@ -110,7 +111,7 @@ class VersionConstraint:
         """Parse constraint string."""
         return cls(constraint_str)
 
-    def _parse(self, constraint: str):
+    def _parse(self, constraint: str) -> list[Callable[[Version], bool]]:
         """Parse constraint into matcher functions."""
         constraint = constraint.strip()
 

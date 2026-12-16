@@ -442,6 +442,7 @@ async def list_chat_plugins() -> list[dict[str, Any]]:
         # NOTE: Disable unregisters capabilities, so disabled plugins
         # would go blank. Synthesize identity descriptors instead —
         # adapter metadata plus config readers, never guesses.
+        # ruff: ignore[collapsible-if] - the inner guard carries its own rationale
         if not info["capabilities"]:
             # NOTE: Disable unregisters capabilities, so disabled plugins
             # would go blank. Synthesize identity descriptors instead —

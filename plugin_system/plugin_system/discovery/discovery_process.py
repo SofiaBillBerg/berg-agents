@@ -225,7 +225,8 @@ class PluginDiscovery:
     async def _scan_directory(self, directory: Path) -> list[PluginMetadata]:
         """Scan directory for plugin manifests."""
         discovered: list[PluginMetadata] = []
-        for item in directory.iterdir():
+        items = await asyncio.to_thread(lambda: list(directory.iterdir()))
+        for item in items:
             if not item.is_dir():
                 continue
             manifest_path = item / "plugin.yaml"

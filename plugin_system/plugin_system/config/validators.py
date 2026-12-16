@@ -40,7 +40,7 @@ class ConfigValidator:
         self.validators[name] = validator
 
     def validate(
-        self, value: Any, validator_name: str, **kwargs
+        self, value: Any, validator_name: str, **kwargs: Any
     ) -> tuple[bool, str | None]:
         """Validate value with custom validator.
 
@@ -58,7 +58,7 @@ class ConfigValidator:
 
 
 # Built-in validators
-def validate_url(value: str, **kwargs) -> None:  # type: ignore[unused-argument]
+def validate_url(value: str, **kwargs: Any) -> None:  # type: ignore[unused-argument]
     """Validate URL format."""
     from urllib.parse import urlparse
 
@@ -67,14 +67,14 @@ def validate_url(value: str, **kwargs) -> None:  # type: ignore[unused-argument]
         raise ValueError(f"Invalid URL: {value}")
 
 
-def validate_path(value: str, must_exist: bool = False, **kwargs) -> None:
+def validate_path(value: str, must_exist: bool = False, **kwargs: Any) -> None:
     """Validate file path."""
     path = Path(value)
     if must_exist and not path.exists():
         raise ValueError(f"Path does not exist: {value}")
 
 
-def validate_regex(value: str, **kwargs) -> None:
+def validate_regex(value: str, **kwargs: Any) -> None:
     """Validate regex pattern."""
     try:
         re.compile(value)

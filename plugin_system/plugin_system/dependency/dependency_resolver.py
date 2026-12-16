@@ -117,6 +117,7 @@ class LoadOrderCalculator:
     """Calculate plugin load order."""
 
     def __init__(self, resolver: DependencyResolver) -> None:
+        """Hold the resolver whose graph the order is computed from."""
         self.resolver = resolver
 
     async def calculate(

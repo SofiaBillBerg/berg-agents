@@ -213,7 +213,7 @@ class EventBus:
         """
         future: asyncio.Future[Event] = asyncio.Future()
 
-        async def handler(event: Event) -> None:
+        async def handler(event: Event) -> None:  # ruff: ignore[unused-async] - an awaited event-bus callback
             """Handle incoming events.
 
             :param event:  The event to handle

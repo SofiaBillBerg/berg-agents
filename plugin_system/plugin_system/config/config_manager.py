@@ -241,7 +241,7 @@ class PluginConfigManager:
         """Recursively expand ${env:VAR} references."""
         if isinstance(config, str):
 
-            def replace(match) -> str:
+            def replace(match: re.Match[str]) -> str:
                 """Replace environment variable references with their values.
 
                 Returns the value of the environment variable or empty string if not found.
