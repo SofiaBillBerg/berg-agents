@@ -90,9 +90,8 @@ The blocks below (`permissions`, `context_window`, `caching`, `defer_toolsets`,
 
 ### Inert settings
 
-`backend`, `memory_backend`, `memory_autosave`, `stream_enabled`, `checkpoint_dir`, `auth_token` and
-the two `summarization_*` fields are declared on `Settings` and read by nothing. Setting them changes
-nothing. They are a known code defect, not a feature.
+`stream_enabled`, `auth_token` and the two `summarization_*` fields are declared on `Settings` and read
+by nothing. Setting them changes nothing. They are a known code defect, not a feature.
 
 ## 4. The `providers` block (preferred)
 

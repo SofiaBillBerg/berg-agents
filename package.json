@@ -24,8 +24,7 @@
       "prettier --check . --write"
     ],
     "*.{yaml,yml}": [
-      "prettier --check . --write",
-      "panache lint  --fix  --config .panache.toml"
+      "prettier --check . --write"
     ],
     "*.md": [
       "prettier --check . --write",

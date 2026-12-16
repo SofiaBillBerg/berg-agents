@@ -34,7 +34,6 @@ from pathlib import Path
 from typing import Any
 
 from berg_agents.agent_utilities.agent_card import DEFAULT_AGENT
-from berg_agents.config.paths import web_dist
 from berg_agents.config.settings import get_settings
 from berg_agents.core.harness import Harness, shared_harness
 from berg_agents.providers.registry import resolve_default_model
@@ -43,7 +42,6 @@ from berg_agents.ui.sessions import SessionManager
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
-from fastapi.staticfiles import StaticFiles
 
 # The ``Peers`` capability's message part, imported before any other berg
 # import: a stored message that carries one deserializes through a registry
@@ -61,11 +59,6 @@ from pydantic_ai_harness.peers import PeerMessagePart, read_peer_message  # ruff
 #: sessions endpoint did for every transcript that had been messaged.
 
 logger = logging.getLogger(__name__)
-
-
-# Static export of the Next.js webapp: ``bun run next build`` writes
-# ``berg_agents/ui/webapp/dist/`` (see ``next.config.mjs`` distDir).
-_WEB_DIST = web_dist()
 
 
 def _plugin_asset_file(folder: str, path: str) -> Path | None:
@@ -458,66 +451,14 @@ def create_app(
     # dist (observed as a 404 for a bundle that exists on disk).
     _register_plugin_asset_route(app)
 
-    # DEPRECATED (2026-11-12) — retained intentionally, not yet removed.
-    #
-    # This block mounted the static export of the webapp on the API's own
-    # origin. It is now inert: `next.config.mjs` removed `output: "export"`
-    # because the UI runs as a real Next server, and `dist/` is a server build
-    # with no `index.html` — so the condition below is false and this branch
-    # falls through to its log line.
-    #
-    # keep it until the migration is complete
-    # and verified, then decide whether to archive or delete. Do not remove this
-    # block as leftover code — it is the fallback shape if the UI returns to
-    # being served by FastAPI.
-    #
-    # The rest of this module is NOT deprecated: `create_app` is imported by
-    # `berg_agents/app.py`, and `_register_plugin_asset_route` above is still live.
-    if _WEB_DIST.joinpath("index.html").is_file():
-        # Production UI on the same origin (single :8001).
-        # Mounted after the API router so /api/* always wins.
-        #
-        # The static export writes each route as a "<route>.html" file
-        # (e.g. dist/agents.html, and nested ones like
-        # dist/dev/plugins.html). Starlette's StaticFiles only serves a
-        # directory's index.html, so a clean "/agents" or nested
-        # "/dev/plugins" would 404 without an explicit route. Discover
-        # every exported page from disk and register it (GET + HEAD), so
-        # adding a route — nested or not — needs no server edit.
-        for page_file in sorted(_WEB_DIST.rglob("*.html")):
-            rel = page_file.relative_to(_WEB_DIST)
-            route_path = "/" + rel.with_suffix("").as_posix()
-            # "/" plus Next's framework internals stay with StaticFiles.
-            if route_path in {"/index", "/404", "/_not-found"}:
-                continue
-
-            def _serve_page(_path: Path = page_file) -> FileResponse:
-                return FileResponse(_path, media_type="text/html")
-
-            app.api_route(
-                route_path,
-                methods=["GET", "HEAD"],
-                name="webapp" + route_path.replace("/", "-"),
-                include_in_schema=False,
-            )(_serve_page)
-        app.mount(
-            "/", StaticFiles(directory=_WEB_DIST, html=True), name="webapp"
-        )
-    else:
-        # The steady state, not a failure. The UI is served by its own Next
-        # server (default http://localhost:3100) because `output: "export"`
-        # is gone from next.config.mjs — a real Next server hosts its own
-        # routes and a static export cannot. So dist/ has no index.html,
-        # the condition above is false by design, and this branch runs on
-        # every start. Logged at info: a warning here reads like a broken
-        # install when nothing is wrong. Nothing to fix; this mount is only
-        # the fallback shape if the UI returns to FastAPI.
-        logger.info(
-            "The web UI is served by its own Next server (default "
-            "http://localhost:3100), not by this API. berg's static-UI mount "
-            "is deprecated and inert: %s is expected, because the static "
-            "export was replaced by a real Next server.",
-            _WEB_DIST / "index.html",
-        )
+    # The UI is served by its own Next server (the dev target runs it beside
+    # this API on :3100), never by this origin: `output: "export"` is gone
+    # from next.config.mjs, and a real Next server hosts its own routes.
+    # Logged at info - a warning here reads like a broken install when
+    # nothing is wrong.
+    logger.info(
+        "The web UI is served by its own Next server (default "
+        "http://localhost:3100), not by this API."
+    )
 
     return app

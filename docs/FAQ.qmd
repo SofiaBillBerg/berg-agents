@@ -96,7 +96,7 @@ a server happened to start is not a choice the user made.
 
 ### A setting does nothing
 
-`backend`, `memory_backend`, `memory_autosave`, `stream_enabled` and `checkpoint_dir` are declared
+`stream_enabled`, `auth_token` and the two `summarization_*` fields are declared
 on `Settings` and read by nothing. They are inert; setting them changes nothing.
 
 ### `defer_capabilities` does not do what I expect

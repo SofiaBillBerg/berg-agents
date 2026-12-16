@@ -463,11 +463,6 @@ class Settings(BaseSettings):
             EnvExpandingYamlConfigSettingsSource(settings_cls),
         )
 
-    #: --- Backend selection --------------------------------------------------
-    #: Legacy selector. Its only documented value named the BergLoop
-    #: engine, which is gone; no code reads this field.
-    backend: str = "berg"
-
     #: --- Provider selection -------------------------------------------------
     provider: str = "ollama"
 
@@ -625,13 +620,6 @@ class Settings(BaseSettings):
     #: Agent overrides (preferred_complexity, etc.).
     #: Maps to ``agents`` in bergagents.jsonc.
     agents: dict[str, Any] | None = None
-
-    # Memory backend and autosave hook.
-    # Autosave is off by default: MemPalace is for manual,
-    # deliberate KG facts the agent chooses to record - never
-    # an automatic per-task log (diary entries or otherwise).
-    memory_backend: str = "mempalace"
-    memory_autosave: bool = False
 
     #: --- BergAgents presets (configuration-driven toolsets/capabilities) -----------
     #: Named toolset definitions (default / builtin / custom tool name lists).
