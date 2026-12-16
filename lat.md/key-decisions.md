@@ -234,7 +234,7 @@ Compaction keeps memory bounded while important data survives.
 
 - **Decision**: Tiered compaction with a no-LLM fallback, registered before Memory
 - **Rationale**: Compaction edits history persistently while the memory block is request-only, so a pre-compaction injection would be discarded
-- **Implementation**: `TieredCompaction` (dedupe reads, clear old tool results, clamp an oversized part, then summarise) wrapped in `FallbackCompaction` over `SlidingWindowCompaction`, from [[berg_agents/capabilities/context_capabilities.py#build_compaction_capabilities]]
+- **Implementation**: `TieredCompaction` (dedupe reads, clear old tool results, clamp an oversized part, then summarise) wrapped in `FallbackCompaction` over `SlidingWindowCompaction`, from [[berg_agents/capabilities/context_capabilities.py#build_compaction_capabilities]]. The escalation fraction and the retained tail's share of it are user configuration — `context_window.fraction` (0.8) and `context_window.keep_fraction` (0.5), read by [[berg_agents/capabilities/context_capabilities.py#_context_window_fraction]] with a logged warning and the default for a malformed value; the retired `summarization_*` settings were read by nothing and are deleted
 - **Benefits**: Efficient memory usage, preserved data, and a request that degrades to a shorter history instead of dying
 
 ### Conversation Recall

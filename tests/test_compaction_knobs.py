@@ -106,6 +106,10 @@ for cap in caps:
     if "target_fraction" in names and names["target_fraction"] is not None:
         out["tier_fraction"] = names["target_fraction"]
     for strategy in getattr(cap, "fallback_chain", []) or []:
+        strategy_fields = {f.name: getattr(strategy, f.name)
+                           for f in dataclasses.fields(strategy)}
+        if strategy_fields.get("target_fraction") is not None:
+            out["tier_fraction"] = strategy_fields["target_fraction"]
         for tier in getattr(strategy, "tiers", []) or []:
             fields = {f.name: getattr(tier, f.name)
                       for f in dataclasses.fields(tier)}
@@ -155,8 +159,8 @@ def test_configured_knobs_reach_every_consumer(tmp_path: Path) -> None:
     - and not a constant that merely looked configurable.
     """
     out = _probe(tmp_path, _KNOBS_CONFIG)
-    assert out["threshold_fraction"] == 0.5
-    assert out["tier_fraction"] == 0.5
+    assert out["threshold_fraction"] == pytest.approx(0.5)
+    assert out["tier_fraction"] == pytest.approx(0.5)
     assert out["summarizing_keep"] == 32_768
     assert out["sliding_keep"] == 32_768
 
@@ -168,8 +172,8 @@ def test_defaults_apply_when_the_block_is_silent(tmp_path: Path) -> None:
     target kept - 262144 * 0.8 / 2.
     """
     out = _probe(tmp_path, _DEFAULTS_CONFIG)
-    assert out["threshold_fraction"] == 0.8
-    assert out["tier_fraction"] == 0.8
+    assert out["threshold_fraction"] == pytest.approx(0.8)
+    assert out["tier_fraction"] == pytest.approx(0.8)
     assert out["summarizing_keep"] == 104_857
     assert out["sliding_keep"] == 104_857
 
@@ -182,7 +186,7 @@ def test_a_malformed_knob_falls_back_to_the_default(tmp_path: Path) -> None:
     a reason to stop working.
     """
     out = _probe(tmp_path, _BROKEN_CONFIG)
-    assert out["threshold_fraction"] == 0.8
+    assert out["threshold_fraction"] == pytest.approx(0.8)
     assert out["summarizing_keep"] == 104_857
 
 
