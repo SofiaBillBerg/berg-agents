@@ -239,10 +239,14 @@ def test_qualified_id_selects_the_configured_provider_for_price() -> None:
 
     first = resolve_model_instance("first:shared/model:v2", cfg)
     second = resolve_model_instance("second:shared/model:v2", cfg)
-    assert identity_of(first).provider == "first"
-    assert identity_of(second).provider == "second"
-    assert identity_of(first).input_price == pytest.approx(0.000001)
-    assert identity_of(second).input_price == pytest.approx(0.000003)
+    first_identity = identity_of(first)
+    second_identity = identity_of(second)
+    assert first_identity is not None
+    assert second_identity is not None
+    assert first_identity.provider == "first"
+    assert second_identity.provider == "second"
+    assert first_identity.input_price == pytest.approx(0.000001)
+    assert second_identity.input_price == pytest.approx(0.000003)
     assert resolve_model("first:shared/model:v2", cfg)["_provider"] == "first"
     assert provider_for_model("second:shared/model:v2", cfg) == "second"
     # Bare ids still resolve by first declaration, unchanged.
@@ -288,4 +292,6 @@ def test_working_history_status_reports_only_stored_facts() -> None:
         "working_messages": 2,
         "authoritative_messages": 10,
         "compacted": True}
-    assert working_history_status([1, 2], 2)["compacted"] is False
+    status = working_history_status([1, 2], 2)
+    assert status is not None
+    assert status["compacted"] is False

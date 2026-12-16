@@ -287,13 +287,9 @@ def test_the_exported_file_builds_an_agent(tmp_path: Path) -> None:
     # only builds what the file names, and so reads as an agent missing
     # half of berg.
     agent = build_module.build_agent("general", spec=spec)
+    root = getattr(agent, "_root_capability", None)
     carried = {
-        type(cap).__name__
-        for cap in (
-            getattr(agent, "_root_capability", None).capabilities
-            if getattr(agent, "_root_capability", None)
-            else []
-        )
+        type(cap).__name__ for cap in (root.capabilities if root else [])
     }
     # The two you made declarable, carried by the rebuilt agent.
     assert {"PlanTools", "SharedContextTools"} <= carried
@@ -426,14 +422,8 @@ def test_an_export_from_a_built_agent_carries_its_plugins(
     # berg's own loader, which merges the file with berg's assembly - the
     # path a user's spec actually takes.
     agent = build_module.build_agent("general", spec=spec)
-    carried = {
-        type(c).__name__
-        for c in (
-            getattr(agent, "_root_capability", None).capabilities
-            if getattr(agent, "_root_capability", None)
-            else []
-        )
-    }
+    root = getattr(agent, "_root_capability", None)
+    carried = {type(c).__name__ for c in (root.capabilities if root else [])}
     assert {
         "PlanTools",
         "SharedContextTools",

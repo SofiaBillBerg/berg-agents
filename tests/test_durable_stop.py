@@ -135,6 +135,8 @@ async def test_stop_parked_clears_park_and_marks() -> None:
 
     assert marker is not None
     assert marker["detail"] == "stopped by user"
+    assert raw.record is not None
+    assert raw.record.metadata is not None
     assert raw.record.deferred_tool_requests is None
     # The pre-existing metadata keys survive; the marker is added, not replacing.
     assert raw.record.metadata["subtitle"] == "s"
@@ -154,6 +156,8 @@ async def test_stop_parked_without_park_is_a_noop() -> None:
     assert marker is None
     assert raw.write_calls == 0
     assert raw.details_writes == []
+    assert raw.record is not None
+    assert raw.record.metadata is not None
     assert raw.record.metadata.get("stop") is None
 
 
@@ -172,6 +176,7 @@ async def test_stop_parked_retries_a_write_conflict() -> None:
     marker = await store.stop_parked("s1__berg-agents", "stopped by user")
 
     assert marker is not None
+    assert raw.record is not None
     assert raw.record.deferred_tool_requests is None
 
 
@@ -194,6 +199,7 @@ async def test_stop_marker_roundtrip_and_garbage() -> None:
     marker = await store.stop_marker("s1__berg-agents")
     assert marker == {"detail": "stopped by user"}
 
+    assert raw.record is not None
     raw.record = dataclasses.replace(raw.record, metadata={"stop": "not json"})
     assert await store.stop_marker("s1__berg-agents") is None
 
@@ -227,7 +233,7 @@ async def test_metadata_rebuild_drops_the_stop_marker() -> None:
     )
     record = _parked_record(
         metadata={
-            **_parked_record().metadata,
+            **(_parked_record().metadata or {}),
             "stop": '{"detail": "stopped by user", "at": "2026-12-14T00:00:00+00:00"}'}
     )
     raw = FakeRawStore(record)
@@ -236,6 +242,7 @@ async def test_metadata_rebuild_drops_the_stop_marker() -> None:
     await store.save(summary=summary, messages=[])
 
     assert "stop" not in raw.details_writes[-1]["metadata"]
+    assert raw.record is not None
     assert "stop" not in (raw.record.metadata or {})
 
 

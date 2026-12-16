@@ -268,7 +268,7 @@ async def test_failed_turn_after_compaction_keeps_originals(
     await run._persist_failure(
         "boom",
         list(run._full_history or []),
-        exc,  # type: ignore[arg-type]
+        exc,  # ty: ignore[invalid-argument-type]
         prompt="the user asked",
     )
 
