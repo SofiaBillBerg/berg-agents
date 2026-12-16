@@ -6,228 +6,242 @@ format: html
 
 # Tools
 
-What follows is the tool catalog: what the chat agent can call, where
-each tool comes from, and how approval, read-only mode, and shell
-disabling change the effective set.
+What follows is the tool catalog: what the chat agent can call, where each tool comes from, and how
+the compiled permission ruleset, read-only mode and shell disabling change the effective set.
 
-Everything that runs is generic: the same function body is shared by
-the TUI (the agent's own tool loop), the web UI (slash commands through
-`POST /api/tool/execute`), and explicit agent runs.
-Each tool returns a
-human-readable string rather than a Python exception, so a failure
-arrives in chat as an `error`-status message --- never as a traceback.
+Everything that runs is generic: the same function body is shared by the agent's own tool loop, the
+web UI (slash commands through `POST /api/tool/execute`), and explicit agent runs. Each tool returns
+a human-readable string rather than a Python exception, so a failure arrives in chat as an
+`error`-status message — never as a traceback.
 
 ## 1. How the tool set is assembled
 
-  | Layer                        | Source module                                             | When it attaches                                                                    | Filter switches                                                                  |
-  | ---------------------------- | -----------------------------------------------------     | ----------------------------------------------------------------------------------- | -------------------------------------------------------------------------        |
-  | Workspace file tools         | `berg_agents/agents/factory.py` (`create_tools`)          | Always in `WorkspaceToolset`                                                        | `read_only=True` hides mutating tools; `allow_shell=False` hides `run_command`   |
-  | Plan / implement delegates   | `../berg_agents/tools/workspace_toolset.py`               | Non-read-only mode                                                                  | Uses `PlannerDeps` and `ImplementationDeps`                                      |
-  | Web helpers                  | `berg_agents/capabilities/web_backends.py`                | If `BERG_AGENT_WEB_SEARCH_BACKENDS` is configured to at least one working backend   | Backends without dependencies are skipped                                        |
-  | Memory (notebook)            | `../berg_agents/capabilities/context_capabilities.py`     | When the `Memory` capability is available                                           | Degrades to SQLite if `FileStore` fails                                          |
-  | Step persistence / recall    | Same as above                                             | When both `StepPersistence` and `ConversationSearch` load                           | Requires runs DB write access                                                    |
-  | MCP toolsets                 | `{config}/mcp.json` (configurable)                        | At startup, per server                                                              | Kill-switch (`enabled: false`), runtime enable/disable, sensitive gate           |
-  | Skills                       | `BERG_AGENT_SKILLS`                                       | As deferred toolsets; body not attached to every call                               | Progressively loaded by the harness `Skills` capability                          |
-  | Plugin tools                 | Enabled plugins that register `ToolCapability`            | Each turn (live state)                                                              | "Plugin OFF" removes them next turn; `POST /api/plugins/{id}/disable`            |
+Tools are no longer registered one function at a time by a berg-owned `create_tools`. They come from
+the capability list the one assembly in `berg_agents/agents/build.py` (`_assemble`) builds, plus the
+libraries berg mounts through pydantic-deep's `create_deep_agent`.
 
-On a given machine, confirm the exact tools by running
-`/tools` in the chat UI or `GET /api/tools` in the web UI / curl.
-The
-`[Tools]` Slash command is always available.
+| Layer                        | Source module                                         | When it attaches                                                                    | Filter switches                                                                |
+| ---------------------------- | ----------------------------------------------------- | ----------------------------------------------------------------------------------- | -------------------------------------------------------------------------      |
+| Workspace file tools         | `berg_agents/agents/console_gate.py` (`berg_console_capability`) | Every agent, through the one assembly                              | `read_only=True` compiles read-only; `profile.allow_shell=False` hides `execute`; `BERG_AGENT_ALLOW_SHELL=0` withholds it process-wide |
+| Plan tools                   | `berg_agents/plans/capability.py` (`PlanTools`)       | Always as the `plan_tools` toolset                                                    | `defer_capabilities.plan_tools` / `defer_toolsets` in config                   |
+| Shared-context tools         | `berg_agents/capabilities/shared_context_tools.py`    | Always as a toolset                                                                 | `defer_capabilities.shared_context` / `defer_toolsets`                         |
+| Web helpers                  | `berg_agents/capabilities/web_backends.py`            | If `BERG_AGENT_WEB_SEARCH_BACKENDS` names at least one usable backend                 | Backends without dependencies are skipped; `profile.web_tools=False` omits them |
+| Memory (notebook)            | `berg_agents/capabilities/context_capabilities.py`    | Registered after compaction (the order is load-bearing)                               | Absent when `FileMemoryStore` cannot be built — no SQLite fallback             |
+| Conversation search          | Same as above                                         | Over berg's Postgres step store                                                      | Absent when the store cannot be reached                                        |
+| MCP toolsets                 | `{config}/mcp.json` (configurable)                    | At startup, per server                                                              | Kill-switch (`enabled: false`), runtime enable/disable, sensitive gate         |
+| Skills                       | `BERG_AGENT_SKILLS`                                   | As deferred toolsets through the harness `Skills` capability                        | `disabled_skills` in config names skills to withhold                           |
+| Coordination / peer tools    | pydantic-deep's subagent + team toolsets, on one shared registry | A coordinating profile only (`profile.delegation`, not inside a delegation) | A delegate never carries them — that is what stops a delegation tree recursing  |
+| Ask-user                     | `pydantic_ai_harness.ask_user`                        | Every profile except guardian's                                                      | `profile.ask_user=False` omits it                                              |
+
+On a given machine, confirm the exact tools by running `/tools` in the chat UI or `GET /api/tools`
+in the web UI / curl. The `[Tools]` Slash command is always available.
 
 ## 2. Workspace tools
 
-Defined in `berg_agents/agents/factory.py`; bound to the resolved
-workspace (the configured web root is usually passed in
-`BergAgentsApp.create()`).
+Defined by the backend library's `ConsoleCapability` (`pydantic_ai_backends`) and wrapped by berg's
+`berg_agents/agents/console_gate.py` (`BergConsoleCapability`). They are the tools the *seam* route
+`POST /api/tool/execute` also runs, so the route and the agents are one surface.
 
-Path normalization: arguments are workspace-relative; the `/workspace/`
-prefix is accepted and normalized; `..`, `~`, or anything outside the root
-is rejected.
+Path normalization: arguments are absolute inside the workspace; `..`, `~`, and anything outside the
+root are rejected, including symlinks that resolve out of it.
 
-  | Tool                   | Risk class   | Signature                                                               | Notes                                                                                                        |
-  | ------------------     | ------------ | -------------------------------------------------------------------     | ------------------------------------------------------------------------------------------------------------ |
-  | `list_directory`       | low          | `list_directory(file_path: str = ".") -> str`                           | Bounded recursive listing; skips `.git`, `node_modules`, `__pycache__`, `.venv`, `.next`, `dist`, `.turbo`   |
-  | `read_file`            | low          | `read_file(file_path: str) -> str`                                      | `ValueError` path errors are reported as strings                                                             |
-  | `grep`                 | low          | `grep(pattern: str, directory: str = ".") -> str`                       | Literal string match (not a regex); 50 hit cap, 2000 scanned files, 1M file size limit                       |
-  | `run_command`          | high         | `run_command(command: str, timeout: int = 30) -> str`                   | Runs with `stderr=STDOUT` inside the workspace root; requires approval                                       |
-  | `write_file`           | high         | `write_file(file_path: str, content: str) -> str`                       | Create/overwrite a whole file using atomic writes                                                            |
-  | `edit_file`            | high         | `edit_file(file_path: str, old_text: str, new_text: str) -> str`        | Single contiguous block replacement; target occurrence count must be 1                                       |
-  | `plan_task`            | low          | `plan_task(description: str) -> str`                                    | Read-only, isolated planner agent (`PlannerDeps`); call this before any multi-step `implement_task`          |
-  | `implement_task`       | high         | `implement_task(plan: str, task_type: str = "generic") -> str`          | Isolated implementation agent with workspace tools; needs explicit user approval before use                  |
+| Tool               | Operation | Signature                                                           | Notes                                                                                                        |
+| ------------------ | --------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `ls`               | `ls`      | `ls(path: str) -> str`                                              | Bounded recursive listing; skips `.git`, `node_modules`, `__pycache__`, `.venv`, `.next`, `dist`, `.turbo`   |
+| `read_file`        | `read`    | `read_file(path: str) -> str`                                        | `ValueError` path errors are reported as strings                                                             |
+| `grep`             | `grep`    | `grep(pattern: str, path: str = ".") -> str`                         | Ripgrep-backed; literal at the seam, 50 hit cap, 2000 scanned files, 1M file size limit                      |
+| `glob`             | `glob`    | `glob(pattern: str) -> str`                                          | Name-matched paths; not offered at the `/api/tool/execute` seam                                             |
+| `write_file`       | `write`   | `write_file(path: str, content: str) -> str`                         | Create/overwrite a whole file using atomic writes                                                            |
+| `edit_file`        | `edit`    | `edit_file(path: str, old_string: str, new_string: str) -> str`      | Single contiguous block replacement; target occurrence count must be 1                                       |
+| `hashline_edit`    | `edit`    | `hashline_edit(path: str, ...) -> str`                               | Content-hash-anchored edit; the ledger records it as an edit                                                |
+| `execute`          | `execute` | `execute(command: str, timeout: int = 30) -> str`                    | Runs with `stderr=STDOUT` inside the workspace root                                                          |
 
-Risk class maps directly to HITL policy: **low** runs without approval; **high** pauses for a HITL round-trip (TUI
-prompt or web Approve/Reject/
-Edit).
-Restricting mutating tools is supported in two ways:
+`start_monitor` (the deep agent's monitor shell) is governed as `execute`: same ruleset, deny
+refuses before spawn, ask parks on the card.
 
-- Read-only mode (`read_only=True`) drops every mutating tool at
-  registration, not only with prompting.
-- `allow_shell=False` drops `run_command`.
-  Both are per-deployment flags.
+## 3. Permissions decide, not risk classes
 
-### Path safety
+There is no per-tool `risk_class` gate on the agent path any more. One compiled ruleset decides:
+`berg_agents/config/permissions.py` (`compile_ruleset`) turns the `permissions` block of
+`bergagents.jsonc` into a single `PermissionRuleset`, and `berg_console_capability` hands it to the
+console capability.
 
-All file tools resolve inside the workspace root (`..`, `~`, and absolute
-paths outside the root are rejected).
-Atomic writes and the normalization
-helper live in `berg_agents/tools/_io.py`.
+- **deny** — the command is refused inside the tool and its tool is hidden from the schema, so the
+  model cannot call it.
+- **ask** — `BergConsoleCapability.before_tool_execute` raises `ApprovalRequired`; the call ends the
+  pass as `DeferredToolRequests` on the same durable approval card every other approval uses, and a
+  restart resumes it from the conversation record.
+- **allow** — the call runs.
 
-## 3. Web tools
+The ruleset's operation defaults stay `allow`: the library's synchronous tool guard refuses every
+`ask` verdict outright, so `berg_console_capability` gives the guard an ask-to-allow projection
+(`guard_projection`) and keeps the real verdicts on the capability's own checker. A resumed
+execution passes the hook exactly once, because the framework marks the call approved.
 
-Berg-agents ships two web tools for search and fetch, both built over a
-registered backend list (`BERG_AGENT_WEB_SEARCH_BACKENDS`).
-Defaults:
-`["duckduckgo", "direct"]`.
+Rule order is the policy: deny commands first, then the backend preset's dangerous-command denials,
+then ask commands, then allow commands — the checker takes the first match, so a broad allow cannot
+override a deny. `mode` is the baseline: `full` allows, `auto` appends a trailing ask-everything rule
+over write, edit and execute, `read-only` compiles to the backend's `READONLY_RULESET`. A profile
+with `read_only=True` always compiles read-only, whatever the block says.
 
-| Backend name | Keyword var | Search | Fetch | Behaviour |
-|---|---|---|---|---|
-| `duckduckgo` | none | ✓ | ✗ | No-key fallback for search only |
-| `direct` | none | ✗ | ✓ | Universal HTTP fetch; user-agent identifies BergAgents as a browser |
+`ToolSpec.risk_class` (`berg_agents/tools/tool_spec.py`) still exists and is still read — by harness
+routing's read-only hint and by `/api/tools`' `Harness` entries — but it is no longer what gates an
+agent tool call.
 
-Functions exposed to the agent:
+## 4. Plan tools (berg's own, not a plugin)
 
-- `web_search(query: str, max_results: int = 5)` --- clamped to 1--10; silently skips broken backends
-- `web_fetch(url: str)` --- fetches one page through the first backend that supports fetch.
+`berg_agents/plans/tools.py` defines the store's tools; `berg_agents/plans/capability.py` attaches
+them as the `plan_tools` toolset; `berg_agents/plans/store.py` binds each tool's `todo_path` to the
+project's plan directory and removes it from the model-visible schema, so a model cannot redirect
+the store.
 
-Unknown backend names warn and are skipped, not fatal.
-See `CONFIGURATION`
-for the backend list config.
+| Group    | Tools                                                                                         |
+| -------- | --------------------------------------------------------------------------------------------- |
+| Todos    | `create_todo`, `list_todos`, `list_todo_items`, `update_todo`, `complete_todo`, `delete_todo` |
+| Subtasks | `list_subtasks`, `add_subtask`, `set_subtask_done`, `rename_subtask`, `delete_subtask`        |
 
-## 4. Memory tools
+They are reached in-band through the chat turn and out-of-band through
+`POST /api/plans/tools/{tool_name}`. The Todos panel is described in [Todos](TODOS.qmd).
 
-Provided by pydantic AI harness `Memory` capability over `FileStore` or a
-SQLite fallback when `FileStore` fails.
-Notebook name: `MEMORY.md` in
-`{config}/memory/`.
-Per-project isolation is derived from owning the
-config directory; no namespace is used.
+## 5. Web tools
 
-  | Tool             | Shape                                                        | What it does                                                       |
-  | ---------------- | ------------------------------------------------------------ | ------------------------------------------------------------------ |
-  | `write_memory`   | `write_memory(content, file=MAIN_FILENAME, old_text=None)`   | Append by default; replace exact once via `old_text` (pass empty   |
-`content` to delete a passage); file size enforced through
-`max_memory_size` (~ truncation) \|
-\| `read_memory` \| `read_memory(file: str)` \| Returns a bounded excerpt of a **topic file**; do NOT use for
-`MEMORY.md` (already injected, lives outside the workspace) \|
-\| `search_memory` \| `search_memory(query: str)` \| Bounded keyword search across memory files (snippet-shaped
-response) \|
-\| `delete_memory` \| `delete_memory(file: str)` \| Removes the entire memory file \|
+Berg ships two web tools for search and fetch, both built over a registered backend list
+(`BERG_AGENT_WEB_SEARCH_BACKENDS`, `berg_agents/capabilities/web_backends.py`). Unset means
+`["duckduckgo", "direct"]`; on this checkout the config sets `["duckduckgo", "direct"]` explicitly.
 
-Memory snapshot (the main notebook) is injected at *every* request inside
-`<memory>...</memory>` + `<memory_instructions>`.
-Its guidance explicitly
-says the agent does not re-read `MEMORY.md`.
-Token budget is governed by
-`max_tokens`/`max_lines`.
+| Backend name | Key | Search | Fetch | Behaviour                                                           |
+| ---          | --- | ---    | ---   | ---                                                                 |
+| `duckduckgo` | none | ✓      | ✗     | In-process DuckDuckGo search; needs the `duckduckgo` extra          |
+| `direct`     | none | ✗      | ✓     | Plain HTTPS fetch + markdownify, no key                              |
+
+Backends are tried in order until one returns content; each capability uses only the backends
+supporting its own operation. Unknown names are skipped with a warning.
+
+Both tools travel as ONE loadable bundle (`CombinedCapability` id `web-tools`, catalog text
+`_WEB_TOOLS_CATALOG`) so one load brings both. `defer_capabilities.web_tools` decides whether the
+bundle rides every request or loads on demand; the default is that it rides, because a tool-shaped
+bundle name pointed the model at calling the bundle itself.
+
+## 6. Memory tools
+
+Provided by the harness `Memory` capability over `FileMemoryStore` — plain Markdown under the
+resolved config directory. There is deliberately no SQLite fallback: a second store would put
+memory somewhere you cannot read or edit.
+
+Notebook name: `MEMORY.md` at `{config}/memory/MEMORY.md`. Per-project isolation comes from each
+project owning its own config directory; no namespace is used.
+
+| Tool             | Shape                                                        | What it does                                                       |
+| ---------------- | ------------------------------------------------------------ | ------------------------------------------------------------------ |
+| `write_memory`   | `write_memory(content, file=MAIN_FILENAME, old_text=None)`   | Append by default; replace exact once via `old_text`; size enforced |
+| `read_memory`    | `read_memory(file: str)`                                     | Topic files only — `MEMORY.md` is already injected                  |
+| `search_memory`  | `search_memory(query: str)`                                  | Bounded keyword search across memory files                          |
+| `delete_memory`  | `delete_memory(file: str)`                                   | Removes the entire memory file                                     |
+
+Memory snapshot (the main notebook) is injected at *every* request. Its guidance states plainly that
+`MEMORY.md` is already in context, which stops the model re-reading it.
 
 See [Memory & Compaction](MEMORY.qmd).
 
-## 5. Persistence and recall tools
+## 7. Persistence and recall
 
-Two capabilities together provide history recall:
+One Postgres store serves both halves, which is what makes recall of compacted-away turns possible:
 
-- `StepPersistence` (`SqliteStepStore`, `{config}/runs.db`) snapshots
-  every settled step.
-- `ConversationSearch` (over the same store, scope `conversation`)
-  gives a keyword-searchable prefix query over steps previously
-  compacted away.
+- `StepPersistence` (`PostgresStepStore`, `berg_agents/durable_management/step_store.py`) snapshots
+  every settled step and keeps a step-event trail and a tool-effect ledger over the same pool.
+- `ConversationSearch` over that store, scope `conversation`, gives keyword recall over turns
+  compaction dropped.
 
-They share one store so a compacted turn stays recoverable.
-Neither
-capability adds a directly callable tool; they act through the system
-prompt on every turn.
+Neither capability adds a directly callable tool; they act through the system prompt on every turn.
+Conversation checkpoints are a separate, opt-in store: off unless a `checkpoints` config block asks
+for them, because `every_tool` writes a full message-history snapshot after every tool call of every
+turn.
 
-## 6. MCP toolsets
+## 8. MCP toolsets
 
-External MCP servers are declared in `{config}/mcp.json` (path
-configurable via `BERG_AGENT_MCP_SERVERS`).
-They add tools prefixed by
-`{server_name}_` to avoid clashes.
-Both transports are supported:
-
-- `stdio` (command + args + env)
-- `http` (url + headers)
+External MCP servers are declared in `{config}/mcp.json` (path configurable via
+`BERG_AGENT_MCP_SERVERS`). They add tools prefixed by `{server_name}_` to avoid clashes. Both
+transports are supported: `stdio` (command + args + env) and `http` (url + headers).
 
 Gating:
 
 - *sensitive* servers (e.g. `github`, `memory`) pause for HITL
 - *read-only* and `context7`/`docs`/`reference` run without interruption
-- **Kill-switch**: `"enabled": false` in each entry. Config is the startup default only --- runtime state is authoritative, UI toggles take over per turn.
-- Co-existence with agents: the same server appears as `berg-plugin-mcp-*` in `/api/plugins` so the 🧩 Plugins browser shows its transport + approval flag.
+- **Kill-switch**: `"enabled": false` in each entry. Config is the startup default only — runtime
+  state is authoritative, UI toggles take over per turn.
+- The same server appears as `berg-plugin-mcp-*` in `GET /api/plugins` so the 🧩 Plugins browser
+  shows its transport + approval flag.
+- Calling an MCP tool *directly*, outside an agent run, is deny-by-default
+  (`_allowed_mcp_call` in `berg_agents/ui/route_handlers/tools.py`): `AUTONOMOUS_MCP_SERVERS`
+  (`codegraph`, `context7`, `memory`, `mempalace-light`) may be called in full, `github` only
+  through its named read-only tools (`GITHUB_READ_TOOLS`), and nothing else is callable.
+  `GET /api/mcp/tools` lists what is allowed and `POST /api/mcp/{server}/tools/{tool}` runs one.
 
-## 7. Skills (deferred)
+## 9. Skills (deferred)
 
-`BERG_AGENT_SKILLS` is a JSON array of paths pointing at `SKILL.md`
-directories.
-Each skill is exposed as a **deferred toolset** by the harness's own
-`Skills` capability --- a guidance text telling the model how to load the
-body, without attaching it to every turn.
-A skill is not a plugin.
-This reduces token
-pressure while still giving access to heavy specialized prompts.
-They are
-not re-initialized mid-run once started.
-Input format accepts paths or `[path, label]` pairs (new library-skills
-syntax).
+`BERG_AGENT_SKILLS` is a JSON array of paths pointing at `SKILL.md` directories. Each skill is
+exposed as a **deferred toolset** by the harness's own `Skills` capability — guidance telling the
+model how to load the body, without attaching it to every turn. Withheld skills come from
+`disabled_skills`, named as the catalog names them (`lat-md`, not `skill-lat-md`).
 
-## 8. Plugin tools
+## 10. Coordination tools
 
-A plugin that registers `ToolCapability` entries has its tool (s) parsed
-into the chat path every turn, tied to its enabled state.
+A coordinating profile gets pydantic-deep's subagent and team toolsets on **one shared registry**,
+plus a separate factory toolset (`create_agent_factory_toolset`, id `berg-agent-factory`) so an
+agent created at runtime is immediately addressable by `task()` and by team members. The whole
+roster — including the coordinating agent itself — is passed as `subagents`, bounded by the
+library's `max_nesting_depth`.
 
-Calling paths (two surfaces):
+Reads and management (`check_task`, `list_active_tasks`, `wait_tasks`, `check_teammates`) are
+deliberately **not** gated. The calls that start, hand work to or steer a peer are:
+`CoordinationGate.before_tool_execute` raises `ApprovalRequired` and the call parks on the user's
+card. A delegate never carries the coordination capability, because a delegate that delegates
+rebuilds itself without exit.
+
+## 11. Plugin tools
+
+A plugin that registers `ToolCapability` entries has its tool(s) parsed into the chat path every
+turn, tied to its enabled state. Calling paths (two surfaces):
 
 1. Through chat: normal model → tool calling.
-2. Through UI (and `/api` clients):
-   `POST /api/plugins/{plugin_id}/tools/{tool_name}`
+2. Through UI (and `/api` clients): `POST /api/plugins/{plugin_id}/tools/{tool_name}`
    - valid plugin, must exist + be enabled
-   - tool match = either advertised name or function `__name__` so
-     non-model helpers (e.g. `list_todo_items`) stay callable
+   - tool match = either advertised name or function `__name__` so non-model helpers stay callable
    - run with the project as cwd
    - non-string values JSON-encoded; strings returned directly
    - 404 for unknown plugin/tool in any state.
 
-The plan store's tools are berg's own ([`berg_agents/plans/tools.py`](../berg_agents/plans/tools.py)); the Todos panel that presents them is described in [Todos](TODOS.qmd).
-That plugin is now SURFACE-ONLY --- it ships the Todos panel's bundle and registers no tools, because the plan store it used to own moved into `berg_agents/plans`.
-So it demonstrates the `ui:` contract rather than the tool contract, and the generic dispatch above is exercised by the MCP adapter plugins (`berg-plugin-mcp-*`).
+The plan store's tools are berg's own (`berg_agents/plans/tools.py`); the Todos panel that presents
+them is described in [Todos](TODOS.qmd). No plugin reaches them, and no plugin toggle can take them
+away.
 
-## 9. Approval, safety & hardening
+## 12. Approval, safety & hardening
 
-- **HITL interaction in Python**: approvals get a system message + a
-  retry prompt; auto-rejected orphaned approvals produce a dismissible
-  alert plus retriable reason in the UI.
-- **Read-only deployments**: mutating tools vanish from the tool schema,
-  which is stronger than "ask the model not to".
-  Write-path tests,
-  end-to-end, do the same.
+- **One HITL surface**: console asks, coordination calls, `ask_user_question` and the runaway and
+  wall-clock guards all park on the same approval card. `HandleDeferredToolCalls` resolves nothing
+  on purpose — an approval answered by the system is the one thing the card exists to stop.
+- **Read-only deployments**: `read_only=True` compiles `READONLY_RULESET` and drops every mutating
+  tool at registration, which is stronger than "ask the model not to".
+- **No-shell deployments**: `BERG_AGENT_ALLOW_SHELL=0` (or false/no/off) withholds `execute`
+  entirely; `profile.allow_shell=False` does the same per profile.
 - **Bash timeout** default 30s, bounded per invocation.
-- **Workspace escape** denied by path wrapper.
-- **MCP safety**: sensitive servers trigger a pause; confidential tokens
-  only via `${env:VAR}` placeholders (never literal secrets).
-- **Risk metadata** flows from each `ToolSpec`; surface surfaces them in
-  the web UI tool list (risk class labels).
+- **Workspace escape** denied by the path wrapper, including symlinks that resolve out of the root.
+- **MCP safety**: credentials only via `${env:VAR}` placeholders, never literals.
+- **Runtime capability authoring** is behind its own approval gate: model-written Python runs in
+  this process, so `author_capability`, `list_authored_capabilities` and
+  `disable_authored_capability` wait for the user. The authored directory is the **global** config
+  dir on purpose — inside the workspace the model could rewrite its own manifest.
 
-## 10. Tool execute API
+## 13. Tool execute API
 
-`GET  /api/tools` --- tool names and risk classes.
-`POST /api/tool/execute` --- execute one tool in-band; body
-`{ "tool": "...", "args": { "file_path": "..." } }` (args may also be a
-string treated as `file_path`).
-Returns `ToolExecuteResponse`.
-Used by
-slash commands typed into the chat box (`/read_file foo` → tool call).
+`GET  /api/tools` — the tool names `POST /api/tool/execute` can run (the console tools plus the
+harness entry points) and the configured MCP servers. `POST /api/tool/execute` — execute one tool
+in-band; body `{ "tool": "...", "args": { "file_path": "..." } }` (args may also be a bare string
+treated as `file_path`). Returns `ToolExecuteResponse`.
 
-Tool outcomes feed learning stats (`GET /api/learning-stats`).
-`run_task` is special-cased to launch a full harness task.
+The seam runs one policy: a **deny** verdict is refused before execution, an **ask** verdict is
+refused with the approval pointer — the route has no card to park on, and answering happens in a
+chat turn. `run_task` is special-cased to run the full harness pipeline; a gated task returns its
+plan instead of executing.
 
-## 11. How to add a new tool
-
-1. Implement the function in `berg_agents/agents/` (or plugin).
-2. Wrap with `make_tool_spec(... name=..., risk_class=low|high ...)`.
-3. Add it to `create_tools()` (and `plan_task`/`implement_task` are
-   special-cased manual additions).
-4. Use `ToolSpec` wrapper atomic operations (do not bypass).
-5. Tests: unit + offline mocks; no live model; test both read-only +
-   shell-disabled filter results when adding destructive tools.
-6. docs (`TOOLS.qmd`) + configuration notes if it needs env keys.
+Tool outcomes feed router statistics (`GET /api/router-stats`).

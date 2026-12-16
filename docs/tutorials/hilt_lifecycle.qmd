@@ -6,57 +6,76 @@ format: html
 
 # Tutorial - Human-in-the-Loop (HITL) Lifecycle
 
-BergAgents pauses before running anything risky.
-This tutorial shows when a pause happens, how to answer it in both surfaces, and how to tune it.
-Code: `berg_agents/core/hitl.py` (`HitlRequest`, `HitlDecision`), tool risk classes in `berg_agents/agents/factory.py`.
+BergAgents pauses before running anything the permission ruleset marks `ask`. This tutorial shows
+when a pause happens, how to answer it, and how to tune it.
 
 ## 1. When does a pause happen?
 
-Each tool carries a `risk_class`.
-**Low-risk** tools (`list_directory`, `read_file`, `grep`, `plan_task`) run unattended.
-**High-risk** tools (`run_command`, `edit_file`, `write_file`, `implement_task`, sensitive MCP tools) pause for approval.
+One permission engine decides: `berg_agents/config/permissions.py` compiles the `permissions`
+block of `bergagents.jsonc` into a single ruleset, delivered to every agent by
+`berg_agents/agents/console_gate.py` (`berg_console_capability`).
 
-`hitl_rules` in `bergagents.jsonc` names which families fall where:
+- **deny** — the call is refused inside the tool and its tool is hidden from the schema.
+- **ask** — `BergConsoleCapability.before_tool_execute` raises `ApprovalRequired`; the call ends the
+  pass as `DeferredToolRequests` on the durable approval card.
+- **allow** — the call runs.
+
+Rule order is the policy: deny commands, then the backend preset's dangerous-command denials, then
+ask commands, then allow commands — the first match wins, so a broad allow cannot override a deny.
 
 ```jsonc
 {
-  "hitl_rules": {
-    "auto_execute": ["read_file", "list_directory", "grep"],
-    "notify_after": ["edit_file", "new_file", "generate_test"],
-    "ask_before":   ["delete_file", "execute_command", "refactor"],
-    "human_leads":  ["security_change", "production_deploy", "data_migration"]
+  "permissions": {
+    "mode": "auto",
+    "allow_commands": ["ls", "cat", "grep", "git status"],
+    "ask_commands": ["rm", "pip", "uv "],
+    "deny_commands": ["rm -rf /", "git push"]
   }
 }
 ```
 
-Read-only (`read_only=True`) or shell-disabled (`allow_shell=False`) deployments withhold mutating tools at registration --- there is nothing to approve because the tools are absent from the schema.
+`mode` is the baseline: `full` allows, `auto` appends a trailing ask-everything rule over write,
+edit and execute, `read-only` compiles the backend's `READONLY_RULESET`. A profile with
+`read_only=True` (the planner, the guardian, the orchestrator) always compiles read-only, whatever
+the block says — so there is nothing to approve because the tools are absent from the schema.
 
-## 2. Answering a pause (TUI)
+What else parks on the same card: a coordination call that starts, hands work to or steers a peer
+(`berg_agents/coordination/gate.py`), `ask_user_question`, and the runaway and wall-clock guard
+pauses. Nothing on that card is ever answered by the system — `HandleDeferredToolCalls` resolves
+nothing on purpose.
 
-```
-Approve and resume? [y/N]:
-```
+## 2. Answering a pause
 
-Approval re-executes with `hitl_decision: approve` in metadata; anything else fails the task as rejected.
+The card shows the tool name plus its arguments with three actions:
 
-## 3. Answering a pause (web UI)
+| Action  | Effect                                              |
+| ------- | --------------------------------------------------- |
+| Approve | Runs with the given arguments.                      |
+| Reject  | Cancels the task.                                   |
+| Edit    | Rewrites the arguments inline before the tool runs. |
 
-The HITL surface shows the tool name plus its arguments with three actions:
+Because the park is `DeferredToolRequests` on the durable conversation record, an approval survives
+a restart: the browser restores its cards as answerable, and the answer reaches the turn through the
+same `POST /api/chat/stream` resume path a live park uses.
 
-  | Action  | Effect                                              |
-  | ------- | --------------------------------------------------- |
-  | Approve | Runs with the given arguments.                      |
-  | Reject  | Cancels the task.                                   |
-  | Edit    | Rewrites the arguments inline before the tool runs. |
+`POST /api/chat/stop` stops a live run — or a parked one after a restart — and clears the park on
+the parent and on every peer park under it.
 
-## 4. Recovery behavior
+## 3. Recovery behavior
 
 - Failed sends auto-reject orphaned approvals with a retry-friendly reason plus a dismissible alert.
-- Restoring a session strips approval ids from dead runs (marked expired, never replayed); your explicit rejects are retained.
-- History of pauses is visible in `/history` (TUI), the transcript (web), and the per-thread SSE event stream.
+- Restoring a session strips approval ids from dead runs (marked expired, never replayed); your
+  explicit rejects are retained.
+- History of pauses is visible in `/history`, in the transcript, and in the per-thread SSE event
+  stream. `GET /api/chat/status` answers the record's parked calls when no live run exists, so a
+  reload never expires a card that is still answerable.
 
-## 5. Tuning checklist
+## 4. Tuning checklist
 
-- Start with the default `hitl_rules`; watch pause frequency via `/stats`.
-- Tighten `ask_before` / `human_leads` for destructive domains; loosen nothing without reason.
-- Prefer deployment flags over prompting for untrusted setups: `read_only` and `allow_shell` cannot be talked around by the model.
+- Start with the `permissions` block; watch pause frequency in `/stats`.
+- Tighten `deny_commands` for destructive domains; loosen nothing without reason. Deny beats ask
+  beats allow, so a broad allow cannot override a deny.
+- Prefer deployment flags over prompting for untrusted setups: `read_only` and `BERG_AGENT_ALLOW_SHELL=0`
+  (which withholds `execute` entirely) cannot be talked around by the model.
+- Entries are matched anywhere in the command, and a trailing space is meaningful: `"uv "` matches
+  `"uv pip install"` but not `"uvx"`.

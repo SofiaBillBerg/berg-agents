@@ -6,145 +6,160 @@ format: html
 
 # Memory, Compaction and Persistence
 
-This page describes how berg-agents remembers things across turns and
-sessions, how it keeps the context window within budget, and where that
-state lives on disk.
-
-All of it is wired automatically through `build_chat_agent` in
-`../berg_agents/capabilities/context_capabilities.py` --- no extra setup is
-required.
-The four capabilities are registered in a specific order; see
-**Registration order**.
+This page describes how berg-agents remembers things across turns and sessions, how it keeps the
+context window within budget, and where that state lives. All of it is wired automatically through
+`berg_agents/capabilities/context_capabilities.py` (`build_context_capabilities`) — no extra setup is
+required. The capabilities are registered in a specific order; see **Registration order**.
 
 ## What is in context every request
 
-A bounded snapshot of `MEMORY.md` is injected beside the latest user
-prompt, inside `<memory>...</memory>` tags, followed by a
-`<memory_instructions>` block.
-This snapshot is **refreshed on every
-request** --- including immediately after a write or external edit --- so a
-model that just saved a fact does not need to re-read the file to see it.
+A bounded snapshot of `MEMORY.md` is injected beside the latest user prompt. This snapshot is
+**refreshed on every request** — including immediately after a write or external edit — so a model
+that just saved a fact does not need to re-read the file to see it.
 
-Only the main notebook is injected that way: other memory files appear
-by name only, referenced through it.
+Only the main notebook is injected that way: other memory files appear by name only, referenced
+through it.
 
-  | File on disk                 | Purpose                                                     |
-  | ---                          | ---                                                         |
-  | `{config}/memory/MEMORY.md`  | The auto-injected notebook. Plain Markdown.                 |
-  | `{config}/memory/<topic>.md` | Append-on-topic files. Read only on request.                |
-  | `{config}/memory.db`         | SQLite fallback store when file-backed mode is unavailable. |
-  | `{config}/runs.db`           | Paired with `StepPersistence` (see below).                  |
+| File on disk                 | Purpose                                                     |
+| ---                          | ---                                                         |
+| `{config}/memory/MEMORY.md`  | The auto-injected notebook. Plain Markdown.                 |
+| `{config}/memory/<topic>.md` | Append-on-topic files. Read only on request.                |
 
-Where `{config}` is the resolved config directory (`.berg-config` /
-`.berg-agents` / `~/.berg-agents`; see `CONFIGURATION.qmd`).
+There is **no SQLite fallback store**: the notebook is `FileMemoryStore` over a
+`LocalWorkspaceBackend` pinned to the resolved config directory, because a second store would put
+memory somewhere you cannot read or edit it. The store root is the config dir and the capability's
+own scope supplies the `memory` segment, so files land at `{config}/memory/*.md`.
+
+Where `{config}` is the resolved config directory (`{project}/.berg-agents`, `{project}/.berg-config`
+or `~/.berg-agents`; see [CONFIGURATION.qmd](CONFIGURATION.qmd)).
 
 ## Memory tools
 
 The model can call the standard memory toolset:
 
-- `write_memory` --- append a new durable fact (pass `old_text` to amend or
-  remove one; de-duplicate instead of duplicating).
-- `read_memory` --- for **topic files only**.
-  Never for `MEMORY.md` itself;
-  it is already in context and does not live inside the workspace.
-- `search_memory` --- keyword lookup across memory files.
-- `delete_memory` --- remove a memory entry.
+- `write_memory` — append a new durable fact (pass `old_text` to amend or remove one; de-duplicate
+  instead of duplicating).
+- `read_memory` — for **topic files only**. Never for `MEMORY.md` itself; it is already in context
+  and does not live inside the workspace.
+- `search_memory` — keyword lookup across memory files.
+- `delete_memory` — remove a memory file.
 
-The companion guidance (in `context_capabilities._MEMORY_GUIDANCE`) states
-plainly that `MEMORY.md` is already present in context, which prevents the
-observed failure mode of the model using `read_file`/`read_memory` to
-re-fetch it and hitting "file not found".
+The companion guidance (`context_capabilities._MEMORY_GUIDANCE`) states plainly that `MEMORY.md`
+is already present in context, which prevents the failure mode of the model using
+`read_file`/`read_memory` to re-fetch it and hitting "file not found".
 
 ## Writing and editing memory by hand
 
-Because the canonical store is `FileStore`, `MEMORY.md` is ordinary
-Markdown --- read it, edit it, grep it, or version-control the folder.
-Changes show up on the next request, bounded by the snapshot limit
-described below.
-
-A previous nested-path bug left an earlier file at
-`{config}/memory/.berg-agents/berg-agents/MEMORY.md`.
-It was not deleted
-automatically --- move or merge that content into the flat
-`{config}/memory/MEMORY.md` if you want it.
+Because the canonical store is `FileMemoryStore`, `MEMORY.md` is ordinary Markdown — read it, edit
+it, grep it, or version-control the folder. Changes show up on the next request, bounded by the
+snapshot limit described below.
 
 ## When memory stops being fully automatic (limits)
 
-The `Memory` capability only injects a *bounded* snapshot.
-Content past
-the configured `max_tokens`/`max_lines` is truncated, with the tail
-available through `read_memory` and `search_memory`.
-So automatic injection
-is the rule for the small, durable facts; pull-on-demand covers the rest.
+The `Memory` capability only injects a *bounded* snapshot. Content past the configured
+`max_tokens`/`max_lines` is truncated, with the tail available through `read_memory` and
+`search_memory`. Automatic injection is the rule for the small, durable facts; pull-on-demand
+covers the rest.
 
 ## Compaction
 
-Context compaction rewrites history in place so the request stays within
-budget.
-Berg-agents uses `TieredCompaction`: cheap zero-LLM tiers first,
+Context compaction rewrites history in place so the request stays within budget. Berg uses
+`FallbackCompaction` wrapping a `TieredCompaction` escalation: cheap zero-LLM tiers first,
 summarisation last.
 
-1. **DeduplicateFileReads** --- blanks every read that was later superseded
-   by a newer read of the same file.
-2. **ClearToolResults** --- blanks the oldest tool results, keeping the
-   newest sets (`keep_pairs=3`).
-3. **ClampOversizedMessages** --- head/tail-truncates a single oversized
-   part (e.g. a runaway generation).
-4. **SummarisingCompaction** --- one model call, reached only when tiers
-   1-3 cannot reclaim enough (`max_messages=1`, `keep_messages=20`,
-   `receipts=True`).
+1. **DeduplicateFileReads** — blanks every read superseded by a newer read of the same file.
+2. **ClearToolResults** — blanks the oldest tool results, keeping the newest `keep_pairs=3`.
+3. **ClampOversizedMessages** — head/tail-truncates a single oversized part
+   (`max_part_tokens=40_000`).
+4. *(optional)* **RelevanceCompaction** — only when a judge is configured (`_relevance_tier`).
+5. **SummarizingCompaction** — one model call, reached only when the tiers above cannot reclaim
+   enough. `receipts=True`, so a compaction reads as an explicit note rather than silent amnesia.
 
-Tiered strategies report what they dropped as a receipt, so a compaction
-reads as an explicit note rather than silent amnesia.
-`ReportContextUsage`
-emits used/window/fraction events after compaction, feeding the live
-context gauge in the web UI.
+If a model call inside the escalation raises (the summary request is still too large, or a
+`FallbackModel` is exhausted), the deterministic no-LLM `SlidingWindowCompaction` trims to the
+newest turns instead of killing the request.
 
-`FallbackCompaction` and `WarnNearLimits` are available in the harness but
-are **not** wired into the berg-agents chat path (they would risk
-compacting twice).
+**What decides when**: `CompactionThreshold` (`fraction=0.8`) linked to the one strategy. The
+window it resolves against is, in order: the model's own declared window
+(`providers.<name>.models.<id>.limit.context`), then `context_window.fallback` from
+`bergagents.jsonc`, then the harness's own conservative default (200 000) — in which case the gauge
+reports `resolved: false` and says the number is a guess.
 
-**Threshold**: 80% of the model's context window (unknown local GGUF
-endpoints fall back to 32K so compacting starts early).
-Budget parameters
-are configured through `BERG_AGENT_SUMMARIZATION_*` keys; see
-`CONFIGURATION.qmd`.
+`CompactOnRequest` is registered **after** the automatic strategy, so a model-requested compaction
+and the automatic trigger cannot disagree about what compaction means. `ReportContextUsage` emits
+used/window/fraction events, feeding the live context gauge, and `WarnNearLimits` warns the model as
+the window fills so it can wrap up gracefully. Neither monitor compacts, so neither can
+double-compact with the strategy above.
+
+`GET /api/context/usage` serves the latest reading for a session, naming the model it measured.
 
 ### Registration order (load-bearing)
 
-Compaction is registered **before** `Memory`: compaction edits history
-persistently while the memory block is request-only, so a memory block
-added before the rewrite would be discarded.
-Do not reorder these when
-extending the capability list.
+Compaction is registered **before** `Memory`: compaction edits history persistently while the memory
+block is request-only, so a memory block added before the rewrite would be discarded. Do not reorder
+these when extending the capability list.
+
+## Conversation history: two tracks
+
+A session keeps two records of its history, and they are not the same thing.
+
+- **The authoritative record** is the append-only conversation in Postgres — every original turn,
+  plus whatever each turn added. It is what the UI shows and what a restore reads.
+- **The working history** is the derived, model-facing view: the compaction summary, receipts and
+  the retained tail. `berg_agents/durable_management/working_history.py` serializes it (the pass's
+  `result.all_messages()`) into the record's metadata under `working_history`, and
+  `conversation_store.SessionStore.save_working_history` writes it through the record's CAS path. A
+  view that cannot be decoded is discarded and the model sees the full record.
+
+`LiveRun._apply_working_history` hands the stored view to the model at pass start while pinning the
+authoritative originals aside; `_finish_pass` appends only genuinely new messages to the record and
+saves the view after every pass, including one that did not compact. The view is complete messages,
+not a diff or a hash of a covered prefix — no compaction artifact is ever a source for the record.
+
+`POST /api/sessions/{id}/compact` is **report-only**. It measures what compaction would reclaim
+(before / would-be-after message counts and token estimates) and never rewrites the stored history;
+`persisted` is always `false` in its answer. `GET /api/sessions/{id}` reports the view's honest
+stored facts — its message count against the authoritative count, with no fabricated covered
+prefix — so the UI can show a banner that the model is seeing a shorter history than the transcript.
 
 ## Persistence and recall of prior turns
 
-- `StepPersistence(store=SqliteStepStore, agent_name="chat")` snapshots
-  every settled step into `{config}/runs.db`.
-- `ConversationSearch(SnapshotHistorySource(store), scope="conversation")`
-  gives the model keyword recall across those snapshots, including turns
-  that compaction has dropped.
+One Postgres store serves both halves, over the one pool `berg_agents/durable_management/postgres.py`
+owns (`BERG_DSN`, default `postgres://world:world@127.0.0.1:5434/agents`):
 
-Together these give the model a useful "what did we do earlier?"
-path
-that does not depend on the raw context window.
+- `StepPersistence` (`PostgresStepStore`, `berg_agents/durable_management/step_store.py`) snapshots
+  every settled step.
+- `ConversationSearch` over that store, scope `conversation`, gives the model keyword recall across
+  those snapshots, including turns that compaction has dropped.
+
+Together these give the model a "what did we do earlier?" path that does not depend on the raw
+context window.
 
 ## Conversation (chat session) persistence
 
 Separately from memory, chat sessions are stored by
-`berg_agents/ui/session_store.py` in SQLite (`{config}/chat_sessions.db`)
-holding the **full `Conversation` JSON**, not raw message lists.
-That is
-what made restores reliable: the system-prompt warning is stripped from
-restored conversations and each dumped message gets a namespaced id.
+`berg_agents/durable_management/conversation_store.py` (`SessionStore`) in Postgres, holding the
+**full `Conversation` JSON** rather than raw message lists. That is what made restores reliable: the
+system-prompt warning is stripped from restored conversations, messages that only carry tool
+returns whose calls are not in the transcript are dropped, and each dumped message gets a
+namespaced id (`_unique_ui_message_id`). The record carries usage and deferred tool requests
+natively, which is why there is no separate conversation-JSON table.
+
+## Shared context (separate from memory)
+
+`berg_agents/core/shared_context.py` keeps its own plain-Markdown sections with an append-only
+journal per layer, project scope shadowing global. It is not the notebook: it is what the user and
+the agent both read and contribute to. See `notes/shared-context-and-memory.md` and
+`GET /api/context/shared`.
 
 ## Known gaps
 
-- `RouterStats` / harness gating for the chat path is deferred, not
-  yet routed.
-- Skills/MCP exposed as adapter plugins are working but their status as
-  "plugins" versus first-class configuration systems is still open.
-- SQLite connections in the session store must be per-operation (not
-  cached) to satisfy thread affinity under `asyncio.to_thread`; the doc's
-  troubleshooting entry covers symptoms.
+- **Cost is computed but not surfaced.** `berg_agents/providers/pricing.py` (`BergCostTracking`)
+  resolves a price per run — manual `input_price` / `output_price` from the resolved model options
+  are authoritative (zero included), otherwise genai-prices by configured provider, configured URL,
+  then model id. Nothing registers `on_cost_update`, and no `ModelResponse.usage.cost` is written, so
+  the number exists only inside the capability and reaches no endpoint, gauge or transcript.
+- **Durable async peer delegation** is on the roadmap, not implemented. A peer park survives a
+  restart; a peer *started* in the background and finishing later is future work.
+- Skills/MCP are adapter plugins today; whether they belong in the plugin registry at all versus
+  first-class configuration is still an open architecture question.

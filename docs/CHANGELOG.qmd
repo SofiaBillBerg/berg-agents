@@ -6,174 +6,89 @@ format: html
 
 # Changelog
 
-All notable changes to this project are documented here.
-Versions
-reflect a release; ongoing in-tree work appears under **Unreleased**.
-Each entry is based on the active build path in `main`, plus internal
-plan notes; versions are repository-wide, not subsystem-specific.
+All notable changes to this project are documented here. Versions reflect a release; ongoing in-tree
+work appears under **Unreleased**. Entries are dated records of what was true at that time — a dated
+entry is history, not a capability claim. Entries below `Unreleased` are kept as they were written;
+read [Configuration](CONFIGURATION.qmd) and [Tools](TOOLS.qmd) for the current state.
 
-## Unreleased --- 2026-10-16
-
-### Plan status
-
-- Plugin system has reached a stable pilot state; Shared-ToDo is the
-  reference **UI-surface** plugin --- it ships the Todos panel and
-  registers no capabilities.
-  UI bridge, schema removals, generic dispatch, session
-  convergence, memory/compaction, and todo subtasks were all landed and
-  verified in the browser.
-- The plan store moved out of the plugin and into berg; the pilot now
-  demonstrates the split between a host-owned capability and a
-  plugin-shipped surface.
+## Unreleased — 2026-12-16
 
 ### Added
 
-- **Plugin system** (`../plugin_system`) with discovery,
-  config-driven settings, capabilities registry, chat integration,
-  adapter bridging for skills (19) and MCP servers (7), and generic
-  tool dispatch.
-- **Real plugin pilot**: `berg-plugin-shared-todo` with its own UI
-  bundle (full manifest reference in
-  ` plugins/SHARED-TODO.qmd`).
-  Its usage notes below reflect the state after the plan store moved.
-- **Plan store in berg** (`berg_agents/plans`): the shared todo list's
-  tools in `tools.py`, the per-session binding in `store.py`
-  (`plan_tools(root_dir, session_id)`), and endpoints
-  `GET /api/plans` plus `POST /api/plans/tools/{tool_name}` in
-  `berg_agents/ui/route_handlers/plans.py`.
-  Plans live at
-  `{config}/projects/<project-id>/todos/<session-key>/`.
-- **Plugin UI bridge**: manifests declare a `ui:` block; the backend
-  resolves it to a `entry_url`/`entry_built` pair and the host mounts the
-  plugin's built React component through `window.BergRuntime` (React,
-  HeroUI, `apiBase`, `require(specifier)`).
-  Cached by URL, `no-cache`
-  on `/berg-plugins/*`, and reports load failures honestly.
-- **Generic dispatch** --- `POST /api/plugins/{id}/tools/{tool}` runs the
-  plugin tool and JSON-encodes non-string results; it stays the single
-  path for plugin tools, but the Todos panel no longer uses it: with the
-  plan store in berg, the panel calls
-  `POST /api/plans/tools/{tool}` directly and the plugin system is out of
-  the path entirely.
-  Todo-specific routes and
-  schemas were removed from the host.
-- **Skill/MCP adapter plugins** exposing settings/meta primarily through
-  `/api/plugins`, so the UI 🧩 Plugins browser reflects them; persistence
-  corrected to disk.
-- **Enable/disable per plugin** through the web UI; state applies on the
-  next chat turn, and config kill-switches still seed the default.
-- **Session convergence**: server-side `active_session` pointer; tabs
-  adopt it instead of minting new ones;
-  `GET/POST /api/sessions/current`, set on create/send/restore.
-- **Session history page** (`/history`) with full-text search, restore
-  (parks current first), and rename.
-- **Cross-tab staleness fixes**: `storage` events, single snapshot
-  hydration, and `Cache-Control: no-cache` on HTML documents.
-- **Memory** capability: `FileStore` rooted at the config dir and a
-  bounded `MEMORY.md` injected every request; `write_memory`,
-  `read_memory`, `search_memory`, `delete_memory` with the revised
-  guidance block; path landed at `{config}/memory/MEMORY.md`.
-- **Compaction**: `TieredCompaction` (dedup reads → clear tool results →
-  clamp oversized → summarize last), plus `ReportContextUsage`; no
-  `FallbackCompaction` (would double-compact).
-- **Step persistence + conversation search**: every settled step snapshot
-  into SQLite; keyword recall across turns dropped by compaction.
-- **Conversation persistence upgrade**: stores full `Conversation` JSON
-  rather than raw `uiMessages`; system-prompt warning stripped on restore;
-  dumped message ids namespaced by role; SQLite connections are now
-  per-operation for thread affinity.
-- **Shared-todo UI**: `/berg-plugins/...` integration, resizable docked
-  surface (divider, 280--viewport-420), `onCount` badge, auto-refresh on
-  `refreshKey` (mount and surface switch --- a surface-only plugin lists
-  no transcript tools, so agent plan-tool calls no longer bump it),
-  subtask checkboxes as plain accessible buttons,
-  add/delete/rename inline editing, filters, descriptions, `delete_todo`.
-- **Plugin user config**: `.berg-config` and `.berg-agents` remain
-  neighbours; per-plugin settings load from `{config}/.{slug}/config.yaml`
-  against the manifest schema (fixed from always-empty).
-  The surface-only shared-todo manifest declares no schema, so
-  `.berg-agents/.shared_todo/config.yaml` is inert leftover data.
-- **Docs**: MEMORY, SHARED-TODO pilot, PLUGIN-UI contract; CONFIGURATION
-  path resolver notes, TOOLS, QUICKSTART, USAGE, FAQ, CHEATSHEET,
-  CONTRIBUTING rebuild.
+- **One agent build path.** `berg_agents/agents/build.py` assembles every agent — berg's roster and
+  a user-installed spec file — through `build_agent` → `_assemble` → `_deep_agent_for_one_path` →
+  pydantic-deep's `create_deep_agent`. What differs between agents is a field on `AgentProfile`,
+  never a second construction branch.
+- **Peers, not subordinates.** A coordinating profile gets pydantic-deep's subagent and team
+  toolsets on one shared registry, plus an agent-factory toolset so a runtime-created agent is
+  immediately addressable. The whole roster is passed as `subagents`, including the coordinating
+  agent itself. `berg_agents/coordination/gate.py` (`CoordinationGate`) holds the calls that start,
+  hand work to or steer a peer.
+- **Peer sessions.** A delegated peer is a first-class session: its turns are recorded under its own
+  conversation id, the sidebar links it, and opening it continues the peer's own conversation
+  (`berg_agents/coordination/peer_sessions.py`). Snapshot backfill recovers turns for records that
+  predate the peer writing its own session.
+- **One permission engine.** The `permissions` block of `bergagents.jsonc` compiles to a single
+  `PermissionRuleset` (`berg_agents/config/permissions.py`), delivered to every agent by
+  `berg_agents/agents/console_gate.py` (`BergConsoleCapability`). Deny refuses and hides, ask parks
+  on the approval card, allow runs. A read-only profile always compiles read-only.
+- **Durable backend.** PostgreSQL on :5434 holds the conversation record, step persistence,
+  outcomes, guard progress and coordination rows, over the one pool
+  `berg_agents/durable_management/postgres.py` owns (`BERG_DSN`). The SQLite session, router-stats,
+  runs and chat-session stores are gone; nothing reads them.
+- **Two history tracks.** The authoritative append-only conversation record beside a derived working
+  history — compaction summary, receipts and retained tail — serialized into the record's metadata
+  (`berg_agents/durable_management/working_history.py`).
+- **Durable parks and stops.** A park is `DeferredToolRequests` on the conversation record, so it
+  survives a restart: `GET /api/chat/status` answers the record's parked calls when no live run
+  exists, `POST /api/chat/stop` stops a live or parked run, and a parked peer is resumable from its
+  own record.
+- **Session status labels** — `Ready`, `Thinking...`, `Waiting on you`, `Error` — and a live set of
+  sessions with a run, pushed over SSE rather than polled per session.
+- **Provider-qualified pricing.** `berg_agents/providers/pricing.py` carries `ModelIdentity` on each
+  model instance, so cost is priced by the provider and model the user configured rather than the
+  canonical wire name. Manual `input_price` / `output_price` per token are authoritative (zero is a
+  real free price), otherwise genai-prices by configured provider, URL, then model id.
+- **Working-history endpoints.** `POST /api/sessions/{id}/compact` (report-only; the stored history
+  is never rewritten), `GET /api/context/usage` for the live gauge, and `GET /api/chat/live` for one
+  run's live state.
+- **Named bundles in the docs.** `docs/404.qmd` exists and is wired into `_quarto.yml`.
 
 ### Changed
 
-- **The plan store is berg's own**: the shared todo list's tools moved
-  out of `berg-plugin-shared-todo` into `berg_agents/plans`, and the
-  chat turn (`berg_agents/ui/route_handlers/chat.py`) plus delegated
-  runs (`berg_agents/coordination/runs.py`) call
-  `berg_agents.plans.plan_tools(root_dir, session_id)` directly instead
-  of the plugin registry.
-- **shared-todo is surface-only**: its manifest keeps identity and the
-  `ui:` block and declares no `capabilities`, no `settings_schema`, no
-  `session_scope` and no `toolset.roles`;
-  `SharedToDoPlugin.get_capabilities()` returns `[]`.
-  The plugin-system bypass that used to resolve the store for every agent
-  while ignoring the manifest's role list (`get_plan_store_tools`, and
-  `_plan_store_unbound`) is deleted, along with the per-path dedupe
-  workarounds.
-- Config directory rule consolidated in `berg_agents/config/paths.py`:
-  `BERG_AGENTS_CONFIG_DIR` → existing `.berg-config` → `.berg-agents` →
-  `~/.berg-agents`.
-- Memory store changed from a nested multi-path namespace to a flat
-  `FileStore` path inside the config directory, so reads land exactly in
-  `{config}/memory/MEMORY.md`.
-- Skill/MCP adapter settings moved to `persist=True` so they are found
-  via the normal config load and the reported 26-line startup warnings
-  are gone.
-- Runtime state is authoritative for MCP/skill profiles; config's
-  `enabled` is only the startup kill-switch default.
-- `context/tab` uses plugin state (including `🔒 sensitive`) rather than
-  the MCP JSON `enabled` flag.
-- `.berg_config` and `.berg-agents` are accepted project names in the
-  resolver compatibility window.
+- **The chat stream no longer *is* the run.** `POST /api/chat/stream` starts, steers or resumes a
+  run and returns a subscription to its replayable journal; closing the response stops nothing and
+  `POST /api/chat/stop` stops.
+- **One HITL surface.** Console asks, coordination calls, `ask_user_question` and the runaway and
+  wall-clock guards all park on the one durable approval card, and `HandleDeferredToolCalls`
+  resolves nothing on purpose.
+- **Compaction resolves against a declared window** (`providers.<name>.models.<id>.limit.context`),
+  then `context_window.fallback`, then the harness's own default — so a model that declares its
+  window no longer reports `resolved: false`.
+- **The web UI is its own Next server.** `output: "export"` is gone, so `dist/` is a Next server
+  build and FastAPI's static-UI mount is deprecated and inert. `make run-berg-agents-web` starts
+  postgres, the backend (:8001) and the UI (:3100); Next proxies `/api/*` and `/berg-plugins/*`.
+- **The Todos panel is a native surface**, declared by `GET /api/plans` over berg's own plan store
+  (`berg_agents/plans`), and reached at `POST /api/plans/tools/{tool_name}`.
+- **Capabilities load from one compiled ruleset.** Tool gating is no longer a per-tool risk class
+  on the agent path; `ToolSpec.risk_class` survives only for harness routing's read-only hint.
 
-### Fixed
+### Removed
 
-- Plugin manager race between enable/disable/disable→enable doubled
-  capability registration via `clear_capabilities` + descriptor
-  fallbacks.
-- 404 on plugin bundle due to mount ordering: `/berg-plugins` now mounted
-  before the catch-all static webapp mount, so resolves the bundle.
-- Subtask toggles: HeroUI `Checkbox` does not participate in
-  `CheckboxGroup`, so plain accessible buttons were used (both
-  directions verified).
-- Cacheable plugin bundles masked hot re-builds; added `no-cache` on
-  ` /berg-plugins/*`.
-- OAuth/Jabber Unsloth: the config referenced a non-existing env key
-  (`UNSLOTH_STUDIO_AUTH_TOKEN`), now resolved as `UNSLOTH_API_KEY` with
-  quote-stripping.
-- **SQLite objects created in a thread**: `_conversation_connection`
-  cached a connection and failed under `asyncio.to_thread`; now one per
-  operation.
-- Conversation restore duplicate message keys after dump: role-namespaced
-  ids (`_unique_ui_message_id`) plus residual collision suffix.
-- Poisoned saved state: slimmed serializer with budget (2k/part,
-  700k total, newest safe) and restore-state strips approval ids from
-  dead runs.
-- Failed sends now auto-reject orphaned approvals with a retry-friendly
-  system reason + a dismissible Alert.
-
-### Not yet done
-
-- `RouterStats` and harness gating for the chat path (deferred by the
-  maintainer).
-- Whether skills and MCP belong in the plugin registry at all vs.
-  first-class (open architecture question).
+- **The terminal UI.** `berg_agents/ui/cli_ui.py` and the `--tui` / `--cli` flags are gone, together
+  with the `SLASH_COMMANDS` / `render_*` / `run_cli_ui` / `run_harness_task` exports. The harness-task
+  loop it exposed was the black-box surface this product rejects.
+- **The Vercel Workflow runtime.** No such module exists in this repo; the comments and config that
+  referenced it are removed. `berg-model.ts`'s `WORKFLOW_SERIALIZE` / `WORKFLOW_DESERIALIZE` are
+  `@ai-sdk/provider-utils` symbols and are live — not Workflow.
+- **`@ai-sdk/tui` and `@ai-sdk/workflow`** from the webapp's dependencies.
 
 ## 0.2.0 - 2025-11-02
 
 ### Added
 
-- `tutorials/` section (quick-start, harness, MCP integration, HITL
-  lifecycle, advanced tool usage).
-- `BEST-PRACTICES.qmd` (project structure, config hygiene, testing,
-  migration checklist).
-- `CHEATSHEET.qmd` (commands, API shortcuts, CI checklist).
-- Expanded `FAQ.qmd` (8 new Q&A items: testing, CI, common errors).
-- `CHANGELOG.qmd` for versioned change tracking.
-- `CONTRIBUTING.qmd` detailed PR + CI checklist.
+- `tutorials/` section (quick-start, harness, MCP integration, HITL lifecycle, advanced tool usage).
+- `CHEATSHEET.qmd`, `FAQ.qmd` expansion, `CHANGELOG.qmd`, `CONTRIBUTING.qmd`.
 
 ### Fixed
 
@@ -184,12 +99,10 @@ plan notes; versions are repository-wide, not subsystem-specific.
 
 ### Initial release
 
-- Core Harness (`guardian` → `planner` → `implementation` → `curator`),
-  agents framework, FastAPI web UI, TUI CLI.
-- Basic documentation: README, QUICKSTART, USAGE, API, CONFIGURATION,
-  CONTRIBUTING, FAQ.
+- Core Harness (`guardian` → `planner` → `implementation` → `curator`), agents framework, FastAPI
+  web UI, a terminal CLI.
+- Basic documentation: README, QUICKSTART, USAGE, API, CONFIGURATION, CONTRIBUTING, FAQ.
 
---------------------------------------------------------------------------------
+----------------------------------------------------------------------------------------------------
 
-*Generated by the documentation pipeline; release versions are reflected only
-in `pyproject.toml`.*
+*Generated by the documentation pipeline; release versions are reflected only in `pyproject.toml`.*

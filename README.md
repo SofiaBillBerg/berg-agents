@@ -50,8 +50,9 @@ Full walkthrough: [QUICKSTART](docs/QUICKSTART.qmd).
   `_deep_agent_for_one_path`) on top of pydantic-deep’s
   `create_deep_agent`. What differs between agents is a field on
   `AgentProfile`, not a second construction branch. A user-installed
-  agent spec (`agent_specs/`, or through `/api/agents/{name}/spec`)
-  reaches the same model, tools and prompt.
+  agent spec — `{config}/agents/`, exported from the running app or from
+  `python -m scripts.agent_spec` — reaches the same model, tools and
+  prompt, and appears in the roster and the selector.
 - **Peers, not subordinates** — the orchestrator is an **advisor**: it
   plans with the user and coordinates the other agents as
   separately-owned runs. A delegated peer is built by the same
@@ -68,9 +69,9 @@ Full walkthrough: [QUICKSTART](docs/QUICKSTART.qmd).
 - **Durable backend** — PostgreSQL holds conversations, step persistence
   and message-bus records. One pool is owned by
   `berg_agents/durable_management/postgres.py`; its DSN comes from
-  `BERG_DSN` (a leftover name — there is no pgtask engine behind
-  it) and defaults to `postgres://world:world@127.0.0.1:5434/agents`. An
-  approval park survives a server restart; `POST /api/chat/stop` and
+  `BERG_DSN` and defaults to
+  `postgres://world:world@127.0.0.1:5434/agents`. An approval park
+  survives a server restart; `POST /api/chat/stop` and
   `GET /api/chat/status` are the working stop and status routes.
 - **Two history tracks** — the authoritative append-only conversation
   record, plus a derived _working history_ (compaction summary +
@@ -142,7 +143,7 @@ Berg-Agents Config
 | Page                                    | Description                                   |
 | --------------------------------------- | --------------------------------------------- |
 | [QUICKSTART](docs/QUICKSTART.qmd)       | Installation and first run                    |
-| [USAGE](docs/USAGE.qmd)                 | TUI, Python API, and web workflows            |
+| [USAGE](docs/USAGE.qmd)                 | Web workflows, Python API, and approvals      |
 | [API](docs/API.qmd)                     | Module map for the codebase                   |
 | [TOOLS](docs/TOOLS.qmd)                 | Tool catalog with signatures and risk classes |
 | [CONFIGURATION](docs/CONFIGURATION.qmd) | Provider-centric config, permissions, `.env`  |

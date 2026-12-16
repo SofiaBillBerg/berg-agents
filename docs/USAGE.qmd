@@ -6,101 +6,99 @@ format: html
 
 # Usage Examples
 
-One harness engine, three surfaces: the terminal UI, the Python API, and the web UI.
-Same tools, same slash vocabulary, same task lifecycle.
+One agent assembly, one surface: the web UI. Same tools, same session lifecycle, same approval
+card.
 
-## 1. Terminal UI
+## 1. Web UI
+
+The UI is a Next.js App Router app served by its own Next server on `BERG_UI_PORT` (default 3100).
+FastAPI used to mount a static export; that export is gone, so its static-UI mount is deprecated and
+inert. The Next app proxies `/api/*` and `/berg-plugins/*` to the Python backend, so the browser
+opens the UI port only.
 
 ```bash
-python -m berg_agents --tui
+make run-berg-agents-web
+# PostgreSQL :5434, backend :8001, UI :3100
+# → http://localhost:3100
 ```
 
-Bare text runs a `generic` task; `/harness` (alias `/task`) runs it with an explicit harness task type:
+### Slash commands
 
+The palette lists one command per tool the backend serves (derived from `/api/tools`, so it cannot
+drift from what a run can call) plus these system commands:
+
+| Command | What it does |
+| --- | --- |
+| `/help` | Show help info |
+| `/agents` | List available agents |
+| `/stats` | Show stats |
+| `/clear` | Clear chat history |
+| `/memory` | Show shared memory files |
+| `/skills` | List agent skills |
+| `/mcps` | Show MCP server status |
+| `/exit` | Exit chat |
+| `/<tool>` | Run one backend tool, e.g. `/ls`, `/grep`, `/read_file` |
+
+Unknown commands warn and continue — they never kill the session.
+
+### Session status
+
+The chat header reports one of four labels, from the live run's own state:
+
+| Label | Meaning |
+| --- | --- |
+| `Thinking...` | A run is live on this session |
+| `Waiting on you` | A park is waiting for an approval or an ask-user answer |
+| `Ready` | Nothing running, nothing parked |
+| `Error` | The last turn failed |
+
+A peer session that parks shows `Waiting on you` in the rail too, so a parked delegated run is
+visible from the chat the user is already in.
+
+### Frontend development loop
+
+```bash
+make run-berg-agents-dev
+# PostgreSQL :5434, backend :8007, Next dev server :3100, hot reload on both
+# → http://localhost:3100
 ```
-harness> refactor the login flow to use sessions
-harness> /harness add retry logic to the sync worker
-harness> /agents
-harness> /stats
-harness> /help
-```
 
-### Slash commands (identical list and order in the web picker)
+`BERG_BACKEND_URL` names where Python listens (`next.config.mjs`, default `http://127.0.0.1:8001`).
+A production build reads it at build time, so a build baked for another port is rebuilt rather than
+served; `next dev` re-reads the config per request and needs no such check. The Makefile records the
+port a build was baked for, and refuses to serve a mismatched build.
 
-  | Command             | What it does                   |
-  | ------------------- | ------------------------------ |
-  | `/help`             | Show all slash commands        |
-  | `/agents`           | List registered agents         |
-  | `/models`           | Show available models (web UI) |
-  | `/stats`            | Learning statistics            |
-  | `/tools`            | List available tools (web UI)  |
-  | `/health`           | System health check (web UI)   |
-  | `/history`          | Show session task transcript   |
-  | `/memory`           | Memory information (web UI)    |
-  | `/context`          | Show current context (web UI)  |
-  | `/settings`         | Show settings (web UI)         |
-  | `/plugins`          | List plugins (web UI)          |
-  | `/skills`           | List skills (web UI)           |
-  | `/mcps`             | MCP server status (web UI)     |
-  | `/harness`, `/task` | Run a task through the harness |
-  | `/clear`            | Clear the session              |
+### Plugin surfaces
 
-Commands marked "web UI" are listed in the TUI for parity but answered there with a web-only notice.
-Unknown commands warn and continue --- they never kill the session.
+Toolbar buttons come from berg's own surfaces, declared in `GET /api/plans`, and one button per
+plugin declaring a `ui:` block in `GET /api/plugins`, using its `label`. A native surface is a
+component compiled into the app (`app/surfaces/native.tsx`); a plugin surface is a bundle the host
+runtime-imports once (cached by URL) and mounts with `SurfaceProps`. Plugin bundles live on the
+Python origin, which the Next proxy forwards under `/berg-plugins/*`, and are served with
+`Cache-Control: no-cache`, so rebuilds appear on next navigation. Native surfaces: [Todos
+panel](TODOS.qmd). Plugin contract: [Plugin UI](plugins/PLUGIN-UI.qmd).
 
-## 2. Python API
+## 3. Python API
 
 ```python
 from berg_agents.app import BergAgentsApp
 
 app = BergAgentsApp.create()
-# app.harness, app.agent, app.workspace, app.loop
+# app.harness  — the one shared harness registry
 # app.serve(host="0.0.0.0", port=8001)  # serve explicitly
 ```
 
-`create()` assembles objects from the resolved config; it starts no server.
-Call `.serve(...)` to expose the API.
-Entry flags live in `berg_agents/__main__.py`: `--tui` / `--cli` for the terminal, otherwise web with `--host` / `--port` (defaults `0.0.0.0:8001`).
+`create()` assembles objects from the resolved config and starts **no** server. It reads the
+explicit `config` dict first, then the global `bergagents.jsonc`, and shares the one
+`shared_harness()` registry with the UI — the chat path, the routes and this factory must answer the
+same roster, or an agent the UI offers fails at build with `KeyError: Unknown agent`.
 
-## 3. Web UI
-
-```bash
-# Build the static UI once (FastAPI serves the export on the same origin)
-cd berg_agents/ui/webapp && npm install && npm run build
-
-python -m berg_agents --web --port 8001
-# → http://127.0.0.1:8001
-```
-
-Type `/` for the slash-command picker (same commands as the TUI).
-Agent, HITL, and learning panels follow the same task lifecycle the TUI renders.
-Session search and restore live at `/history`.
-
-### Frontend development loop
-
-```bash
-python -m berg_agents --web --port 8001   # backend API
-cd berg_agents/ui/webapp && NEXT_PUBLIC_API_BASE_URL=http://localhost:8001 npm run dev
-# → http://localhost:3000 (3001 if taken)
-```
-
-The dev server is cross-origin, so it needs the backend URL at startup (inlined by Next.js) --- without it all `/api/*` calls 404 against Next.js itself.
-The backend allows CORS from any `localhost` / `127.0.0.1` port (origin regex on the server); dev usually runs on 3000 or 3001.
-Production needs none of this: one origin serves API plus static build.
-
-### Plugin surfaces
-
-Toolbar buttons are generated from two sources: berg's own surfaces, declared in `GET /api/plans`, and one button per plugin declaring a `ui:` block in `GET /api/plugins`, using its `label`.
-A native surface is a component compiled into the app (`app/surfaces/native.tsx`); a plugin surface is a bundle the host runtime-imports once (cached by URL) and mounts with `SurfaceProps` (`view`, `refreshKey`, `onClose`, `onToggleView`, `onCount`, ...).
-`refreshKey` bumps when a tool named in the surface's `refresh_tools` list completes in the transcript, so an agent edit appears without a reload.
-Bundles are served with `Cache-Control: no-cache`, so rebuilds appear on next navigation.
-Failures render an explicit reason --- never a blank panel.
-Native surfaces: [Todos panel](TODOS.qmd).
-Plugin contract: [Plugin UI](plugins/PLUGIN-UI.qmd).
+Entry flags live in `berg_agents/__main__.py`; web is the default, with `--host` / `--port`
+(defaults `0.0.0.0:8001`).
 
 ## 4. Calling tools directly
 
-Synchronous single-tool execution (what a slash-typed `/read_file x` calls):
+Synchronous single-tool execution (what a slash-typed `/ls` calls):
 
 ```bash
 curl -X POST http://127.0.0.1:8001/api/tool/execute \
@@ -108,54 +106,151 @@ curl -X POST http://127.0.0.1:8001/api/tool/execute \
   -d '{ "tool": "read_file", "args": { "file_path": "README.md" } }'
 ```
 
-`args` may also be a bare string (treated as `file_path`).
-`run_task` is special-cased to run the full harness pipeline.
-Failures return `status: "error"` output --- never tracebacks.
-Tool names and risk classes: `GET /api/tools`.
+`args` may also be a bare string (treated as `file_path`). `run_task` is special-cased to run the
+full harness pipeline. The seam runs the same compiled permission ruleset as an agent: a **deny**
+verdict is refused before execution, an **ask** verdict is refused with the approval pointer — the
+route has no card to park on, and answering happens in a chat turn. Failures return
+`status: "error"` output — never tracebacks. Tool names: `GET /api/tools`.
 
-Plan tools are berg's own (`berg_agents/plans`), reached through one
-endpoint:
+Plan tools are berg's own (`berg_agents/plans`), reached through one endpoint:
 
 ```bash
 curl -X POST http://127.0.0.1:8001/api/plans/tools/list_todo_items \
   -H 'Content-Type: application/json' -d '{}'
 ```
 
-The body is the tool's arguments; an optional `sessionId` names the
-session (absent means the `_default` key).
-The response is
-`{"result": ...}`; an unknown plan tool returns 404, a call the tool does
-not take returns 400.
-Plugin tools, for the plugins that carry them,
-still go through `POST /api/plugins/{plugin_id}/tools/{tool}`.
-The plan store and its Todos panel do not: they use their own endpoints,
-`GET /api/plans` and `POST /api/plans/tools/{tool_name}`, so no todo
+The body is the tool's arguments. The response is `{"result": ...}`; an unknown plan tool returns
+404, a call the tool does not take returns 400. Plugin tools, for the plugins that carry them, still
+go through `POST /api/plugins/{plugin_id}/tools/{tool}`. The plan store and its Todos panel do not:
+they use their own endpoints, `GET /api/plans` and `POST /api/plans/tools/{tool_name}`, so no todo
 traffic crosses the plugin path.
 
-## 5. Human-in-the-loop
+## 5. The chat stream, steering and stopping
 
-Tool risk classes (`berg_agents/agents/factory.py`) decide the pause: `low` (`list_directory`, `read_file`, `grep`, `plan_task`) runs unattended; `high` (`run_command`, `edit_file`, `write_file`, `implement_task`, sensitive MCP) pauses.
+`POST /api/chat/stream` no longer *is* the run. It hands the message to the session's run —
+starting one when idle, steering a live one, resuming a parked one with the user's decisions — and
+returns a subscription to that run: the same Vercel AI SSE protocol, read from a replayable journal
+the run owns. **Closing the response stops nothing.**
 
-- **TUI**: the result panel shows review reasons, then `Approve and resume? [y/N]:` --- approval re-executes with `hitl_decision: approve` in metadata, anything else fails the task as rejected.
-- **Web**: the HITL surface shows tool name plus arguments with Approve / Reject / Edit (edit rewrites the args before the tool runs).
-- **Read-only / no-shell deployments** withhold mutating tools at registration --- stronger than asking the model not to use them.
-- Failed sends auto-reject orphaned approvals with a retry-friendly reason plus a dismissible alert; orphaned approval ids from dead runs are stripped on restore and marked expired, never replayed.
+- A fresh user message on an idle session starts a new run.
+- A message while the run is live is **steering**: queued for the model's next request, never an
+  interruption.
+- Approval answers resume the same conversation with that batch's decisions.
+- `POST /api/chat/stop` stops a run — the live one, or a parked one after a restart.
+- `GET /api/chat/status` answers the record's parked calls when no live run exists, in the same
+  shape as a live run's `pending`, so the browser restores its cards as answerable instead of
+  letting them expire.
+- `GET /api/chat/live` answers one run's live state for a session.
 
-## 6. Sessions, memory, compaction in daily use
+Stopping a run clears the park on the parent and on every peer park under it, and records a `stop`
+marker that rides the record until the next turn's save drops it.
 
-- Sessions persist as full `Conversation` JSON in `{config}/chat_sessions.db` (`GET` / `POST` / `PATCH` / `DELETE /api/sessions…`); a server-side `active_session` pointer (`GET` / `POST /api/sessions/current`, set on create/send/restore) keeps fresh tabs converging instead of minting duplicates.
-- Memory: `write_memory` files durable facts to `{config}/memory/MEMORY.md`; a bounded snapshot is injected beside every user message, refreshed each request.
-  `read_memory` / `search_memory` are for topic files only --- never re-read `MEMORY.md` itself.
-  Details: [Memory & Compaction](MEMORY.qmd).
-- Compaction (`TieredCompaction`: dedupe reads, then clear old tool results, then clamp oversized parts, then summarize once, receipts on) runs before the memory block is attached; `ReportContextUsage` feeds the live context gauge.
-  `StepPersistence` plus `ConversationSearch` keep compacted-away turns recallable by keyword.
-- Plugin enable/disable (`POST /api/plugins/{id}/enable|disable`) applies on the next chat turn, and only to that plugin's tools.
-  The plan store's tools are berg's own (`berg_agents/plans`), always registered by the chat turn and by delegated runs --- no plugin toggle reaches them.
-  Config `enabled: false` is the startup kill-switch default; runtime state is authoritative after that.
+## 6. Human-in-the-loop
+
+There is one approval surface, and the system never answers it on the user's behalf. What parks:
+
+- a console call whose compiled verdict is `ask` (§5 of [TOOLS.qmd](TOOLS.qmd));
+- a coordination call that starts, hands work to or steers a peer;
+- `ask_user_question`;
+- a runaway-guard or wall-clock-guard pause (an advisory reminder, then a forced pause at twice the
+  limit).
+
+The card shows the tool name and its arguments with **Approve / Reject / Edit** (edit rewrites the
+arguments before the tool runs). Because the run parks as `DeferredToolRequests` on a durable
+record, an approval survives a restart; the answer reaches the turn through the same resume path a
+live park uses. Runaway-guard pauses release on any explicit user decision on the parked call and on
+any fresh user message, so an approval never re-parks on the next call.
+
+Read-only deployments compile `read-only`, which drops every mutating tool from the schema —
+stronger than asking the model not to use them.
+
+## 7. Sessions, memory, compaction in daily use
+
+- Sessions persist in the Postgres conversation store (`GET` / `POST` / `PATCH` / `DELETE
+  /api/sessions…`); a server-side active-session pointer (`GET` / `POST /api/sessions/current`, set
+  on create/send/restore) keeps fresh tabs converging instead of minting duplicates. A session id
+  names its project.
+- Memory: `write_memory` files durable facts to `{config}/memory/MEMORY.md`; a bounded snapshot is
+  injected beside every user message, refreshed each request. `read_memory` / `search_memory` are
+  for topic files only — never re-read `MEMORY.md` itself. Details: [Memory &
+  Compaction](MEMORY.qmd).
+- Compaction (dedupe reads → clear old tool results → clamp an oversized part → summarise last,
+  with receipts) applies per model request; the recorded conversation keeps the originals. The
+  derived working view — summary, receipts and retained tail — is what the model is sent, and
+  `GET /api/sessions/{id}` reports the view's honest size against the record's.
+  `POST /api/sessions/{id}/compact` is report-only. `GET /api/context/usage` serves the live gauge.
+- Plugin enable/disable (`POST /api/plugins/{id}/enable|disable`) applies on the next chat turn, and
+  only to that plugin's tools. The plan store's tools are berg's own (`berg_agents/plans`), always
+  registered by the chat turn and by delegated runs — no plugin toggle reaches them. Config
+  `enabled: false` is the startup kill-switch default; runtime state is authoritative after that.
+
+## 8. Defining your own agent
+
+Any agent can be exported as an editable spec, and any spec you drop into `{config}/agents/`
+(`.berg-agents/agents/` on this checkout) becomes a roster entry the web UI lists and the chat can
+run as. There is no copy-paste and no code to write: the file IS the definition, and
+`build_agent` builds a spec agent exactly as it builds a built-in.
+
+### Export one
+
+Two ways, and they are not the same file.
+
+**From the running app** — the **Export this agent as a spec** button in the chat header:
+
+```bash
+curl "http://127.0.0.1:8001/api/agents/active/spec?session=<session-id>"
+```
+
+The file describes the agent that turns, not a second construction of it: the endpoint walks the very
+agent `_build_turn_agent` builds for a turn, so the card's capabilities, the plugin tools resolved
+for this session and the live configuration all appear in what you get back. `active` resolves to
+the selection `/api/agents/active` reports — the one the chat turn routes on — so the button need
+not know which agent is chosen. `session` is required: the export is of one session's agent, and a
+server holds no "current" session to guess at.
+
+**From the terminal** — for any agent, built-in, installed or your own:
+
+```bash
+# Berg's generalist, with the JSON schema beside it
+python -m scripts.agent_spec general agent_specs/general/agent.yaml
+
+# A roster agent, pointed at a specific model
+python -m scripts.agent_spec planner agent_specs/planner/planner.yaml --model sofia/logfare
+
+# From your own spec, so you keep what you wrote
+python -m scripts.agent_spec --from mine.yaml agent_specs/mine/mine.yaml
+```
+
+Both forms write the companion JSON schema (`--no-schema` skips it), which is what gives a YAML
+editor autocompletion — so the file you get back is one you edit by hand, not a snapshot you
+re-generate. The command prints a report saying which fields are the agent's own, which are withheld
+as Python-only, and which berg supplies as kwargs.
+
+### What the export will not pretend
+
+- An agent whose prompt comes from berg's configuration rather than from the agent itself exports
+  with empty `instructions`. There is nothing in berg to put in a file; you write what you want.
+  (`--instructions` on the CLI supplies one.)
+- Capabilities are declared only when the agent is built with the library's own class. A spec that
+  declares one must ALSO turn off the flag that makes berg build it, or the capability arrives twice
+  — once from the file, once from berg's kwargs — and the library refuses two capabilities sharing
+  a native tool id.
+
+### Use it
+
+Put the file in `{config}/agents/`, then:
+
+- `GET /api/agents` lists it alongside berg's roster; `GET /api/agents/{name}` gives its entry and
+  `GET /api/agents/{name}/spec` exports it again.
+- `PUT /api/agents/active` points the session at it; `PATCH /api/sessions/{id}/selection` records
+  the choice per project in `~/.berg-agents/projects/<project-id>/selection.json`.
+- A coordinating agent can hand work to it, and that call parks on the approval card first.
+
+Full walkthrough: [Adding a Custom Agent](tutorials/quickstart_agents.qmd).
 
 ## See also
 
-- [Configuration](CONFIGURATION.qmd) --- providers, routing, HITL rules, MCP, paths.
-- [Tools](TOOLS.qmd) --- full tool catalog with signatures and risk classes.
-- [Quick Start](QUICKSTART.qmd) --- installation and first run.
+- [Configuration](CONFIGURATION.qmd) — providers, permissions, routing, MCP, paths.
+- [Tools](TOOLS.qmd) — full tool catalog and the permission ruleset.
+- [Quick Start](QUICKSTART.qmd) — installation and first run.
 - [Memory & Compaction](MEMORY.qmd), [Todos panel](TODOS.qmd), [Plugin UI](plugins/PLUGIN-UI.qmd).

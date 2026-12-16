@@ -10,374 +10,238 @@ format: html
 
 ### Does the agent remember conversations?
 
-**Conversations**, as in tasks during a chat, are persisted in
-`{config}/chat_sessions.db` (one entry per session, full
-`Conversation` JSON).
-Restoring re-loads it, and the `active_session`
-pointer keeps tabs converging rather than minting duplicates.
-Older
-conversation turns that leave the visible window can still be recalled
-via `ConversationSearch` (powered by `StepPersistence`).
+Conversations are persisted in berg's PostgreSQL conversation store
+(`berg_agents/durable_management/conversation_store.py`), one record per session holding the full
+`Conversation` JSON. Restoring re-loads it, and the active-session pointer (`GET` / `POST`
+`/api/sessions/current`) keeps fresh windows converging instead of minting new sessions.
 
-**Memory** is separate and explicit: the model writes to `MEMORY.md`
-and topic files (`{config}/memory`) through its memory tools.
-A bounded
-snapshot of `MEMORY.md` is injected on **every** request, so a fact
-saved in one turn is visible in the next; a topic file is only loaded
-on demand.
-Compaction does not wipe what is filed in memory --- only the
-conversation window.
+A **working history** beside it holds what the model is actually sent — the compaction summary,
+receipts and retained tail. `GET /api/sessions/{id}` reports the view's honest message count against
+the record's, with no fabricated covered prefix.
 
-### Why did the agent call `read_memory` to fetch something I see on screen?
+### Why does the model see a shorter history than the transcript?
 
-Earlier guidance said "read a listed file with read_memory" and didn't
-state that `MEMORY.md` is already in context.
-That has now been fixed
-(`guidance` override in
-`../berg_agents/capabilities/context_capabilities.py`): `MEMORY.md`
-content is present and refreshed right after a write.
-If your older
-snapshot still uses the stale guidance, rebuild / restart the app.
+That is the working history at work: compaction shrinks the view, not the record. The authoritative
+record keeps every original turn; the view is what the next request sends. The UI shows a banner when
+the view is shorter than the record. `POST /api/sessions/{id}/compact` is report-only — it measures
+what a compaction would reclaim and never rewrites the record.
 
-### My memory path is wrong (nested `.berg-agents/berg-agents`)
+### Which memory tools does the model have?
 
-This was caused by `Memory(namespace=<config>.name, agent_name="berg-agents")`
-composing `scope/filename` twice.
-That has been replaced with
-`namespace=""`, `agent_name="memory"`, and FileStore rooted at the
-config directory, so the notebook lands at
-`{config}/memory/MEMORY.md`.
-If the old nesting left a file in your
-workspace, move its contents yourself --- the app deliberately does not
-delete it.
+`write_memory`, `read_memory`, `search_memory`, `delete_memory`, over `FileMemoryStore` — plain
+Markdown at `{config}/memory/MEMORY.md`. A bounded snapshot of `MEMORY.md` is injected beside every
+user message, so a fact saved in one turn is visible in the next; a topic file is only loaded on
+demand. There is no SQLite fallback store: the notebook is Markdown you can read, grep and edit.
 
-### Is compaction going to delete the injected memory block?
+### Where does the context gauge come from?
 
-No.
-The block is request-only (added at load time), while compaction
-edits history persistently.
-Compaction is registered **before** `Memory`
-in the capability list specifically so the order is correct.
-Do not
-reorder those entries.
+`ReportContextUsage` emits used/window/fraction **after** compaction, and `GET /api/context/usage`
+serves the latest reading for a session, naming the model it measured. The window it resolves against
+is the model's own declared `providers.<name>.models.<id>.limit.context`, then
+`context_window.fallback`, then the harness's own default (200 000). With neither the gauge reports
+`resolved: false` and says the number is a guess.
 
 ### What is the compaction threshold and how do I change it?
 
-Default triggers (any, OR): 80% of window, 80k tokens, 100 messages.
-Retention after compaction keeps 20 messages.
-Match `BERG_AGENT_SUMMARIZATION_TRIGGER`
-and `BERG_AGENT_SUMMARIZATION_KEEP` against
-`CONFIGURATION.qmd` examples.
+The trigger is a fraction — 0.8 — of the resolved window, on `CompactionThreshold`. Per-model it is
+`limit.context`; otherwise `context_window.fallback` in `bergagents.jsonc`. The fraction itself and
+`CompactOnRequest`'s `min_tokens` / `max_per_run` are not configurable today.
 
-## Models, providers and errors
+## Models, providers and prices
 
 ### Can I use a cloud model instead of Ollama?
 
-Yes.
-Any entry in `providers` with a valid `options.baseURL` and
-`apiKey` (including `${env:VAR}`) works.
-The provider is **derived from
-the requested model id**, not from a global flag.
+Yes. Any entry in `providers` with a valid `options.baseURL` and `apiKey` (including `${env:VAR}`)
+works. The provider is **derived from the requested model id**, not from a global flag.
+
+### What unit are `input_price` / `output_price`?
+
+USD **per token**. `BergCostTracking._price_for` computes
+`input_tokens * input_price + output_tokens * output_price`, and the genai-prices lookup that
+backstops it returns the price of `Usage(input_tokens=1)` — one token. So a $0.50 per-million-token
+model is `0.0000005`. Zero is a real, free price. When both prices are absent, genai-prices is
+queried by configured provider, then configured URL, then model id.
+
+### The cost the model reports looks wrong / there is no cost at all
+
+Cost is computed per run and then dropped: nothing registers the capability's `on_cost_update`, and
+no `ModelResponse.usage.cost` is written, so the number exists only inside `BergCostTracking` and
+reaches no endpoint, gauge or transcript. This is a known gap, not a configuration problem.
 
 ### The model says a 401 or empty-token error
 
-If `UNSLOTH_STUDIO_AUTH_TOKEN` was referenced but unset, earlier builds
-sent an empty bearer string.
-The config now uses `UNSLOTH_API_KEY`
-with missing-env degradation (unset → default, never empty bearer).
-Inspect by adding `UNSLOTH_API_KEY` to `.env` or dropping the key
-entirely.
-
-### The model refuses my system messages ("must be at beginning")
-
-Earlier Unsloth/Ollama templates threw when a system message appeared
-mid-request history.
-The agent's system message now comes from
-`{config}/profiles.yaml` and the `MEMORY.md` snapshot is not a system
-role message --- it is a user-role block just ahead of each request.
-If
-you still see it, check `{config}/mcp.json` or custom wiring that may
-inject an assistant/system role.
-
-### How do I model-route by task complexity?
-
-`model_routing.models` holds one list per level (`trivial`, `standard`,
-`complex`, `critical`) with `max_tokens` budgets.
-The harness picks
-from the best available model given `handle_complexity` and the model's
-registered provider.
-Use `defaultModel` to select the startup model.
-
-### Where does the context gauge (Tokens In/Out) come from?
-
-`ReportContextUsage` emits `ContextUsageEvent` (`used`, `window`,
-`fraction`) **after** compaction, so the gauge reflects the real
-post-rewrite history.
+A config value that is exactly one `${env:VAR}` placeholder for an unset variable is dropped so the
+field default applies — it never persists as an empty string. Check `.env` for the key, or drop the
+placeholder entirely.
 
 ## Configuration, paths and data
 
 ### Which config directory is actually used?
 
-The single resolver `berg_agents/config/paths.py::resolve_config_dir`:
+`berg_agents/config/paths.py::resolve_config_dir`:
 
 1. `BERG_AGENTS_CONFIG_DIR` (explicit, always wins)
-2. Existing `{project-root}/.berg-config`
-3. Existing `{project-root}/.berg-agents`
+2. An existing `{project-root}/.berg-agents`
+3. An existing `{project-root}/.berg-config`
 4. `~/.berg-agents`
 
-Inspect by checking which directory contains both `bergagents.jsonc` and
-`chat_sessions.db` for the project you are working from.
+With no root named the answer is the **global** directory, not whichever project this process
+happens to sit in — a project's own `.berg-agents/` must not win by merely existing.
 
-### What file formats are configuration files?
+### Where do plans and other per-project data live?
 
-- Settings: `bergagents.jsonc` (default), `.json`, `.yml`, `.yaml`
-- MCP: JSON (`.json`)
-- Profiles: YAML (`profiles.yaml`)
-- Plugins: YAML/YML under plugin package or `{config}/plugins/{id}.yaml`
+Under `~/.berg-agents/projects/<project-id>/`: `todos/`, `transcripts/`, `peers/`, `selection.json`.
+The working directory is never consulted — `resolve_data_dir` answers, so a location chosen by where
+a server happened to start is not a choice the user made.
 
-JSONC allows trailing commas and comments, resolves `${env:..}`, and
-replaces an unset placeholder with nothing (then default applies).
+### A setting does nothing
 
-### I need the config outside my checkout (portable install)
+`backend`, `memory_backend`, `memory_autosave`, `stream_enabled` and `checkpoint_dir` are declared
+on `Settings` and read by nothing. They are inert; setting them changes nothing.
 
-```bash
-export BERG_AGENTS_CONFIG_DIR=$HOME/.berg-agents
-python -m berg_agents --web
-```
+### `defer_capabilities` does not do what I expect
 
-### Plan data access and safety
+Only `web_tools` reads that block. The `plan_tools` and `shared_context` keys exist in code but are
+not wired: `_assemble` uses `defer_toolsets` for both. Use `defer_toolsets` (absent means the tools
+always ride, which is the default) for the plan and shared-context toolsets.
 
-- The user-data folder `sharedtodos/` (device-level, at project root)
-  is there by design.
-  It is never deleted, rewritten, or re-indexed by
-  install scripts.
-  Manual removal and add tasks at the Markdown level are
-  allowed; saving a model's rewrite without explicit intent is wrong.
-- The plan store does not read or write `sharedtodos/`: every plan tool is
-  bound to the project's own plan directory, so that path survives only as
-  an unbound default.
-  Existing files there stay intact.
-- Legacy memory files from the nested-path bug are also left untouched.
+### Which web backends exist?
 
-### The TUI or web UI says nothing when a command doesn't exist
+Two: `duckduckgo` (search only, no key) and `direct` (fetch only, no key). Unknown names in
+`BERG_AGENT_WEB_SEARCH_BACKENDS` are skipped with a warning.
 
-Unknown commands emit a warning and return control to the prompt;
-they never crash the session.
-The list is shared across both surfaces
-and lives in the slash-command definitions.
+## Permissions, approvals and safety
 
-## Build and deploy
+### What needs approval, and who decides?
 
-### Web UI not rendering assets
+One compiled ruleset, from the `permissions` block, delivered to every agent by
+`berg_console_capability`. **deny** refuses the call inside the tool and hides the tool from the
+schema; **ask** parks the call on the approval card; **allow** runs. Rule order is the policy: deny
+commands, then the backend preset's dangerous-command denials, then ask commands, then allow
+commands — the first match wins, so a broad allow cannot override a deny.
 
-Run `cd berg_agents/ui/webapp && npm install && npm run build`.
-The
-FastAPI server looks for the **static export output** produced by the
-build in its installed asset path.
-Dev mode (`npm run dev`) served via
-the cross-origin loop instead needs `NEXT_PUBLIC_API_BASE_URL`.
+`mode` is the baseline: `full` allows, `auto` appends a trailing ask-everything rule over write, edit
+and execute, `read-only` compiles the backend's `READONLY_RULESET`. A profile with `read_only=True`
+(the planner, the guardian, the orchestrator) always compiles read-only.
 
-### Plugin button not appearing
+### I approved a call and nothing happened
 
-1. Check `GET /api/plugins` --- plugin & `ui` block present and
-   `entry_built: true`.
-2. Bundle exists at the bundle path named by the manifest.
-3. There is no `registry.tsx` line required --- the loader is runtime
-   driven (known gap: the list itself still needs an entry).
-4. After rebuilding, do a full reload --- but note `/berg-plugins/*` is
-   served with `no-cache`, so rebuilds surface naturally.
-
-### Next.js hydration errors / 404s on `_next`
-
-Run the production build (`npm run build` in `berg_agents/ui/webapp`)
-and typecheck separately (`tsc --noEmit --skipLibCheck`).
-Production
-serves the API and the static export from one origin, so `/api/*` 404s
-after a fresh build mean the export is stale or missing --- rebuild.
-
-### The dev server cannot reach the backend
-
-The frontend dev loop is cross-origin: start it with
-`NEXT_PUBLIC_API_BASE_URL=http://localhost:8001` and keep both ends on
-the expected ports (backend 8001, dev 3000--3001 --- the backend only
-allows CORS from `localhost`/`127.0.0.1` on those two ports).
-
-## Safety, approvals and sandboxing
-
-### Why do high-risk tools pause for approval?
-
-`risk_class=high` tools (`run_command`, `edit_file`, `write_file`,
-`implement_task`) pause for approval --- a prompt in the TUI, an
-Approve / Reject / Edit card in the web UI.
-Low-risk (`list_directory`, `read_file`, `grep`,
-`plan_task`) run immediately.
-
-Read-only deployments withhold mutating tools at registration when
-`read_only=True` (and `run_command` when `allow_shell=False`) --- the tools are
-absent from the schema, so there is nothing to approve.
+An approval is answered only by the user, through the card. The run parks as
+`DeferredToolRequests` on a durable record, so the answer reaches the turn through the same
+`POST /api/chat/stream` resume path a live park uses. If no live run exists, `GET /api/chat/status`
+answers the record's parked calls in the same shape as a live run's `pending`, and the browser
+restores its cards as answerable.
 
 ### Are path escapes possible from `read_file`?
 
-No --- paths are normalized in `berg_agents/tools/_io.py`: `..`, `~`, and
-absolute paths outside the root are rejected, including for `run_command`.
+No. Paths are normalized against the workspace root — `..`, `~` and absolute paths outside the root
+are rejected, including symlinks that resolve out of it. The seam route checks the same way, because
+its requests arrive from a browser.
 
-### Is `run_command` sandboxed in any way?
+### Is `execute` sandboxed?
 
-The working directory is the workspace root, and each call has a bounded
-timeout (30s default).
-There is no container isolation --- grant shell
-only to trusted setups, or run with `allow_shell=False`.
+The working directory is the workspace root and each call has a bounded timeout (30s default). There
+is no container isolation — grant shell only to trusted setups, or withhold it entirely with
+`BERG_AGENT_ALLOW_SHELL=0`. `profile.allow_shell=False` does the same per agent profile.
 
 ### Do risky secrets ever enter git?
 
-Never in source: keys come from environment variables, `.env`, or
-`${env:VAR}` config placeholders (all git-ignored).
-`api_key` defaults to "".
+Never in source: keys come from environment variables, `.env`, or `${env:VAR}` config placeholders
+(all git-ignored).
 
-## Sessions and continuity
+## Sessions, runs and status
 
-### How do sessions stay synced across tabs?
+### What do the status labels mean?
 
-The server owns `active_session` (per project); fresh tabs and windows
-adopt it instead of minting new sessions.
-The chat widget and the
-`/history` page re-read on storage events so tabs agree, and HTML is
-served with `Cache-Control: no-cache` so a tab never runs a stale app
-shell beside fresh pages.
-Storage mutation clears
-only per-tab keys.
+| Label | Meaning |
+| --- | --- |
+| `Thinking...` | A run is live on this session |
+| `Waiting on you` | A park is waiting for an approval or an ask-user answer |
+| `Ready` | Nothing running, nothing parked |
+| `Error` | The last turn failed |
 
-### A session restore failed after an interrupted run
+### How do I stop a run?
 
-`chat_sessions` (SQLite, `{config}/`) stores rollbacks; a transaction
-failure mid-write can leave orphaned IDs; re-running the turn or
-opening a new session is safe - stale approval ids in restored
-conversations are quarantined.
-If schema errors persist (different
-version) see the troubleshooting for roles.
+`POST /api/chat/stop` stops a live run, or a parked one after a restart. It clears the park on the
+parent and on every peer park under it, and records a `stop` marker that rides the record until the
+next turn's save drops it. Closing the browser tab stops nothing — the run is owned by the server.
 
-### Duplicate `message` keys in a restored conversation
+### A peer parked and I cannot answer it
 
-Fixed by the role-namespaced `_unique_ui_message_id` for Model + User
-parts.
-If keys still duplicate, strip approval ids from dead approval
-runs --- `restoreMessages` now auto-suffixes residual collisions.
+A peer's own gated call is surfaced as the parent's pending calls, so it appears on the same card.
+After a restart, a parked peer is resumable from its own record: its deferred requests and rebuild
+spec ride the record, peers are paired with the parent's parked delegation calls by argument and
+creation order, and approving never re-executes the delegation.
 
-### Poisoned saved state after a quota-overflow
-
-The serializer is bounded (2k per part, 700k total) and stores settled
-turns only.
-Restoring now drops approval ids from prior runs, marks
-expired approvals, and self-heals.
-Open a fresh incognito tab if you
-suspect stale UI state.
-
-### Failed sends rejecting orphaned approvals
-
-Auto-rejected; shows dismissible Alert with a retry-friendly reason;
-clears on the next normal send success.
-
-## Plugin lifecycle
-
-### Plugins always show in `GET /api/plugins` with some tools, but chat
-
-state isn't always instant
-
-Plugin `enabled` is live plugin state; toggles apply on the *next* chat
-turn, and only to that plugin's tools.
-If you turned a plugin off and it's still visible to the agent,
-the conversation was started against the old flag or context has not
-renewed itself; scroll to the latest turn or start a new session.
+## Plugins and MCP
 
 ### Why is the Todos panel not in `GET /api/plugins`?
 
-Because it is not a plugin.
-The panel is a component berg ships itself
-(`app/components/TodoSurface.tsx`, registered in `app/surfaces/native.tsx`),
-and the store behind it is berg's own (`berg_agents/plans`).
-`GET /api/plans` reports the panel's `surface` block --- id, label and the
-tool names that refresh it --- and the app renders it from there.
-`GET /api/plugins` lists only installed plugins, which is why it can be
-empty on a fresh checkout while the toolbar still shows 📋 Todos.
+The panel is a component berg ships itself (`app/components/TodoSurface.tsx`, registered in
+`app/surfaces/native.tsx`), and the store behind it is berg's own (`berg_agents/plans`).
+`GET /api/plans` reports the panel's `surface` block; `GET /api/plugins` lists only installed
+plugins.
 
 ### Can a plugin take the plan tools away?
 
-No.
-The plan store's tools (`create_todo`, `list_todos`, ...) are berg's own:
-the chat turn (`berg_agents/ui/route_handlers/chat.py`) and delegated
-runs (`berg_agents/coordination/runs.py`) call
-`berg_agents.plans.plan_tools(root_dir)` directly, so no plugin toggle ---
-and no plugin's manifest --- reaches them.
+No. The plan store's tools are berg's own: the chat turn and every delegated run call
+`berg_agents.plans.store.plan_tools(root_dir)` directly, so no plugin toggle — and no plugin's
+manifest — reaches them. `defer_toolsets` can make them load on demand, but that is the user's
+config.
 
-### Where do the plan files actually live?
+### An MCP tool is not callable
 
-Under the project folder in the config dir:
-`{config}/projects/<project-id>/todos/`, one Markdown file per todo.
-A plan is the project's, so every session sees the same list; with no
-project root known it lands in `{config}/todos/`.
-`GET /api/plans` names the directory; `POST /api/plans/tools/{tool}`
-runs one tool against it.
+Calling an MCP tool directly, outside an agent run, is deny-by-default: `AUTONOMOUS_MCP_SERVERS`
+(`codegraph`, `context7`, `memory`, `mempalace-light`) may be called in full, `github` only through
+its named read-only tools, and nothing else. Inside an agent run the normal rules apply.
+`GET /api/mcp/tools` lists what is allowed.
 
-### Sensitive MCP servers in the UI show as locked
+### I toggled a plugin and chat did not change
 
-A sensitive server (e.g. `github`, `memory`) requires approval each
-run and displays a 🔒 badge.
-`disable` via config or UI permanently disables it.
-Read-only (`context7`, `docs`, `reference`) runs without
-pulses and cannot be denied mid-run even when toggled off.
+Plugin `enabled` is live plugin state; toggles apply on the *next* chat turn, and only to that
+plugin's tools. Scroll to the latest turn or start a new session.
 
-### Toggling key MCPs seem to `disable` twice but not reflect in pills?
+## Build and run
 
-Config `enabled` is only the startup default; runtime state is the
-authoritative source for the UI pills.
-In-context pills must read from
-runtime (`/api/plugins`), else a delete/reload bug is in play.
+### The UI does not start
+
+The UI is its own Next server on `BERG_UI_PORT` (default 3100) and needs berg's PostgreSQL on :5434
+at boot — without it the server exits right after printing `Ready`. Start PostgreSQL first:
+`make postgres-start`. FastAPI no longer mounts the UI; its static-UI mount is deprecated and inert.
+
+### The UI opens but every `/api/*` call 404s
+
+The Next app proxies `/api/*` to `BERG_BACKEND_URL`. A production build reads it at build time, so a
+build baked for another port is rebuilt rather than served; the Makefile records the port a build
+was baked for and tells you when it mismatches.
+
+### A port is already in use
+
+`make run-berg-agents-web` preflights both ports and names the process holding them. Use one window
+at a time; never click "New chat" or Stop in a second one while a session may be live.
 
 ## Development and test notes
 
-### Inspecting state without the full server
-
-- `GET /api/plugins`, `/api/sessions/current`, and `/api/context` can be
-  curled against a running backend to check plugin inventory, the active
-  session pointer, and resolved config without opening the UI.
-- For cheap offline checks in scripts, prefer
-  `chat_integration.list_chat_plugins()` over booting a test server (a
-  live server can hang on MCP stdio keep-alive processes).
-
 ### Tests never touch live providers
 
-Tests are mocked and offline (`ALLOW_MODEL_REQUESTS=False` in
-`tests/conftest.py` is never bypassed).
-Never launch MCP stdio servers or
-call real models from a test.
+Tests are mocked and offline (`ALLOW_MODEL_REQUESTS=False` in `tests/conftest.py` is never
+bypassed). Never launch MCP stdio servers or call real models from a test.
 
-### SQLite connections are per-operation
+### Where do I verify a claim before writing it down?
 
-Stores accessed from `asyncio.to_thread` must open a short-lived
-connection per operation.
-A cached connection fails when the thread pool
-schedules the next call on another worker (sqlite3 thread affinity).
-The session store already works this way; follow the same pattern in any
-new store.
+The code. `codegraph_codegraph_explore` (or `codegraph explore "<symbols>"`) returns the current
+source of the symbols you name, and `lat check` validates `lat.md/`. A claim that only exists in a
+note is a snapshot, and a snapshot says its date.
 
 ## Quarto and documentation
 
 ### The render complains about a missing file or stale output
 
-Each `.qmd` is one page; `README.md` at the repo root is generated from
-`docs/index.qmd` --- never edit it by hand.
-Keep file names and case
-consistent with the links in `_quarto.yml`, and re-run `quarto render`
-after moving pages.
+Each `.qmd` is one page; `README.md` at the repo root is generated from `docs/index.qmd` — never
+edit it by hand. Keep file names and case consistent with the links in `_quarto.yml`, and re-run
+`quarto render` after moving pages.
 
-### The Unsloth auth key in my older environment is named differently
+---
 
-`UNSLOTH_API_KEY` is the supported one
-(`UNSLOTH_STUDIO_AUTH_TOKEN` was retired).
-Retire config entries with it.
-
---------------------------------------------------------------------------------
-
-Still an issue?
-Check the live logs first (backend prints full errors),
-then file a bug report with the key entries above plus reproducible steps.
+Still an issue? Check the live logs first (the backend prints full errors), then file a bug report
+with the key entries above plus reproducible steps.

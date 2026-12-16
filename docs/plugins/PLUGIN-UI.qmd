@@ -6,9 +6,8 @@ format: html
 
 ## Overview
 
-A berg-agents plugin ships **its own user interface**.
-The host does not
-know what any plugin does; it only knows how to *mount* one.
+A berg-agents plugin ships **its own user interface**. The host does not know what any plugin does;
+it only knows how to *mount* one.
 
 This page documents that contract end to end:
 
@@ -18,10 +17,9 @@ This page documents that contract end to end:
 4. The host loads it at runtime and mounts the named export.
 5. Your bundle talks to the backend through `BergRuntime`.
 
-The one rule behind all of it: **the host never imports plugin source.**
-Everything crosses the boundary as a built artifact, so installing a
-plugin never requires touching `berg-agents` and never requires a host
-rebuild.
+The one rule behind all of it: **the host never imports plugin source.** Everything crosses the
+boundary as a built artifact, so installing a plugin never requires touching `berg-agents` and never
+requires a host rebuild.
 
 ## The `ui:` block
 
@@ -45,10 +43,9 @@ ui:
   refresh_tools: ["my_tool"]
 ```
 
-`entry` and `export` are required
-for the surface to load; the rest are presentation.
-`refresh_tools` is the exception worth naming: declare it when your
-surface renders data written by tools it does **not** own (see below).
+`entry` and `export` are required for the surface to load; the rest are presentation.
+`refresh_tools` is the exception worth naming: declare it when your surface renders data written by
+tools it does **not** own (see below).
 
 The host exposes the resolved descriptor at `GET /api/plugins`:
 
@@ -68,15 +65,13 @@ The host exposes the resolved descriptor at `GET /api/plugins`:
 }
 ```
 
-`entry_url` is where the bundle is actually served from --- construct it
-yourself from `<plugin-dir>/<entry>` if you need it before startup.
-`entry_built` is `false` when the bundle has not been built yet, so the
-host can say *why* instead of showing an empty panel.
+`entry_url` is where the bundle is actually served from — construct it yourself from
+`<plugin-dir>/<entry>` if you need it before startup. `entry_built` is `false` when the bundle has
+not been built yet, so the host can say *why* instead of showing an empty panel.
 
 ## Building the bundle
 
-Your bundle is loaded by the browser at runtime, so it must be a real
-ES module and must be built.
+Your bundle is loaded by the browser at runtime, so it must be a real ES module and must be built.
 The reference plugin uses esbuild (`build-ui.mjs`) and a `build:ui` script:
 
 ```json
@@ -89,16 +84,12 @@ The reference plugin uses esbuild (`build-ui.mjs`) and a `build:ui` script:
 
 ### React must not be bundled
 
-This is the part that trips people up.
-Plugin bundles treat
-`react`, `react-dom`, the JSX runtimes, and your component library as **externals**, resolved against the host's own
-copies.
-If your bundle
-ships its own React, you get two React instances and hooks break the
-moment the host renders your component.
+This is the part that trips people up. Plugin bundles treat `react`, `react-dom`, the JSX runtimes,
+and your component library as **externals**, resolved against the host’s own copies. If your bundle
+ships its own React, you get two React instances and hooks break the moment the host renders your
+component.
 
-The reference plugin maps those specifiers to a namespace whose
-contents read from the host runtime:
+The reference plugin maps those specifiers to a namespace whose contents read from the host runtime:
 
 ```js
 // build-ui.mjs (excerpt)
@@ -140,24 +131,24 @@ await esbuild.build({
   sourcemap: true});
 ```
 
-Keep the catch-all resolving bare specifiers to the runtime --- that is
-what makes `@heroui/react` (and anything else) come from the host
-instead of inflating your bundle.
+Keep the catch-all resolving bare specifiers to the runtime — that is what makes `@heroui/react`
+(and anything else) come from the host instead of inflating your bundle.
 
 ### Where the entry file lives
 
 The bundle is written to the package directory named in `ui.entry`
-(`berg_plugins/<your-plugin>/ui/dist/my-surface.js`).
-Build it before
-you start the server, or `entry_built` will be `false`.
+(`berg_plugins/<your-plugin>/ui/dist/my-surface.js`). Build it before you start the server, or
+`entry_built` will be `false`.
 
 ## The host runtime
 
 The host installs `window.BergRuntime` on mount (see
-`berg_agents/ui/webapp/app/runtime/berg-runtime.ts`), before any plugin
-surface is imported:
+`berg_agents/ui/webapp/app/runtime/berg-runtime.ts`), before any plugin surface is imported:
 
-```{ts, eval=FALSE, label="runtime"}
+```{ts}
+//| eval: false
+//| label: "runtime"
+
 // ignore any errors in this snippet
 // ts-ignore
 window.BergRuntime = {
@@ -167,24 +158,21 @@ window.BergRuntime = {
   require(specifier)};  // resolves to the host's own module
 ```
 
-  | Member                 | Purpose                                                                                                                            |
-  | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-  | `React`, `HeroUI`      | The host's own instances. Use `require`, not a static import.                                                                      |
-  | `apiBase`              | The backend origin the host is using. `""` means same-origin.                                                                      |
-  | `require(specifier)`   | Returns the host's module object for a bare specifier. Throws with a helpful message if the host does not expose that specifier.   |
+| Member                 | Purpose                                                                                                                            |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `React`, `HeroUI`      | The host’s own instances. Use `require`, not a static import.                                                                      |
+| `apiBase`              | The backend origin the host is using. `""` means same-origin.                                                                      |
+| `require(specifier)`   | Returns the host’s module object for a bare specifier. Throws with a helpful message if the host does not expose that specifier.   |
 
-So do **not** `import React from "react"` in a plugin surface --- that is
-the import esbuild rewrites to `BergRuntime.require("react")`, and it
-only works because you marked it external.
-Importing something the host
-does not expose is an error with a clear message telling you to add it
-to `RUNTIME_MODULES`.
+So do **not** `import React from "react"` in a plugin surface — that is the import esbuild rewrites
+to `BergRuntime.require("react")`, and it only works because you marked it external. Importing
+something the host does not expose is an error with a clear message telling you to add it to
+`RUNTIME_MODULES`.
 
 ### Talking to the backend
 
-Read the API base from the runtime rather than baking it in at build
-time.
-The reference plugin keeps a small helper:
+Read the API base from the runtime rather than baking it in at build time. The reference plugin
+keeps a small helper:
 
 ```ts
 // berg_plugins/my-plugin/ui/runtime.ts
@@ -200,24 +188,18 @@ export function apiFetch(
 }
 ```
 
-That means your surface follows the host's backend wherever the host is
-served from.
-Baking `process.env.NEXT_PUBLIC_API_BASE_URL` into the
-bundle instead would freeze it at build time and break under
-`next build` (the value is also not defined in a raw esbuild bundle).
+That means your surface follows the host’s backend wherever the host is served from. Baking
+`process.env.NEXT_PUBLIC_API_BASE_URL` into the bundle instead would freeze it at build time and
+break under `next build` (the value is also not defined in a raw esbuild bundle).
 
 ## How the host mounts your component
 
-1. **`GET /api/plugins`** --- the backend walks discovered plugins and
-   turns each manifest `ui:` block into a descriptor by appending
-   `entry_url` and `entry_built`.
-2. **The host builds its toolbar from that list.** One button per
-   plugin that declares a UI, using your `label`.
-   No plugin name
-   appears in host code.
-3. **On click** the host calls `loadPluginSurface(pluginId, ui)`, which
-   runtime-imports `entry_url` exactly once (cached by URL) and reads
-   the named export.
+1. **`GET /api/plugins`** — the backend walks discovered plugins and turns each manifest `ui:` block
+   into a descriptor by appending `entry_url` and `entry_built`.
+2. **The host builds its toolbar from that list.** One button per plugin that declares a UI, using
+   your `label`. No plugin name appears in host code.
+3. **On click** the host calls `loadPluginSurface(pluginId, ui)`, which runtime-imports `entry_url`
+   exactly once (cached by URL) and reads the named export.
 4. **It renders your component** with a fixed props contract:
 
 ```ts
@@ -232,33 +214,22 @@ interface SurfaceProps {
 }
 ```
 
-`refreshKey` is bumped when a tool call matching your surface's
-declared `refresh_tools` completes in the chat transcript, so the
-surface reflects what the agent just did without polling.
-A plugin that
-both declares tools and renders them can omit the list --- the host
-falls back to counting the plugin's own tools.
-A surface-only plugin
-declares no tools, so without the list it would never refresh: a surface
-that renders data its own tools do not produce names those tools in its
-manifest's `refresh_tools`.
-Berg's native Todos panel takes the same list from `GET /api/plans`
-rather than from a manifest.
-`onCount` feeds the badge on the host's
-toolbar button.
+`refreshKey` is bumped when a tool call matching your surface’s declared `refresh_tools` completes
+in the chat transcript, so the surface reflects what the agent just did without polling. A plugin
+that both declares tools and renders them can omit the list — the host falls back to counting the
+plugin’s own tools. A surface-only plugin declares no tools, so without the list it would never
+refresh: a surface that renders data its own tools do not produce names those tools in its
+manifest’s `refresh_tools`. Berg’s native Todos panel takes the same list from `GET /api/plans`
+rather than from a manifest. `onCount` feeds the badge on the host’s toolbar button.
 
-If the bundle is missing, the export name is wrong, or the import
-throws, the host renders an explicit "Plugin UI unavailable" message
-with the reason --- never a blank panel.
+If the bundle is missing, the export name is wrong, or the import throws, the host renders an
+explicit “Plugin UI unavailable” message with the reason — never a blank panel.
 
 ### Served with `no-cache`
 
-The host serves `/berg-plugins/*` with `Cache-Control: no-cache` (via
-etag revalidation, not `no-store`).
-This matters: your bundle URL never
-changes, so a cached copy would silently hide every rebuild.
-Keep the
-URL stable and rebuild freely.
+The host serves `/berg-plugins/*` with `Cache-Control: no-cache` (via etag revalidation, not
+`no-store`). This matters: your bundle URL never changes, so a cached copy would silently hide every
+rebuild. Keep the URL stable and rebuild freely.
 
 ## A complete example
 
@@ -324,8 +295,7 @@ ui:
   refresh_tools: ["list_todo_items"]
 ```
 
-Run `bun run build:ui`, restart the server, and your plugin's button
-appears in the toolbar.
+Run `bun run build:ui`, restart the server, and your plugin’s button appears in the toolbar.
 
 ## Checklist
 
@@ -338,11 +308,10 @@ appears in the toolbar.
 
 ## Known gaps
 
-- **Bundles must be built ahead of time.** The host lists a plugin as
-  soon as `GET /api/plugins` reports its `ui:` block, but a bundle that
-  does not exist yet reports `entry_built: false` and renders a reason
-  instead of the panel.
-- **Standalone dev mode.** Running a plugin's `next dev` in isolation
-  is possible but has no documented workflow yet.
-- **`FallbackCompaction`** and `WarnNearLimits` are part of the harness
-  compaction menu but are not wired into the host.
+- **Bundles must be built ahead of time.** The host lists a plugin as soon as `GET /api/plugins`
+  reports its `ui:` block, but a bundle that does not exist yet reports `entry_built: false` and
+  renders a reason instead of the panel.
+- **Standalone dev mode.** Running a plugin’s `next dev` in isolation is possible but has no
+  documented workflow yet.
+- **`FallbackCompaction`** and `WarnNearLimits` are part of the harness compaction menu but are not
+  wired into the host.

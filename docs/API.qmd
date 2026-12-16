@@ -6,95 +6,70 @@ format: html
 
 # API Reference
 
-Module map for the codebase.
-Generated API pages (pydoctor) and package diagrams are rendered with the project toolchain - this page describes what each module owns.
+Module map for the codebase. Generated API pages (pydoctor) and package diagrams are rendered with
+the project toolchain - this page describes what each module owns.
 
 ## Entry points
 
-  | Module                 | Owns                                                                 |
-  | --------               | ------                                                               |
-  | `berg_agents.app`      | `BergAgentsApp` - creates the Harness, serves the web UI, runs tasks |
-  | `berg_agents.__main__` | `python -m berg_agents --tui` / `--web` (`--host`, `--port`)         |
-  | `berg_agents.main`     | `load_config` - shared config-file loader                            |
+| Module                 | Owns                                                                 |
+| --------               | ------                                                               |
+| `berg_agents.app`      | `BergAgentsApp` - creates the shared Harness, serves the web API     |
+| `berg_agents.__main__` | `python -m berg_agents --web` (`--host`, `--port`, `--reload`, …)    |
+| `berg_agents.ui.server`| `create_app` - the FastAPI app, routes and the (inert) UI mount      |
 
 ## Core (`berg_agents.core`)
 
-  | Module          | Owns                                                                                                         |
-  | --------        | ------                                                                                                       |
-  | `harness`       | `Harness` - guardian → planner → implementation → curator engine, `execute_task`, result dicts               |
-  | `loop`          | `BergLoop` - LLM↔tool cycle, typed `LoopEvent` stream, HITL pause/resume, cancel, `max_steps`                |
-  | `tool_spec`     | `ToolSpec` / `ToolRegistry` - native tool contract, wire shapes, risk inference                              |
-  | `mcp`           | stdio + HTTP MCP transports, `McpClient`, tool-name prefixing                                                |
+| Module      | Owns                                                                                           |
+| --------    | ------                                                                                         |
+| `harness`   | `Harness` - the agent registry and the task pipeline (`execute_task`, `get_agent_info`, `register_agent`); `registry.shared_harness` is the one process-wide instance |
+| `turn`      | `run_turn`, `record_turn_outcome`, `TurnResult` - the turn spine                             |
+| `hitl`      | `HitlRequest`, `HitlDecision` - approval request/decision types                               |
+| `router_stats` | `RouterStats`, the one record shape for every statistic                                     |
+| `shared_context` | `SharedContext` - the plain-Markdown sections with an append-only journal per layer       |
+| `interface` | `AbstractAgent`, `AgentResult`, `TaskContext` - the subagent contract                          |
 
 ## Agents (`berg_agents.agents`)
 
-Guardian (risk gate), Planner (breakdown), Implementation (edits), Curator (review), Learning (stats) - plus `factory.build_loop` / `build_agent` / `create_tools`.
+`build.py` is the one entry point: `build_agent` → `_assemble` → `_deep_agent_for_one_path` →
+pydantic-deep's `create_deep_agent`, driven by an `AgentProfile`. `console_gate.py` holds
+`BergConsoleCapability` (the compiled ruleset's ask-verdict parking) and `ChangeLedger`.
+`orchestrator.py` / `planner.py` / `guardian.py` / `implementation.py` hold the per-agent prompts,
+deps and tools.
 
 ## Surrounding systems
 
-  | Module                        | Owns                                                                                                                                                 |
-  | ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------              |
-  | `providers`                   | `registry` (`load_providers`, `resolve_model`, `list_models`), `base`, `models` - provider-centric resolution                                        |
-  | `capabilities`                | `tool_adapter` (`tool_to_capability`), audited capability registry                                                                                   |
-  | `config`                      | `settings` (typed `Settings`, `BERG_AGENT_*` env), `paths` (single config-dir resolver), `jsonc` loader                                              |
-  | `profiles`                    | Per-provider / per-model prompt and tool-visibility tuning                                                                                           |
-  | `tools`                       | `_io` file helpers (atomic write, target normalization)                                                                                              |
-  | `plugin_system`               | discovery, `PluginManager`, chat integration, adapters, capabilities, context & memory                                                               |
-  | `ui/webapp/app`               | Next.js UI, React plugins, runtime (`BergRuntime`), API hooks                                                                                        |
-  | `utils`, `ci`, `exceptions`   | Shared helpers, CI tooling, error types                                                                                                              |
-
-## Generated class and function diagrams
-
-![Berg-Agents Overview](visualizations/svg/packages_berg_agents.svg)
-
-![Berg-Agents Agents](visualizations/svg/packages_berg_agents.agents.svg)
-
-![Berg-Agents Capabilities](visualizations/svg/packages_berg_agents.capabilities.svg)
-
-![Berg-Agents Config](visualizations/svg/packages_berg_agents.config.svg)
-
-![Berg-Agents Core](visualizations/svg/packages_berg_agents.core.svg)
-
-![Berg-Agents Plugin System](visualizations/svg/packages_plugin_system.svg)
-
-![Berg-Agents Profiles](visualizations/svg/packages_berg_agents.profiles.svg)
-
-![Berg-Agents Providers](visualizations/svg/packages_berg_agents.providers.svg)
-
-![Berg-Agents Tools](visualizations/svg/packages_berg_agents.tools.svg)
-
-![Berg-Agents UI](visualizations/svg/packages_berg_agents.ui.svg)
-
-![Berg-Agents Utils](visualizations/svg/packages_berg_agents.utils.svg)
+| Module                        | Owns                                                                                                                                    |
+| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `providers`                   | `registry` (`load_providers`, `resolve_model`, `declared_default_model`, `list_models`), `models` (`resolve_model_instance`, request settings), `pricing` (`ModelIdentity`, `BergCostTracking`), `tiers` (complexity pools) |
+| `capabilities`                | `context_capabilities` (compaction, memory, conversation search), `runaway_guard`, `wall_clock_guard`, `tool_search`, `shared_context_tools`, `turn_shape`, `web_backends`, `ask_user` |
+| `config`                      | `settings` (typed `Settings`, `BERG_AGENT_*` env), `paths` (the one location resolver), `jsonc` loader, `permissions` (the compiled ruleset) |
+| `profiles`                    | Per-provider / per-model prompt suffixes and tool visibility                                                                              |
+| `tools`                       | `tool_spec` (`ToolSpec`, `make_tool_spec`, `infer_risk_class`), `mcp_toolsets`, `_io`                                                      |
+| `durable_management`          | `postgres` (the one pool and DSN), `conversation_store` (sessions + working history), `step_store`, `outcomes`, `guard_progress`, `checkpoints`, `coordination`, `working_history`, `transcripts`, `projects` |
+| `plans`                       | `store` (the project-scoped directory and the `todo_path` binding), `tools`, `capability` (`PlanTools`), `surface`                       |
+| `coordination`                | `subagents` (the roster as peer configs, the peer factory), `gate` (`CoordinationGate`), `bus` (`BergMessageBus`), `peer_sessions`         |
+| `agent_utilities`             | `specs` (user-installed agent specs), `spec_export`, `agent_card`, `deps`, `factory`                                                      |
+| `ui/route_handlers`           | `chat`, `sessions`, `plans`, `plugins`, `agents`, `providers`, `tools`, `context`, `compaction`, `router_stats`                            |
+| `ui/webapp/app`               | The Next.js UI: chat, panels, surfaces, API hooks                                                                                        |
+| `plugin_system`               | discovery, `PluginManager`, adapters (skills, MCP), permissions, chat integration                                                          |
 
 ## Public API overview
 
-  | Area                              | Key classes / functions                                                                                              | What it does                                                                               |
-  | ---                               | ---                                                                                                                  | ---                                                                                        |
-  | `berg_agents.app`                 | `BergAgentsApp.create()`, `.serve()`, `.execute()`, `.register_agent()`, `.get_router_stats()`                       | Assembles the app from config; serves the API; runs harness tasks; registers custom agents |
-  | `berg_agents.core.interface`      | `AbstractAgent`, `AgentResult`, `TaskContext`                                                                        | Subagent contract: `can_handle` confidence plus `execute`                                  |
-  | `berg_agents.tools.tool_spec`     | `ToolSpec`, `ToolRegistry`, `make_tool_spec`, `infer_risk_class`                                                     | Native tool contract, wire shapes, risk inference                                          |
-  | `berg_agents.core.harness`        | `Harness`, `execute_task`                                                                                            | Guardian → planner → implementation → curator engine                                       |
-  | `berg_agents.core.loop`           | `BergLoop`, `LoopEvent`                                                                                              | LLM↔tool cycle, typed event stream, HITL pause/resume, cancel                              |
-  | `berg_agents.core.hitl`           | `HitlRequest`, `HitlDecision`                                                                                        | Approval request/decision types                                                            |
-  | `berg_agents.agents.factory`      | `create_tools`, `build_loop`, `build_agent`                                                                          | Workspace tool specs plus loop/agent builders                                              |
-  | `berg_agents.providers.registry`  | `load_providers`, `resolve_model`, `list_models`                                                                     | Provider-centric model resolution                                                          |
-  | `berg_agents.profiles.router`     | `excluded_tools_for_model`, `filter_tools_by_exclusions`                                                             | Per-model prompt suffixes and tool visibility                                              |
-  | `plugin_system`                   | `PluginManager`, `BergPlugin`, chat integration (`get_chat_plugin_tools`, `set_plugin_enabled`, `list_chat_plugins`) | Discovery, capabilities, per-turn chat tools, enable/disable                               |
-  | `berg_agents.ui.session_store`    | Session CRUD plus `active_session` pointer                                                                           | SQLite conversation persistence and tab convergence                                        |
+| Area                             | Key classes / functions                                                                                              | What it does                                                                               |
+| ---                              | ---                                                                                                                  | ---                                                                                        |
+| `berg_agents.app`                | `BergAgentsApp.create()`, `.serve()`, `.execute()`, `.register_agent()`, `.get_router_stats()`                       | Assembles the app from config; serves the API; runs harness tasks                          |
+| `berg_agents.agents.build`       | `build_agent`, `_assemble`, `_deep_agent_for_one_path`, `AgentProfile`, `DEFAULT_AGENT`                              | The one assembly every agent builds through                                                |
+| `berg_agents.config.permissions` | `compile_ruleset`, `configured_mode`, `guard_projection`                                                             | The `permissions` block as one ruleset                                                    |
+| `berg_agents.agents.console_gate`| `berg_console_capability`, `BergConsoleCapability`, `ChangeLedger`                                                   | Console tools with asks parking on the approval card                                       |
+| `berg_agents.durable_management.postgres` | `dsn`, `pool`, `start`, `stop`                                                                              | The one Postgres connection every store shares                                            |
+| `berg_agents.providers.pricing`  | `ModelIdentity`, `attach`, `identity_of`, `BergCostTracking`                                                         | Configured-identity cost resolution                                                        |
+| `berg_agents.core.harness`       | `Harness`, `execute_task`, `shared_harness`                                                                          | The agent registry and the task pipeline                                                  |
+| `berg_agents.plans.store`        | `plan_tools`, `plan_dir`, `bind`                                                                                     | The project-scoped plan store and its binding                                             |
+| `plugin_system`                  | `PluginManager`, `BergPlugin`, chat integration (`get_chat_plugin_tools`, `set_plugin_enabled`, `list_chat_plugins`) | Discovery, capabilities, per-turn chat tools, enable/disable                               |
 
-### Typical usage snippets
+## Typical usage snippets
 
-#### 1. Run a task from Python
-
-```{python, eval=FALSE, label="run_task"}
-from berg_agents.app import BergAgentsApp
-
-app = BergAgentsApp.create()
-result = app.execute("Summarize README.md", task_type="generic")
-```
-
-#### 2. Stream a chat run
+### 1. Start a run
 
 ```bash
 curl -N -X POST http://127.0.0.1:8001/api/chat/stream \
@@ -102,35 +77,41 @@ curl -N -X POST http://127.0.0.1:8001/api/chat/stream \
   -d '{ "message": "Summarize README.md" }'
 ```
 
-#### 3. Register a custom agent and use it
+### 2. Answer an approval
 
-```{python, eval=FALSE, label="custom_agent"}
+High-risk tools park; there is no separate REST endpoint for the answer. Approve, reject or edit
+where the pause appeared, in the web UI's approval card (edit rewrites the tool arguments before the
+run). The answer reaches the turn through the same `POST /api/chat/stream` resume path a live park
+uses.
 
-app.register_agent("custom_reviewer", CustomReviewer()) # ruff: ignore[too-few-spaces-before-inline-comment, undefined-name]
-result = app.execute("Review the login flow", task_type="generic") # ruff: ignore[too-few-spaces-before-inline-comment, undefined-name]
-```
-
-See the *Adding a Custom Agent* tutorial for the full `AbstractAgent` subclass.
-
-#### 4. Use an MCP tool from the shell
+### 3. Stop a run
 
 ```bash
-curl -X POST http://127.0.0.1:8001/api/tool/execute \
-  -H 'Content-Type: application/json' \
-  -d '{ "tool": "github__search", "args": { "query": "berg-agents" } }'
+curl -X POST http://127.0.0.1:8001/api/chat/stop
 ```
 
-MCP tools join the normal tool loop once their server is declared in `mcp.json`.
+### 4. Read a session's parked calls
 
-#### 5. Answer a HITL pause
+```bash
+curl http://127.0.0.1:8001/api/chat/status
+```
 
-High-risk tools pause; there is no separate REST endpoint for the answer.
-Approve, reject, or edit where the pause appeared: the
-`Approve and resume? [y/N]:` prompt in the TUI, or the Approve / Reject /
-Edit card in the web UI (edit rewrites the tool arguments before the run).
+### 5. Run a plan tool
 
---------------------------------------------------------------------------------
+```bash
+curl -X POST http://127.0.0.1:8001/api/plans/tools/list_todo_items \
+  -H 'Content-Type: application/json' -d '{}'
+```
+
+### 6. Measure a compaction
+
+```bash
+curl -X POST http://127.0.0.1:8001/api/sessions/{session_id}/compact
+```
+
+Report-only: it answers what compaction would reclaim and never rewrites the stored history.
 
 ## Generated diagrams
 
-The diagrams above are automatically generated by the documentation pipeline and should be kept in sync with the directory structure under `visualizations/`.
+The diagrams above are automatically generated by the documentation pipeline and should be kept in
+sync with the directory structure under `visualizations/`.

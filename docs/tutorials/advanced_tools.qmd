@@ -6,8 +6,8 @@ format: html
 
 # Tutorial - Calling Tools Directly
 
-Every tool the agent can call is also callable by you: synchronously through `POST /api/tool/execute`, by slash-command in the chat box, or from Python through the app.
-Plugin tools go through the generic dispatch endpoint instead.
+Every tool the agent can call is also callable by you. Plugin tools go through the generic dispatch
+endpoint instead.
 
 ## 1. Synchronous tool execution (REST)
 
@@ -17,54 +17,47 @@ curl -X POST http://127.0.0.1:8001/api/tool/execute \
   -d '{ "tool": "read_file", "args": { "file_path": "README.md" } }'
 ```
 
-- `args` may be an object or a bare string (a string is treated as `file_path`).
-- The response carries tool name, string output, and status.
-  Failures arrive as `status: "error"` output --- never tracebacks.
-- `run_task` is special-cased: it launches a full harness task instead of a workspace tool.
-- Tool names and risk classes: `GET /api/tools`.
+`args` may also be a bare string (treated as `file_path`). The seam runs berg's own console toolset,
+so the route and the agents are one surface — and one policy: a **deny** verdict is refused before
+execution, an **ask** verdict is refused with the approval pointer, because the route has no card to
+park on and answering happens in a chat turn. `run_task` is special-cased to run the full harness
+pipeline.
+
+`GET /api/tools` lists the tool names the endpoint can run plus the configured MCP servers.
 
 ## 2. Slash-commands in chat
 
-Typing `/read_file README.md` in the TUI or web chat calls the same endpoint.
-`/tools` lists what is available; `/stats` aggregates outcomes afterwards (`GET /api/learning-stats` is the same data over HTTP).
+Typing `/<tool>` in the web chat calls the same endpoint. `/tools` lists what is available. The
+palette derives one command per tool from `GET /api/tools`, so it cannot drift from what a run can
+call.
 
-## 3. Plugin tools (generic dispatch)
-
-```bash
-curl -X POST http://127.0.0.1:8001/api/plugins/<plugin-id>/tools/<tool-name> \
-  -H 'Content-Type: application/json' -d '{}'
-```
-
-The backend validates the plugin exists and is enabled, matches the tool by advertised name or function `__name__`, runs it with the project as cwd, and JSON-encodes non-string returns.
-Unknown plugin or tool returns 404.
-
-The Todos panel does NOT use this path: the plan store is berg's own (`berg_agents/plans`), so a surface that renders a plan calls berg directly.
+## 3. Plan tools (berg's own, not a plugin)
 
 ```bash
 curl -X POST http://127.0.0.1:8001/api/plans/tools/list_todo_items \
-  -H 'Content-Type: application/json' -d '{"sessionId": "<session>"}'
+  -H 'Content-Type: application/json' -d '{}'
 ```
 
-`/api/plans/tools/{tool}` answers `{"result": ...}`, 400 for arguments the tool does not take, and 404 for an unknown tool name.
+The response is `{"result": ...}`; an unknown plan tool returns 404, a call the tool does not take
+returns 400. Keys the tool does not declare are dropped, so a transport layer may tack a session id
+onto the body without breaking the call. The 📋 Todos panel uses the same endpoints.
 
-## 4. From Python
+## 4. MCP tools (deny-by-default)
 
-```python
-from berg_agents.app import BergAgentsApp
-
-app = BergAgentsApp.create()
-result = app.execute("Summarize README.md", task_type="generic")
-print(result)
+```bash
+curl http://127.0.0.1:8001/api/mcp/tools                # what an agent may call directly
+curl -X POST http://127.0.0.1:8001/api/mcp/codegraph/tools/<tool> \
+  -H 'Content-Type: application/json' -d '{ "args": {} }'
 ```
 
-`execute` runs the full harness loop (Guardian → Planner → Implementation → Curator) including tool calls and HITL pauses.
-For single synchronous tool runs outside chat, use the REST endpoint above.
+`AUTONOMOUS_MCP_SERVERS` (`codegraph`, `context7`, `memory`, `mempalace-light`) may be called in
+full, `github` only through its named read-only tools, and nothing else is callable.
 
 ## 5. Checklist for multi-tool work
 
-  | Practice                                                      | Why                                                                                                                       |
-  | ---                                                           | ---                                                                                                                       |
-  | Plan before implementing (`plan_task`, then `implement_task`) | Keeps multi-step work reviewable; implementation is approval-gated.                                                       |
-  | Validate before mutating                                      | High-risk tools pause — have the arguments right before approving.                                                        |
-  | Watch output length                                           | Session persistence is budgeted (bounded parts, newest survives); write long results to a file instead of the transcript. |
-  | Read-only first                                               | Explore with `list_directory` / `read_file` / `grep` before touching anything.                                            |
+| Practice                                                      | Why                                                                                                                       |
+| ---                                                           | ---                                                                                                                       |
+| Plan before implementing (`plan_task`, then `implement_task`) | Keeps multi-step work reviewable; implementation is approval-gated.                                                       |
+| Validate before mutating                                      | Ask-class tools pause — have the arguments right before approving.                                                        |
+| Watch output length                                           | Session persistence is budgeted (bounded parts, newest survives); write long results to a file instead of the transcript. |
+| Read-only first                                               | Explore with `ls` / `read_file` / `grep` before touching anything.                                                       |

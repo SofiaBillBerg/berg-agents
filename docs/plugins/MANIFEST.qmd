@@ -6,9 +6,11 @@ format: html
 
 # Plugin Manifest Reference
 
-Every plugin is a directory containing a `plugin.yaml` manifest, an importable Python entry point, and optionally a built UI bundle.
-This page documents each manifest section, the validation rules enforced by `../../plugin_system` (`PluginManifest`), and how the host turns the manifest into runtime behavior.
-The examples use a generic `berg-plugin-my-plugin`; no plugin ships with this checkout, so the shapes below are the contract rather than a walkthrough of one package.
+Every plugin is a directory containing a `plugin.yaml` manifest, an importable Python entry point,
+and optionally a built UI bundle. This page documents each manifest section, the validation rules
+enforced by `../../plugin_system` (`PluginManifest`), and how the host turns the manifest into
+runtime behavior. The examples use a generic `berg-plugin-my-plugin`; no plugin ships with this
+checkout, so the shapes below are the contract rather than a walkthrough of one package.
 
 ## Minimal manifest
 
@@ -22,15 +24,16 @@ entry_point: "my_pkg.my_mod:MyPlugin"  # required, importable
 
 ## 1. Identity (required)
 
-  | Key             | Rule                                                                                                                                             |
-  | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-  | `id`            | Must match `^[a-z0-9][a-z0-9-]*$` — lowercase, hyphens only. This is the id used in `/api/plugins`, dispatch URLs, and per-plugin config dirs.   |
-  | `version`       | Must match `^\d+\.\d+\.\d+$` — strict three-part semver.                                                                                         |
-  | `name`          | Human-readable label.                                                                                                                            |
-  | `description`   | Free text; shown in the Plugins browser.                                                                                                         |
+| Key             | Rule                                                                                                                                             |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `id`            | Must match `^[a-z0-9][a-z0-9-]*$` — lowercase, hyphens only. This is the id used in `/api/plugins`, dispatch URLs, and per-plugin config dirs.   |
+| `version`       | Must match `^\d+\.\d+\.\d+$` — strict three-part semver.                                                                                         |
+| `name`          | Human-readable label.                                                                                                                            |
+| `description`   | Free text; shown in the Plugins browser.                                                                                                         |
 
-The plugin *directory* name and the *Python package* name are unrelated to `id` except by convention.
-The entry point module must be importable, so it cannot contain hyphens (package `my_pkg`, directory `my-plugin`).
+The plugin *directory* name and the *Python package* name are unrelated to `id` except by
+convention. The entry point module must be importable, so it cannot contain hyphens (package
+`my_pkg`, directory `my-plugin`).
 
 ## 2. Metadata (optional)
 
@@ -46,8 +49,7 @@ tags: ["planning", "productivity"]
 icon: "📋"
 ```
 
-All informational.
-`tags` and `icon` surface in the Plugins browser; nothing here affects loading.
+All informational. `tags` and `icon` surface in the Plugins browser; nothing here affects loading.
 
 ## 3. Entry point (required)
 
@@ -55,9 +57,10 @@ All informational.
 entry_point: "my_pkg.my_mod:MyPlugin"
 ```
 
-`module.path:ClassName`.
-The class must be a real `BergPlugin` subclass imported from `plugin_system` --- local stubs fail validation at load.
-The module is imported from the plugin's own package (installed via the `berg_plugins` entry-point group in its `pyproject.toml`, or found on the plugin search path), never from host code.
+`module.path:ClassName`. The class must be a real `BergPlugin` subclass imported from
+`plugin_system` — local stubs fail validation at load. The module is imported from the plugin’s own
+package (installed via the `berg_plugins` entry-point group in its `pyproject.toml`, or found on the
+plugin search path), never from host code.
 
 ## 4. Requirements and dependencies (optional)
 
@@ -68,8 +71,9 @@ requirements:
 dependencies: []
 ```
 
-`requirements` declares interpreter and host compatibility; `dependencies` lists other plugin ids that must load first.
-Version conflicts and cycles raise at discovery with the offending chain named.
+`requirements` declares interpreter and host compatibility; `dependencies` lists other plugin ids
+that must load first. Version conflicts and cycles raise at discovery with the offending chain
+named.
 
 ## 5. Capabilities (optional)
 
@@ -86,14 +90,17 @@ capabilities:
     risk_level: "low"
 ```
 
-- `type: tool` registers each named function as a `ToolCapability`.
-  Names must match the plugin's tool functions; dispatch additionally accepts each function's `__name__`, so non-model-facing helpers (a UI-only snapshot function, not listed here) stay callable through the generic endpoint.
-- `risk_level` seeds the HITL default for the capability's tools.
-- The MCP adapter produces `MCPCapability` descriptors instead; they are created by the host adapter, not hand-written.
-  Skills are NOT plugins: the harness's own `Skills` capability loads them from `BERG_AGENT_SKILLS_DIR`, so a skill declares no manifest and registers no adapter.
+- `type: tool` registers each named function as a `ToolCapability`. Names must match the plugin’s
+  tool functions; dispatch additionally accepts each function’s `__name__`, so non-model-facing
+  helpers (a UI-only snapshot function, not listed here) stay callable through the generic endpoint.
+- `risk_level` seeds the HITL default for the capability’s tools.
+- The MCP adapter produces `MCPCapability` descriptors instead; they are created by the host
+  adapter, not hand-written. Skills are NOT plugins: the harness’s own `Skills` capability loads
+  them from `BERG_AGENT_SKILLS_DIR`, so a skill declares no manifest and registers no adapter.
 
-Capabilities only attach while the plugin is enabled.
-Toggling off withholds them from the next chat turn; toggling on re-registers (a past double-registration bug on enable→disable→enable is fixed via `clear_capabilities`).
+Capabilities only attach while the plugin is enabled. Toggling off withholds them from the next chat
+turn; toggling on re-registers (a past double-registration bug on enable→disable→enable is fixed via
+`clear_capabilities`).
 
 ## 6. Settings schema (optional)
 
@@ -109,17 +116,18 @@ settings_schema:
       required: false
 ```
 
-A JSON-schema subset.
-At load, `PluginManager._load_plugin_settings` runs `load_config` with these defaults, so `context.settings` is populated --- user config is never inert.
-Resolution order per key: `{config}/.{slug}/config.yaml` (flat or under `settings:`), then `plugins/<id|slug>.yaml`.
-Invalid config degrades to schema defaults; it never fails the load.
-A plugin that reads no settings (a surface-only one) declares no schema at all.
+A JSON-schema subset. At load, `PluginManager._load_plugin_settings` runs `load_config` with these
+defaults, so `context.settings` is populated — user config is never inert. Resolution order per key:
+`{config}/.{slug}/config.yaml` (flat or under `settings:`), then `plugins/<id|slug>.yaml`. Invalid
+config degrades to schema defaults; it never fails the load. A plugin that reads no settings (a
+surface-only one) declares no schema at all.
 
 Rules for authors:
 
 - Every setting the entry point reads must be declared here with a working `default`.
 - Mark credentials `secret: true` so they resolve from `${env:VAR}` and are never written to disk.
-- Adapter plugins must persist identity fields (`server_name`) with `persist=True`, or every fresh process loads them with empty settings and zero capabilities.
+- Adapter plugins must persist identity fields (`server_name`) with `persist=True`, or every fresh
+  process loads them with empty settings and zero capabilities.
 
 ## 7. Permissions (optional)
 
@@ -129,8 +137,8 @@ permissions:
   - filesystem:write
 ```
 
-Declared intent, surfaced in the Plugins browser.
-Enforcement for sandbox levels lives in `permissions/`; declare what you use so reviewers and future sandboxing agree with the code.
+Declared intent, surfaced in the Plugins browser. Enforcement for sandbox levels lives in
+`permissions/`; declare what you use so reviewers and future sandboxing agree with the code.
 
 ## 8. UI block (optional)
 
@@ -143,32 +151,31 @@ ui:
   width: 340                         # historical docked-width hint
 ```
 
-- `entry` and `export` are required for the surface to load.
-  The backend resolves `entry` to `ui.entry_url` (`/berg-plugins/<plugin-dir>/…`) plus `ui.entry_built`, exposed in `GET /api/plugins`.
-- The bundle must exist before the server starts, or `entry_built` is `false` and the host says why instead of showing an empty panel.
-- React, ReactDOM, and the component library must be esbuild externals resolved against `window.BergRuntime` --- exactly one React instance.
-  Backend calls go through `BergRuntime.apiBase`, never a baked-in env var.
-- The component receives `SurfaceProps` (`view`, `refreshKey`, `onClose`, `onToggleView`, `onCount`, ...).
-  Honor `refreshKey`; report a headline count via `onCount` for the toolbar badge.
+- `entry` and `export` are required for the surface to load. The backend resolves `entry` to
+  `ui.entry_url` (`/berg-plugins/<plugin-dir>/…`) plus `ui.entry_built`, exposed in
+  `GET /api/plugins`.
+- The bundle must exist before the server starts, or `entry_built` is `false` and the host says why
+  instead of showing an empty panel.
+- React, ReactDOM, and the component library must be esbuild externals resolved against
+  `window.BergRuntime` — exactly one React instance. Backend calls go through `BergRuntime.apiBase`,
+  never a baked-in env var.
+- The component receives `SurfaceProps` (`view`, `refreshKey`, `onClose`, `onToggleView`, `onCount`,
+  …). Honor `refreshKey`; report a headline count via `onCount` for the toolbar badge.
 
 Full contract: [Plugin UI](PLUGIN-UI.qmd).
 
 ### Surface-only plugins
 
-A plugin MAY be surface-only: it ships a surface and contributes no code.
-Its manifest keeps identity, metadata, requirements, the `ui:` block
-above, and lifecycle, and declares nothing else: no `capabilities`, no
-`settings_schema`, no `session_scope`, no `toolset`.
-`on_load` does
-nothing and `get_capabilities()` returns `[]`, so the host still
-discovers and mounts it by id while the capability registry learns
-nothing from it.
+A plugin MAY be surface-only: it ships a surface and contributes no code. Its manifest keeps
+identity, metadata, requirements, the `ui:` block above, and lifecycle, and declares nothing else:
+no `capabilities`, no `settings_schema`, no `session_scope`, no `toolset`. `on_load` does nothing
+and `get_capabilities()` returns `[]`, so the host still discovers and mounts it by id while the
+capability registry learns nothing from it.
 
-Core capability does not belong in a plugin's registry, and a surface
-does not need to own one to ship.
-Berg's own Todos panel is not a plugin
-at all: it is a native surface (`app/surfaces/native.tsx`), declared by
-`GET /api/plans` over the plan store in `berg_agents/plans`.
+Core capability does not belong in a plugin’s registry, and a surface does not need to own one to
+ship. Berg’s own Todos panel is not a plugin at all: it is a native surface
+(`app/surfaces/native.tsx`), declared by `GET /api/plans` over the plan store in
+`berg_agents/plans`.
 
 ## 9. Lifecycle (optional)
 
@@ -185,28 +192,39 @@ lifecycle:
 
 ## Discovery, validation, and runtime
 
-1. **Discovery** (`discovery/`) scans plugin paths (for example `BERG_AGENT_PLUGINS`) for `plugin.yaml` files and validates each against `PluginManifest`.
-   Schema violations fail the plugin with the field named --- the host keeps running.
+1. **Discovery** (`discovery/`) scans plugin paths (for example `BERG_AGENT_PLUGINS`) for
+   `plugin.yaml` files and validates each against `PluginManifest`. Schema violations fail the
+   plugin with the field named — the host keeps running.
 2. **Settings** load per section 6 before the plugin context is built.
-3. **Registration** (`PluginManager.load_all` + `enable_all`) instantiates the entry point and stores capabilities in the registry.
-4. **Chat path** (`chat_integration.py`) collects tools per turn and filters on live enabled state: `get_plugin_tools_for(role, ...)` / `collect_plugin_tools(agent_role)`, `set_plugin_enabled`, `list_chat_plugins` (the cheap offline check --- use it instead of booting a server in scripts).
-   Core capability does not pass through here: the chat turn and delegated runs add berg's own plan store separately (`berg_agents.plans.plan_tools(root_dir)`), so no manifest decides whether a turn carries it.
-5. **Generic dispatch** --- `POST /api/plugins/{id}/tools/{tool}` resolves the live instance, matches by tool name or function `__name__`, runs with the project as cwd, JSON-encodes non-string returns, 404s unknown plugins/tools.
-6. **UI** --- `_resolve_ui_declaration` turns the `ui:` block into the browser-loadable descriptor; the host serves the bundle under `/berg-plugins/*` (`Cache-Control: no-cache`) and mounts it via `loadPluginSurface`.
+3. **Registration** (`PluginManager.load_all` + `enable_all`) instantiates the entry point and
+   stores capabilities in the registry.
+4. **Chat path** (`chat_integration.py`) collects tools per turn and filters on live enabled state:
+   `get_plugin_tools_for(role, ...)` / `collect_plugin_tools(agent_role)`, `set_plugin_enabled`,
+   `list_chat_plugins` (the cheap offline check — use it instead of booting a server in scripts).
+   Core capability does not pass through here: the chat turn and delegated runs add berg’s own plan
+   store separately (`berg_agents.plans.plan_tools(root_dir)`), so no manifest decides whether a
+   turn carries it.
+5. **Generic dispatch** — `POST /api/plugins/{id}/tools/{tool}` resolves the live instance, matches
+   by tool name or function `__name__`, runs with the project as cwd, JSON-encodes non-string
+   returns, 404s unknown plugins/tools.
+6. **UI** — `_resolve_ui_declaration` turns the `ui:` block into the browser-loadable descriptor;
+   the host serves the bundle under `/berg-plugins/*` (`Cache-Control: no-cache`) and mounts it via
+   `loadPluginSurface`.
 
 ## Author checklist
 
 - [ ] `id` matches `^[a-z0-9][a-z0-9-]*$`, `version` is strict semver
 - [ ] `entry_point` is `importable.module:ClassName` (no hyphens), subclassing the real `BergPlugin`
-- [ ] Every tool the plugin offers is listed under a `tool` capability (or deliberately UI-only and reachable by `__name__`); a surface-only plugin lists none at all
-- [ ] Every setting read in code is declared in `settings_schema` with a working default; secrets marked `secret: true`
+- [ ] Every tool the plugin offers is listed under a `tool` capability (or deliberately UI-only and
+  reachable by `__name__`); a surface-only plugin lists none at all
+- [ ] Every setting read in code is declared in `settings_schema` with a working default; secrets
+  marked `secret: true`
 - [ ] Adapter identity fields use `persist=True`
-- [ ] If `ui:` is declared: bundle built at `ui.entry`, React as externals, `apiBase` helper used, export name matches, `SurfaceProps` accepted
+- [ ] If `ui:` is declared: bundle built at `ui.entry`, React as externals, `apiBase` helper used,
+  export name matches, `SurfaceProps` accepted
 - [ ] `lifecycle` reflects the right startup posture (`auto_enable`, `deferred`, `priority`)
 
-The listing is fully data-driven: `app/plugins/registry.tsx` keeps no
-plugin list.
-The host discovers surfaces from `GET /api/plugins` and
-runtime-imports whatever `ui.entry_url` the manifest declares, so a new
-plugin needs no host edit at all --- drop the package in, build its
-bundle, and it appears.
+The listing is fully data-driven: `app/plugins/registry.tsx` keeps no plugin list. The host
+discovers surfaces from `GET /api/plugins` and runtime-imports whatever `ui.entry_url` the manifest
+declares, so a new plugin needs no host edit at all — drop the package in, build its bundle, and it
+appears.

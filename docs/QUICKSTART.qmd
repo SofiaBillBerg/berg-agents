@@ -6,20 +6,17 @@ format: html
 
 # Quick Start
 
-This guide gets BergAgents installed and running against a local model,
-the web UI, and the Todos panel (berg's own surface over its plan store),
-while naming every path and flag that is actually supported by the
-current code.
+This guide gets BergAgents installed and running against a local model, the web UI, and the Todos
+panel (berg's own surface over its plan store), while naming every path and flag that is actually
+supported by the current code.
 
 ## 1. Prerequisites
 
 - Python 3.12+ and `uv` (pip fallback supported)
-- A model runtime, ideally locally:
-  - **Ollama** --- `ollama pull qwen3.5:9b`
-  - Optional: a cloud/OpenAI-compatible provider (any entry under `providers`)
-- A set-up project (already cloned); default config dir resolved at
-  first-run as described below.
-- Node/Bun only if you want the web UI front-end or plugin bundle builds.
+- Bun, for the Next.js UI (`npm` works, the project targets bun)
+- A model runtime, ideally locally: **Ollama** — `ollama pull <model>`
+- Optional: a cloud/OpenAI-compatible provider (any entry under `providers`)
+- A set-up project (already cloned); default config dir resolved at first-run as described below
 
 ## 2. Install the Python package
 
@@ -30,191 +27,158 @@ source .venv/bin/activate
 uv pip install -e .
 ```
 
-The editable install means changing `berg_agents/` code takes effect
-without reinstalling.
+The editable install means changing `berg_agents/` code takes effect without reinstalling.
 
 ## 3. Configure provider + config directory
 
-The config dir is resolved in this order (
-`berg_agents/config/paths.py::resolve_config_dir`):
+The config dir is resolved in this order (`berg_agents/config/paths.py::resolve_config_dir`):
 
 1. `BERG_AGENTS_CONFIG_DIR` (explicit override, always wins)
-2. An existing `{project-root}/.berg-config` directory
-3. An existing `{project-root}/.berg-agents` directory
+2. An existing `{project-root}/.berg-agents` directory
+3. An existing `{project-root}/.berg-config` directory
 4. `~/.berg-agents`
 
-On this checkout the directory is already `.berg-agents`; that matches `step-3`.
-Set the env var if you want to run elsewhere or to keep data out of the source tree.
+On this checkout the directory is `.berg-agents`. Set the env var if you want to run elsewhere or to
+keep data out of the source tree.
 
 ### 3.1 Minimal provider (Ollama)
 
-Edit `{config}/bergagents.jsonc` (JSONC - comments and trailing commas
-allowed):
+Edit `{config}/bergagents.jsonc` (JSONC - comments and trailing commas allowed):
 
 ```jsonc
 {
-  "BERG_AGENT_PROVIDER": "ollama",
-  "BERG_AGENT_OLLAMA_BASE_URL": "http://localhost:11434",
   "providers": {
     "ollama": {
       "options": { "baseURL": "http://localhost:11434/v1", "apiKey": "" },
-      "models": { "qwen3.5:9b": {} }
+      "models": { "qwen3.5:9b": { "limit": { "context": 128000 } } }
     }
   },
   "defaultModel": "qwen3.5:9b",
-  "harness": { "enable_learning": true, "enable_hitl": true },
-  "BERG_AGENT_SKILLS": "["./.agents/skills/"]"
+  "permissions": { "mode": "auto" },
+  "context_window": { "fallback": 100000 }
 }
 ```
 
+See [CONFIGURATION](CONFIGURATION.qmd) for the full reference: `permissions`, prices, deferral,
+checkpoints, routing and profiles.
+
 ### 3.2 Secrets (always via `.env`)
 
-Place a `.env` at the project root and reference values with `${env:VAR_NAME}` / `${VAR}` - never inline a key.
-
-```dotenv
-OLLAMA_API_KEY=
-BERG_AGENT_OPENAI_API_KEY=
-UNSLOTH_API_KEY=
-COHERE_API_KEY=
-CONTEXT7_API_KEY=
-BERG_AGENT_OMNIROUTE_API_KEY=
-```
-
-Rule: config values may be whole-string placeholders (`"${env:KEY}"`); an unset one then falls back to default instead of persisting empty.
-
-Paths and plugins live under `{config}/` (`bergagents.jsonc`, `mcp.json`, `profiles.yaml`, `plugins/`, `active_session`, session and memory databases).
+Place a `.env` at the project root and reference values with `${env:VAR_NAME}` / `${VAR}` - never
+inline a key. A value that is exactly one placeholder for an unset variable is dropped so the field
+default applies; it never persists as an empty string, which is what used to produce an empty bearer
+token.
 
 ### 3.3 MCP (optional)
 
-Point `BERG_AGENT_MCP_SERVERS` at a JSON file (default is `{config}/mcp.json`).
-Each entry is `http` or `stdio`, with `${env:...}` for secrets.
-Use `enabled: false` as the startup kill-switch for a server; the UI toggle becomes authoritative after startup.
+Point `BERG_AGENT_MCP_SERVERS` at a JSON file (default is `{config}/mcp.json`). Each entry is `http`
+or `stdio`, with `${env:...}` for secrets. Use `enabled: false` as the startup kill-switch for a
+server; the UI toggle becomes authoritative after startup.
 
-See [CONFIGURATION](CONFIGURATION.qmd) for the full reference.
+## 4. PostgreSQL
 
-## 4. Build the web UI (once, then on UI change)
-
-```bash
-cd berg_agents/ui/webapp
-npm install   # or: bun install
-npm run build # static export into the path FastAPI serves
-```
-
-Production plus dev modes (cross-origin dev loop):
+Berg's durable state - conversations, step persistence, coordination bus records - lives in
+PostgreSQL on `127.0.0.1:5434`, database `agents`, role `world` / password `world`. The Makefile
+owns the lifecycle:
 
 ```bash
-cd berg_agents/ui/webapp
-npx next dev -p 3000
-# or with a backend different from same-origin:
-NEXT_PUBLIC_API_BASE_URL=http://localhost:8001 npx next dev -p 3000
+make postgres-start   # start it (idempotent: says so if already listening)
+make postgres-stop    # stop it
 ```
 
-Port precedence is usually 3001 if 3000 is taken.
-FastAPI allows CORS from any `localhost`/`127.0.0.1` port.
+The DSN is read from `BERG_DSN` (`berg_agents/durable_management/postgres.py`). Without the
+database the server still starts, but sessions and step persistence do not.
 
-## 5. Todos panel (no build step)
+## 5. Run it
 
-The Todos panel is berg's own surface, compiled into the web app with the
-rest of it.
-There is nothing to install and no bundle to build: the panel
-is registered in `app/surfaces/native.tsx`, and the backend declares it in
-`GET /api/plans`.
-The store behind it --- the tools and the Markdown files
---- is `berg_agents/plans`, reached at
-`POST /api/plans/tools/{tool_name}`.
-See [Todos panel](TODOS.qmd).
+### The two-process shape
 
-A **plugin** that ships its own UI is a separate case: it builds one
-bundle, the host serves it under `/berg-plugins/<plugin-dir>/…`, and
-React/ReactDOM are externals resolved at runtime against
-`window.BergRuntime` --- see [Plugin UI](plugins/PLUGIN-UI.qmd).
-
-## 6. Run BergAgents
-
-### Terminal UI (text-based)
+The Next.js UI is **not** served by FastAPI. FastAPI used to mount a static export; that export is
+gone (`output: "export"` was removed from `next.config.mjs`), so FastAPI's static-UI mount is
+deprecated and inert, and Next runs as its own server on its own port. The Next app proxies `/api/*`
+and `/berg-plugins/*` to the Python backend, so the browser only ever opens the UI port.
 
 ```bash
-python -m berg_agents --tui
+# Everything: PostgreSQL + backend (:8001) + Next UI (:3100)
+make run-berg-agents-web
+# → open http://localhost:3100
 ```
 
-First commands at the prompt:
-`/harness <task>`, `/agents`, `/tools`, `/memory`, `/plugins`, `/help`.
-
-### Web UI (single origin, served by FastAPI)
+Or the two halves separately, when debugging one side:
 
 ```bash
-python -m berg_agents --web --port 8001
-# default also: --host 0.0.0.0
-# http://127.0.0.1:8001
+make run-backend    # .venv/bin/uv run berg_agents --web --reload ... --port 8001
+make run-ui         # bun --cwd berg_agents/ui/webapp next start -p 3100
 ```
 
-Run it another day without re-running any build; FastAPI serves the static
-web export from the same origin as the API, so no proxy issues.
+`BERG_UI_PORT` (default 3100) and `BERG_BACKEND_PORT` (default 8001) are the two knobs.
 
-### Python API
+### Development mode
 
-```python
-from berg_agents.app import BergAgentsApp
-
-app = BergAgentsApp.create()
-# app attributes: agent loop, workspace toolset, harness, settings
+```bash
+# Backend on :8007, Next dev server on :3100, hot reload on both
+make run-berg-agents-dev
+# → open http://localhost:3100
 ```
 
-There is no separate HTTP server spawned by `BergAgentsApp.create()` - you
-get direct objects plus the container API; call `.serve(host, port)` on
-the created app for background use.
+This starts PostgreSQL first (without berg's database on :5434 the UI cannot start), then runs
+`run-frontend-dev` and `run-backend-dev` in parallel.
+
+### The UI's proxy destination
+
+`BERG_BACKEND_URL` names where Python listens (`next.config.mjs`, default `http://127.0.0.1:8001`).
+A production build reads it at build time, so a build baked for one port is rebuilt rather than
+served when the backend moves; `next dev` re-reads the config per request and needs no such check.
+
+## 6. Build the UI
+
+```bash
+bun --cwd berg_agents/ui/webapp install
+bun --cwd berg_agents/ui/webapp next build
+```
 
 ## 7. Verify the first run
 
-- `http://localhost:8001/` loads the UI without hydration failures.
-- `http://localhost:8001/api/tools` (and web `/api/tools`) returns both
-  low/high-risk tools as registered.
-- `GET http://localhost:8001/api/plugins` (in UI or curl) lists the
-  plugins this checkout has installed --- none by default.
-- `GET http://localhost:8001/api/plans` names the project's plan
-  directory and the panel's `surface` block;
-  `POST /api/plans/tools/list_todo_items` returns the snapshot the panel
-  renders.
-- The `📋 Todos` button appears in the toolbar; clicking toggles both
-  directions.
-- `GET http://localhost:8001/_next/...` 404s only mean the production
-  UI was never built; run `npm run build` again.
+- `http://localhost:3100/` loads the UI without hydration failures.
+- `http://localhost:8001/api/tools` returns the console tools plus the harness entry points.
+- `GET http://localhost:8001/api/plugins` lists the plugins this checkout has installed.
+- `GET http://localhost:8001/api/plans` names the project's plan directory and the panel's `surface`
+  block; `POST /api/plans/tools/list_todo_items` returns the snapshot the panel renders.
+- The 📋 Todos button appears in the toolbar; clicking toggles both directions.
+- The chat header shows one of `Ready`, `Thinking...`, `Waiting on you`, `Error`.
 
 ## 8. Common environment variables
 
-  | Variable                         | What it does                                                   |
-  | ---                              | ---                                                            |
-  | `BERG_AGENTS_CONFIG_DIR`         | Override config directory (highest precedence)                 |
-  | `BERG_AGENT_*`                   | Overrides for any typed setting (provider, MCP path, skills)   |
-  | `BERG_AGENT_WEB_SEARCH_BACKENDS` | Which web backends are used (list, JSON)                       |
-  | `BERG_AGENT_SKILLS`              | JSON array of skill directories                                |
-  | `BERG_AGENT_PLUGINS`             | JSON array of plugin directory paths                           |
-  | `BERG_AGENT_MCP_SERVERS`         | Path to the MCP JSON file                                      |
-  | `OLLAMA_API_KEY`                 | Ollama search backend key (zero if public)                     |
-  | `UNSLOTH_API_KEY`                | Unsloth provider (not `UNSLOTH_STUDIO_AUTH_TOKEN`)             |
-  | `COHERE_API_KEY`                 | Higher-level search capability                                 |
-  | `CONTEXT7_API_KEY`               | Documentation probing MCP server                               |
+| Variable                         | What it does                                                 |
+| ---                              | ---                                                          |
+| `BERG_AGENTS_CONFIG_DIR`         | Override config directory (highest precedence)               |
+| `BERG_AGENT_*`                   | Overrides for any typed setting                              |
+| `BERG_AGENT_ROOT_DIR`            | Workspace root the file tools bind to                        |
+| `BERG_UI_PORT`                   | Port the Next UI serves (default 3100)                       |
+| `BERG_BACKEND_PORT`              | Port the Python API serves (default 8001)                    |
+| `BERG_BACKEND_URL`               | Where the UI proxies `/api/*` (build-time)                   |
+| `BERG_DSN`                | Berg's Postgres DSN                                          |
+| `BERG_AGENT_ALLOW_SHELL`         | `0` withholds the `execute` tool entirely                    |
+| `BERG_AGENT_WEB_SEARCH_BACKENDS` | Which web backends are used (JSON array)                     |
+| `BERG_AGENT_SKILLS`              | JSON array of skill directories                              |
+| `BERG_AGENT_MCP_SERVERS`         | Path to the MCP JSON file                                    |
 
-## 9. Path gotchas (observed)
+## 9. Path gotchas
 
-- Never wipe `.berg-agents/` (or `.berg-config`).
-  It holds config,
-  sessions, and memory.
-- Never delete inside `.berg-agents/memory/` or `sharedtodos/` by hand
-  as cleanup; those are your data.
-- Plugin bundles are served with `Cache-Control: no-cache`, but a hard
-  reload clears any rare stale copy after a rebuild.
-- Only one config directory wins; keep `.berg-config` and `.berg-agents`
-  from silently splitting config/state data across locations.
-- Non-project roots resolve to the `~/.berg-agents` fallback, so set
-  `BERG_AGENTS_CONFIG_DIR` explicitly when working outside the checkout.
+- Never wipe `.berg-agents/` (or `.berg-config`). It holds config, sessions, and memory.
+- Never delete inside `{config}/memory/`, `{config}/projects/<project-id>/todos/` or a project's
+  `sharedtodos/` by hand as cleanup; those are your data.
+- Only one config directory wins; keep `.berg-config` and `.berg-agents` from silently splitting
+  config/state data across locations.
+- Non-project roots resolve to the `~/.berg-agents` fallback, so set `BERG_AGENTS_CONFIG_DIR`
+  explicitly when working outside the checkout.
 
 ## 10. Next steps
 
 - [Usage Examples](USAGE.qmd) - commands, API, web dev loop, HITL
-- [Configuration](CONFIGURATION.qmd) - provider-centric blocks & env vars
-- [Tools](TOOLS.qmd) - what the agent can touch and approval gates
-- [Memory & Compaction](MEMORY.qmd) - how MEMORY.md injection works
+- [Configuration](CONFIGURATION.qmd) - provider blocks, permissions, prices, env vars
+- [Tools](TOOLS.qmd) - what the agent can touch and how it is gated
+- [Memory & Compaction](MEMORY.qmd) - how MEMORY.md injection and the working view work
 - [Todos panel](TODOS.qmd) - the plan panel and its store
 - [Plugin UI](plugins/PLUGIN-UI.qmd) - the runtime plugin surface contract
 
