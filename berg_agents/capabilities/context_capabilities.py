@@ -21,11 +21,7 @@
 
 """Memory, compaction, and conversation recall for the chat agent.
 
-``build_chat_agent`` originally attached only toolsets, web tools, and
-deferred skills: no persistent memory, no context-window management, and
-no way to recall what a compaction (or an earlier run) dropped.
-
-Four harness capabilities close that gap, all provider-agnostic (core
+Four harness capabilities for compaction, all provider-agnostic (core
 pydantic-ai's own memory tool is Anthropic-native and would not attach
 to Ollama/OpenAI-compatible endpoints):
 

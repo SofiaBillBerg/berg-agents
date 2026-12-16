@@ -204,7 +204,8 @@ class PluginDiscovery:
                 found.extend(await self._scan_directory(directory))
         return found
 
-    async def _discover_packages(self) -> list[PluginMetadata]:
+    @staticmethod
+    async def _discover_packages() -> list[PluginMetadata]:
         """Discover installed package plugins."""
         discovered: list[PluginMetadata] = []
         for ep in entry_points(group="berg_plugins"):
@@ -222,7 +223,8 @@ class PluginDiscovery:
             return []
         return await self._scan_directory(self.plugin_dir)
 
-    async def _scan_directory(self, directory: Path) -> list[PluginMetadata]:
+    @staticmethod
+    async def _scan_directory(directory: Path) -> list[PluginMetadata]:
         """Scan directory for plugin manifests."""
         discovered: list[PluginMetadata] = []
         items = await asyncio.to_thread(lambda: list(directory.iterdir()))
