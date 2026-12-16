@@ -26,7 +26,7 @@ import type {
   MessageToolCall} from "@/harness";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import {
   RiCheckLine,
   RiErrorWarningLine,
@@ -43,9 +43,9 @@ import {
 import useSWR from "swr";
 
 import { MarkdownRenderer } from "./MarkdownRenderer.tsx";
-import SpecialistLiveFeed from "./SpecialistLiveFeed.tsx";
-import DelegationTaskControls from "./DelegationTaskControls.tsx";
 
+import { useLiveSessions } from "@/harness";
+import { API_BASE } from "@/envConfig";
 import { Button } from "@/components/ui/button";
 import {
   Trace,
@@ -110,11 +110,13 @@ function usePluginToolNames(): Set<string> {
  */
 export interface MessageListProps {
   history?: ChatMessage[];
+  /** The session whose run tree carries the pending gates. */
+  sessionId?: string;
   /** Whether the assistant turn is currently streaming (animates code blocks). */
   isAnimating?: boolean;
   /** Answer a delegated task's gated write. Absent means the caller has
         no such surface (export, tests), and the buttons are not drawn. */
-  onResolveDelegatedApproval?: (callId: string, approved: boolean) => void;
+  onAnswerApproval?: (callId: string, approved: boolean) => void;
 }
 
 /**
@@ -214,8 +216,8 @@ function callStatus(state: string, isAnimating?: boolean) {
 }
 
 /**
- * Which specialist a delegation-shaped call ran, for the subagent row's
- * title. A live task names the agent directly; `start_specialist` names
+ * Which agent a delegation-shaped call ran, for the subagent row's
+ * title. A live task names the agent directly; `start_agent` names
  * it in its input arguments; once settled, the tool name is the best
  * witness left.
  *
@@ -228,8 +230,8 @@ function agentLabel(
   task?: DelegatedTaskInCard,
 ) {
   if (task && task.agentName) return task.agentName;
-  // start_specialist's arguments carry the agent by name.
-  if (tool === "start_specialist" && input) {
+  // start_agent's arguments carry the agent by name.
+  if (tool === "start_agent" && input) {
     try {
       const parsed: unknown = JSON.parse(input);
       if (parsed && typeof parsed === "object") {
@@ -243,21 +245,21 @@ function agentLabel(
   if (tool === "implement_task") return "implementation";
   if (tool === "plan_task") return "planner";
   if (tool === "delegate_task") return "delegate";
-  if (tool === "start_specialist") return "specialist";
+  if (tool === "start_agent") return "agent";
   return tool.replace(/_task$/, "").replace(/_/g, " ");
 }
 
 /**
- * Whether a call launches a specialist and therefore reads as a
+ * Whether a call starts an agent and therefore reads as a
  * subagent row rather than a plain tool line. A run whose parts streamed
- * back as children is one case; `start_specialist` is the other — the
- * specialist runs as its own durable run, and its row names it.
+ * back as children is one case; `start_agent` is the other — the
+ * agent runs as its own durable run, and its row names it.
  *
  * @param props - The tool call
  * @returns True when the row should follow the Subagent pattern
  */
-function isSpecialistCall(call: MessageToolCall) {
-  return Boolean(call.children) || call.tool === "start_specialist";
+function isDelegatedRunCall(call: MessageToolCall) {
+  return Boolean(call.children) || call.tool === "start_agent";
 }
 
 /**
@@ -344,15 +346,18 @@ function ToolLine({
 }
 
 /**
- * The run id a start_specialist call's output carries, if any.
+ * The run id a coordinating call's output carries, if any.
  *
- * The specialist is a run of its own, so its id is what every address
- * — the state poll, the session page, the approval route — is keyed on.
+ * The agent is a run of its own, so its id is what every address — the
+ * state poll, the session page, the approval route — is keyed on. A
+ * berg coordination answer names it in prose ("Chat Trace ID: <id>",
+ * appended by the library when the task persists a trace), so the marker
+ * is read as well as a JSON field.
  *
  * @param output - The call's raw output.
  * @returns The run id, or undefined when the output carries none.
  */
-function specialistRunId(output: string | undefined): string | undefined {
+function startedAgentRunId(output: string | undefined): string | undefined {
   if (!output) return undefined;
   try {
     const parsed: unknown = JSON.parse(output);
@@ -366,88 +371,32 @@ function specialistRunId(output: string | undefined): string | undefined {
       }
     }
   } catch {
-    // A prose output carries no run id.
+    // Not JSON: a prose output may still name the trace.
   }
-  return undefined;
+  const marker = /Chat Trace ID:\s*([0-9a-f]{8})/i.exec(output);
+  return marker?.[1];
 }
 
 /**
- * One pending call a waiting specialist needs answered, as its row
- * shows it. Same shape the specialist session page answers from — one
+ * One pending call a waiting agent needs answered, as its row
+ * shows it. Same shape the agent session page answers from — one
  * definition, so the two surfaces cannot drift.
  */
-type PendingCall = {
-  tool_call_id: string;
-  tool_name: string;
-  args: unknown;
-};
-
 /**
- * A running specialist's live state, polled while it works or waits.
+ * A running agent's live state, polled while it works or waits.
  *
  * The Subagent pattern's "Running" section: while the subagent runs, the
  * row reads "Running the … agent" and its content shows what it is
- * doing. berg's specialist reports through the state route — what it is
+ * doing. berg's agent reports through the state route — what it is
  * doing (working/pending) and, when it parked on a gate, the call it is
  * waiting on — so that is what the row shows, in the main conversation.
  *
- * @param runId - The specialist's run id, when the call launched one.
+ * @param runId - The agent's run id, when the call launched one.
  * @returns The live state and the calls it is waiting on.
  */
-function useSpecialistRunPreview(
-  runId: string | undefined,
-): { state: string; pending: PendingCall[] } | null {
-  const [preview, setPreview] = useState<{
-    state: string;
-    pending: PendingCall[];
-  } | null>(null);
-  useEffect(() => {
-    if (!runId) return;
-    let alive = true;
-    // Poll only while the run can still move: a settled run's state is
-    // a fact, and re-asking for it every three seconds is a drain with
-    // no reader for the answer.
-    const moving = (state: string): boolean =>
-      state === "pending" || state === "working";
-    const poll = async (): Promise<void> => {
-      if (!alive) return;
-      try {
-        const response = await fetch(
-          `/api/workflow/chat/${encodeURIComponent(runId)}/state`,
-        );
-        if (!response.ok || !alive) return;
-        const data = (await response.json()) as {
-          state?: string;
-          pending?: PendingCall[];
-        };
-        if (!alive) return;
-        const state = String(data.state ?? "");
-        setPreview({
-          state,
-          pending: Array.isArray(data.pending) ? data.pending : []});
-        // A run that cannot still move is done being asked about. A
-        // parked gate re-arms when its answer lands: that navigation
-        // brings a new run id, and a new poller.
-        if (!moving(state)) {
-          window.clearInterval(timer);
-        }
-      } catch {
-        // A failed poll keeps the last reading: a transient failure
-        // must not blank the row's live state.
-      }
-    };
-    const timer = window.setInterval(() => void poll(), 3000);
-    void poll();
-    return () => {
-      alive = false;
-      window.clearInterval(timer);
-    };
-  }, [runId]);
-  return preview;
-}
 
 /**
- * The door to a specialist's own session, for a launch whose work did
+ * The door to an agent's own session, for a launch whose work did
  * not stream back into this call: the tool's output carries the run id
  * the session page is keyed on. Without one (an expired or failed
  * launch) the row says so plainly rather than linking nowhere.
@@ -455,7 +404,7 @@ function useSpecialistRunPreview(
  * @param props - The launch call
  * @returns The link, or the plain note
  */
-function SpecialistSessionLink({ call }: { call: MessageToolCall }) {
+function StartedAgentSessionLink({ call }: { call: MessageToolCall }) {
   let runId: string | undefined;
   if (call.output) {
     try {
@@ -477,20 +426,20 @@ function SpecialistSessionLink({ call }: { call: MessageToolCall }) {
     return (
       <Link
         className="text-accent hover:underline"
-        href={`/specialist/${encodeURIComponent(runId)}`}
+        href={`/?session=${encodeURIComponent(runId)}`}
       >
-        Its work lives in the specialist&rsquo;s own session — open it →
+        Its work lives in the agent&rsquo;s own session — open it →
       </Link>
     );
   }
-  return <span>Its work lives in the specialist&rsquo;s own session.</span>;
+  return <span>Its work lives in the agent&rsquo;s own session.</span>;
 }
 
 /**
- * A delegated specialist's run as a subagent row, per the Subagent
+ * A delegated agent's run as a subagent row, per the Subagent
  * pattern (ui.shadcn.com/docs/ai-elements/aria/subagent): the row reads
  * "Running the implementation agent" while it works and "Ran the
- * implementation agent" once it has, and opens into the specialist's
+ * implementation agent" once it has, and opens into the agent's
  * own tool calls and what it found. It stays open while the run is
  * live, and the reader's click wins after that.
  *
@@ -498,27 +447,147 @@ function SpecialistSessionLink({ call }: { call: MessageToolCall }) {
  *   delegated-approval handler, and the plugin tool set
  * @returns The subagent's Trace row
  */
+/** One pending call, as the run tree reports it. */
+type PendingGate = {
+  tool_call_id: string;
+  tool_name: string;
+  args: unknown;
+  kind?: string;
+};
+
+/** The run tree, as `/api/sessions/<id>/runs` answers it. */
+type RunTree = {
+  parent: string;
+  runs: Array<{
+    child_session: string;
+    agent: string;
+    status: string;
+    pending?: PendingGate[];
+  }>;
+  pending: PendingGate[];
+};
+
+/**
+ * The calls a conversation is waiting on, read from its run tree.
+ *
+ * The tree is the source of truth: a peer's own park sits on its task
+ * handle and a park the library carried up sits on the parent's run, and
+ * both are listed under the run that owns them. Polling a peer as if it
+ * were a run of this session answered with an id the status route holds
+ * nothing for, so the gate never rendered.
+ *
+ * @param sessionId - The session whose tree is read.
+ * @param onAnswerApproval - Answers the call through the run's own batch.
+ */
+function useRunTreeActive(sessionId: string | undefined): boolean {
+  const { live, waiting } = useLiveSessions();
+  return !!sessionId && (live.has(sessionId) || waiting.has(sessionId));
+}
+
+function PendingGates({
+  sessionId,
+  onAnswerApproval}: {
+  sessionId?: string;
+  onAnswerApproval?: (callId: string, approved: boolean) => void;
+}) {
+  const active = useRunTreeActive(sessionId);
+  const { data } = useSWR<RunTree>(
+    sessionId
+      ? `${API_BASE}/api/sessions/${encodeURIComponent(sessionId)}/runs`
+      : null,
+    (url: string) => fetch(url).then((r) => (r.ok ? r.json() : null)),
+    // Poll only while the session is doing something; idle sessions
+    // fetch once on mount and revalidate on focus.
+    {
+      refreshInterval: active ? 4000 : 0,
+      revalidateOnFocus: true},
+  );
+  // Only the calls the HITL strip cannot answer: the tree's top-level
+  // pending list is THIS session's own, which that strip already renders
+  // (with edit-args and the dead-call handling). A peer's own parked call
+  // is the half nothing else shows.
+  const pending = (data?.runs ?? []).flatMap((run) => run.pending ?? []);
+  if (!sessionId || pending.length === 0) return null;
+  return (
+    <div className="flex flex-col gap-1.5 rounded-md border border-warning p-2 text-xs">
+      {pending.map((gate) => (
+        <div
+          key={gate.tool_call_id}
+          className="flex flex-wrap items-center gap-2"
+        >
+          <span className="font-medium">
+            {gate.kind === "answer" ? "a question is waiting" : "wants to run"}{" "}
+            {gate.tool_name}
+          </span>
+          <code className="text-muted-foreground">
+            {JSON.stringify(gate.args).slice(0, 160)}
+          </code>
+          {onAnswerApproval && (
+            <>
+              <Button
+                size="sm"
+                variant="default"
+                onPress={() => onAnswerApproval(gate.tool_call_id, true)}
+              >
+                ✅ Approve
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                onPress={() => onAnswerApproval(gate.tool_call_id, false)}
+              >
+                ❌ Reject
+              </Button>
+            </>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function useRunTree(sessionId: string | undefined): RunTree | null {
+  const active = useRunTreeActive(sessionId);
+  const { data } = useSWR<RunTree | null>(
+    sessionId
+      ? `${API_BASE}/api/sessions/${encodeURIComponent(sessionId)}/runs`
+      : null,
+    (url: string) => fetch(url).then((r) => (r.ok ? r.json() : null)),
+    // Same deal as the gate panel: fetch once, then only while the
+    // session is live or parked.
+    {
+      refreshInterval: active ? 4000 : 0,
+      revalidateOnFocus: true},
+  );
+  return data ?? null;
+}
+
 function SubagentRow({
   call,
   isAnimating,
-  onResolveDelegatedApproval,
-  pluginTools}: {
+  onAnswerApproval,
+  pluginTools,
+  tree}: {
   call: MessageToolCall;
   /** Whether the turn is still streaming. */
   isAnimating?: boolean;
-  onResolveDelegatedApproval?: (callId: string, approved: boolean) => void;
+  onAnswerApproval?: (callId: string, approved: boolean) => void;
   /** Tool names that belong to a plugin surface. */
   pluginTools: ReadonlySet<string>;
+  /** The session's run tree, the source of truth for a peer's state. */
+  tree?: RunTree | null;
 }) {
   const [open, setOpen] = useState<boolean | undefined>(undefined);
-  // The specialist's own run: its live state is what turns this row into
+  // The agent's own run: its live state is what turns this row into
   // the Subagent pattern's running row — the row tracks the run, not
   // just the tool call that started it.
-  const runId = specialistRunId(call.output);
-  const preview = useSpecialistRunPreview(runId);
-  const liveRunning =
-    preview?.state === "working" || preview?.state === "pending";
-  const liveWaiting = (preview?.pending.length ?? 0) > 0;
+  const runId = startedAgentRunId(call.output);
+  // The peer's own status comes from the run tree, which is the one
+  // place a delegated run's state is recorded; and the gates a peer is
+  // holding are the tree's pending list, not a poll of the peer's id.
+  const peer = tree?.runs.find((r) => r.child_session === runId);
+  const liveRunning = peer?.status === "running" || peer?.status === "waiting";
+  const liveWaiting = (tree?.pending.length ?? 0) > 0;
   const status =
     callStatus(call.state ?? "", isAnimating) ??
     (liveWaiting
@@ -527,7 +596,7 @@ function SubagentRow({
         ? ("running" as const)
         : undefined);
   const agent = agentLabel(call.tool, call.input, call.delegatedTask);
-  // The task the specialist was given, one line, as the row's
+  // The task the agent was given, one line, as the row's
   // description; the full body opens with the run's detail.
   const task = (call.input ?? "").replace(/\s+/g, " ").trim();
   const title =
@@ -565,53 +634,14 @@ function SubagentRow({
             isAnimating={isAnimating}
             parts={call.children}
             pluginTools={pluginTools}
-            onResolveDelegatedApproval={onResolveDelegatedApproval}
+            onAnswerApproval={onAnswerApproval}
           />
-        ) : liveWaiting && preview ? (
-          /* The specialist parked on a gate and its work did not stream
-             back into this call: the main view shows what it is waiting
-             on, so the conversation carries the decision rather than
-             hiding it in the specialist's own session. Answering stays
-             there — the gate is the specialist's, and the run id is what
-             addresses it. */
-          <div className="flex flex-col gap-1.5">
-            {/* The specialist's own work, streaming live into the row —
-                the Subagent pattern's running state. While it works, its
-                tool calls and words arrive here as they happen. */}
-            {runId && (
-              <SpecialistLiveFeed
-                live={status === "running" || liveRunning}
-                runId={runId}
-              />
-            )}
-            {preview.pending.map((gate) => (
-              <div
-                key={gate.tool_call_id}
-                className="flex flex-wrap items-center gap-2 rounded-md border border-warning p-2 text-xs"
-              >
-                <span className="font-medium">
-                  wants to run {gate.tool_name}
-                </span>
-                <code className="text-muted-foreground">
-                  {JSON.stringify(gate.args).slice(0, 160)}
-                </code>
-              </div>
-            ))}
-            {runId && (
-              <Link
-                className="text-xs text-accent hover:underline"
-                href={`/specialist/${encodeURIComponent(runId)}`}
-              >
-                Answer it in the specialist&rsquo;s session →
-              </Link>
-            )}
-          </div>
         ) : (
-          /* No streamed work under this call: the specialist runs as
+          /* No streamed work under this call: the agent runs as
              its own durable session, so the row offers the door to it
              rather than an empty panel. */
           <div className="text-xs text-muted-foreground">
-            <SpecialistSessionLink call={call} />
+            <StartedAgentSessionLink call={call} />
           </div>
         )}
       </TraceCollapsibleContent>
@@ -635,14 +665,17 @@ function SubagentRow({
 function ToolTraceGroup({
   calls,
   isAnimating,
-  onResolveDelegatedApproval,
-  pluginTools}: {
+  onAnswerApproval,
+  pluginTools,
+  tree}: {
   calls: NonNullable<ChatMessage["toolCalls"]>;
   /** Whether the turn is still streaming. */
   isAnimating?: boolean;
-  onResolveDelegatedApproval?: (callId: string, approved: boolean) => void;
+  onAnswerApproval?: (callId: string, approved: boolean) => void;
   /** Tool names that belong to a plugin surface. */
   pluginTools: ReadonlySet<string>;
+  /** The session's run tree, the source of truth for a peer's state. */
+  tree?: RunTree | null;
 }) {
   const [open, setOpen] = useState<boolean | undefined>(undefined);
   const running = Boolean(isAnimating);
@@ -653,7 +686,8 @@ function ToolTraceGroup({
         calls={calls}
         isAnimating={isAnimating}
         pluginTools={pluginTools}
-        onResolveDelegatedApproval={onResolveDelegatedApproval}
+        tree={tree}
+        onAnswerApproval={onAnswerApproval}
       />
     );
   }
@@ -681,7 +715,8 @@ function ToolTraceGroup({
           calls={calls}
           isAnimating={isAnimating}
           pluginTools={pluginTools}
-          onResolveDelegatedApproval={onResolveDelegatedApproval}
+          tree={tree}
+          onAnswerApproval={onAnswerApproval}
         />
       </TraceCollapsibleContent>
     </TraceCollapsible>
@@ -701,14 +736,17 @@ function ToolTraceGroup({
 function ToolTrace({
   calls,
   isAnimating,
-  onResolveDelegatedApproval,
-  pluginTools}: {
+  onAnswerApproval,
+  pluginTools,
+  tree}: {
   calls: NonNullable<ChatMessage["toolCalls"]>;
   /** Whether the turn is still streaming. */
   isAnimating?: boolean;
-  onResolveDelegatedApproval?: (callId: string, approved: boolean) => void;
+  onAnswerApproval?: (callId: string, approved: boolean) => void;
   /** Tool names that belong to a plugin surface. */
   pluginTools: ReadonlySet<string>;
+  /** The session's run tree, the source of truth for a peer's state. */
+  tree?: RunTree | null;
 }) {
   return (
     <Trace className="mt-1.5">
@@ -717,15 +755,16 @@ function ToolTrace({
           key={`tool-${callIdx}-${call.tool}-${call.toolCallId ?? ""}`}
           className="flex flex-col gap-1"
         >
-          {/* A delegated specialist's run reads as a subagent row whose
+          {/* A delegated agent's run reads as a subagent row whose
               content IS its streamed work — the text and tool calls
               nested inside the call they ran under, not beside it. */}
-          {isSpecialistCall(call) ? (
+          {isDelegatedRunCall(call) ? (
             <SubagentRow
               call={call}
               isAnimating={isAnimating}
               pluginTools={pluginTools}
-              onResolveDelegatedApproval={onResolveDelegatedApproval}
+              tree={tree}
+              onAnswerApproval={onAnswerApproval}
             />
           ) : (
             <ToolLine
@@ -733,11 +772,6 @@ function ToolTrace({
               isAnimating={isAnimating}
               pluginTools={pluginTools}
             />
-          )}
-          {/* Steering and stopping that task, while it is still running:
-              the controls sit with the work they act on, not the chrome. */}
-          {call.delegatedTask && (
-            <DelegationTaskControls task={call.delegatedTask} />
           )}
         </div>
       ))}
@@ -753,15 +787,15 @@ function ToolTrace({
 function SubagentWork({
   parts,
   isAnimating,
-  onResolveDelegatedApproval,
+  onAnswerApproval,
   pluginTools}: {
-  /** The specialist's streamed work, when any came back. A specialist
+  /** The agent's streamed work, when any came back. An agent
       run whose parts never streamed into this call (it runs as its own
       durable run) has none, and only the parent row's output shows. */
   parts?: MessageParts;
   /** Whether the turn is still streaming (thinking shown open by default). */
   isAnimating?: boolean;
-  onResolveDelegatedApproval?: (callId: string, approved: boolean) => void;
+  onAnswerApproval?: (callId: string, approved: boolean) => void;
   /** Tool names that belong to a plugin surface. */
   pluginTools: ReadonlySet<string>;
 }) {
@@ -786,10 +820,10 @@ function SubagentWork({
           pluginTools={pluginTools}
         />
       )}
-      {/* A delegated task's gated write, decided in place. It sits
-                with the work it belongs to rather than in the run's
-                approval batch, which cannot answer it. */}
-      {onResolveDelegatedApproval &&
+      {/* A gated call made inside a peer's run. It answers through the same
+                resume batch every other approval does, and sits with the
+                work it belongs to rather than in the run's strip. */}
+      {onAnswerApproval &&
         (parts?.toolCalls ?? [])
           .filter((c) => c.state === "approval-requested")
           .filter((c) => Boolean(c.toolCallId))
@@ -818,7 +852,7 @@ function SubagentWork({
                   size="sm"
                   variant="default"
                   onPress={() =>
-                    onResolveDelegatedApproval(call.toolCallId as string, true)
+                    onAnswerApproval(call.toolCallId as string, true)
                   }
                 >
                   ✅ Approve
@@ -828,7 +862,7 @@ function SubagentWork({
                   size="sm"
                   variant="secondary"
                   onPress={() =>
-                    onResolveDelegatedApproval(call.toolCallId as string, false)
+                    onAnswerApproval(call.toolCallId as string, false)
                   }
                 >
                   ❌ Reject
@@ -850,8 +884,10 @@ function SubagentWork({
 export function MessageList({
   history = [],
   isAnimating,
-  onResolveDelegatedApproval}: MessageListProps) {
+  onAnswerApproval,
+  sessionId}: MessageListProps) {
   const pluginTools = usePluginToolNames();
+  const tree = useRunTree(sessionId);
 
   /**
    * Merge consecutive assistant messages into one display group so that
@@ -889,6 +925,7 @@ export function MessageList({
       className="message-list flex flex-col gap-2"
       role="log"
     >
+      <PendingGates sessionId={sessionId} onAnswerApproval={onAnswerApproval} />
       {groups.map((g, gi) => {
         const assistant =
           g.kind === "group"
@@ -948,7 +985,8 @@ export function MessageList({
                   calls={toolCalls}
                   isAnimating={isAnimating}
                   pluginTools={pluginTools}
-                  onResolveDelegatedApproval={onResolveDelegatedApproval}
+                  tree={tree}
+                  onAnswerApproval={onAnswerApproval}
                 />
               )}
             </MessageContent>

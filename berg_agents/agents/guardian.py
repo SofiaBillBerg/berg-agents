@@ -50,10 +50,10 @@ import re
 from typing import Any
 
 from berg_agents.core.interface import RiskLevel, TaskComplexity
-from berg_agents.providers.models import resolve_model_instance
 from pydantic import BaseModel
 from pydantic import Field as PydField
-from pydantic_ai import Agent, RunContext
+from pydantic_ai import RunContext
+from pydantic_deep import DeepAgentDeps
 
 logger = logging.getLogger(__name__)
 
@@ -97,7 +97,7 @@ MEDIUM_RISK_PATTERNS: list[str] = [
 # block of ``.berg-agents/bergagents.jsonc`` (the .berg-agents is the
 # source of truth; these are import-safe fallbacks so the
 # pure decision functions never need file access).
-AUTO_EXECUTE: list[str] = ["read_file", "list_directory", "grep"]
+AUTO_EXECUTE: list[str] = ["read_file", "ls", "grep"]
 NOTIFY_AFTER: list[str] = ["edit_file", "new_file"]
 ASK_BEFORE: list[str] = ["delete_file", "execute_command", "refactor"]
 HUMAN_LEADS: list[str] = [
@@ -111,12 +111,13 @@ LOW_CONFIDENCE_THRESHOLD = 0.6
 
 
 @dataclass
-class GuardianDeps:
+class GuardianDeps(DeepAgentDeps):
     """Dependency bundle injected into the Guardian agent.
 
     Carries the HITL task-type gates so deployments can
     override them (e.g. from ``hitl_rules`` configuration)
-    without touching module constants.
+    without touching module constants. DeepAgentDeps is the base so a
+    deep-agent-built Guardian satisfies the framework's always-on hooks.
     """
 
     auto_execute: list[str] = dc_field(
@@ -321,35 +322,16 @@ _GUARDIAN_INSTRUCTIONS = (
 )
 
 
-def build_guardian_agent(
-    model_id: str | None = None, cfg: dict[str, Any] | None = None
-) -> Agent[GuardianDeps, GuardianDecision]:
-    """Build the Guardian Pydantic AI agent.
+def attach_guardian_tools(agent: Any) -> None:
+    """Guardian's own tools, attached to the agent it is built with.
 
-    The model is always an explicit OpenAI-compatible instance
-    built by :func:`resolve_model_instance` - never a bare id -
-    so provider, base URL, and key resolve from the model.
+    They live at module level rather than as closures inside a builder
+    because the ONE assembly constructs every agent: a builder-private
+    closure cannot be named by a profile, and duplicating the assembly to
+    keep it private is the whole duplication this removes.
 
-    Args:
-        model_id: Model id as declared under a provider
-            ``models`` map. None selects the default.
-        cfg: Optional configuration override for resolution.
-
-    Returns:
-        A Pydantic AI Agent named "guardian" with the
-        risk-assessment tool and structured decisions.
+    :param agent: The guardian agent, already built.
     """
-    # Explicit model instance: construction reads configuration only,
-    # never the process environment, and makes no network calls.
-    model = resolve_model_instance(model_id, cfg)
-
-    agent: Agent[GuardianDeps, GuardianDecision] = Agent(
-        model,
-        name="guardian",
-        instructions=_GUARDIAN_INSTRUCTIONS,
-        deps_type=GuardianDeps,
-        output_type=GuardianDecision,
-    )
 
     @agent.tool
     def assess_task_risk(
@@ -393,41 +375,6 @@ def build_guardian_agent(
             return "notify-after"
         return "auto-execute"
 
-    return agent
 
-
-# Default agent instance for the harness.
-# Built at import: model string resolution is offline (configuration only, no network).
-# No model name is hardcoded here: the config is the only source. When
-# the configured model cannot be resolved the first declared model is
-# used instead, loudly, so a config typo is visible immediately.
-try:
-    guardian_agent: Agent[GuardianDeps, GuardianDecision] = (
-        build_guardian_agent()
-    )
-except Exception as exc:
-    logger.warning(
-        "Guardian agent: configured model unusable (%s); "
-        "falling back to the first declared model.",
-        exc,
-        exc_info=True,
-    )
-    from berg_agents.providers.registry import first_declared_model
-
-    guardian_agent = build_guardian_agent(first_declared_model())
-
-__all__ = [
-    "ASK_BEFORE",
-    "AUTO_EXECUTE",
-    "HIGH_RISK_PATTERNS",
-    "HUMAN_LEADS",
-    "LOW_CONFIDENCE_THRESHOLD",
-    "MEDIUM_RISK_PATTERNS",
-    "NOTIFY_AFTER",
-    "GuardianDecision",
-    "GuardianDeps",
-    "assess_risk",
-    "build_guardian_agent",
-    "decide_hitl",
-    "guard_review",
-    "guardian_agent"]
+#: Guardian's agent instance, built through the ONE entry point so the
+#: module-level convenience object and the registry build the same agent.

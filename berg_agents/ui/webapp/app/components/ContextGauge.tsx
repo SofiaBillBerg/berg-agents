@@ -52,7 +52,7 @@ async function fetchUsage(url: string): Promise<UsageReading | null> {
 /**
  * Live context-window gauge.
  *
- * The harness emits `ContextUsageEvent` on every model request; the
+ * The harness emits `ContextUsageMeasuredEvent` on every model request; the
  * backend serves the latest reading. Without this the user only learned
  * the context was full when compaction silently shortened their history.
  *

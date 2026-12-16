@@ -31,12 +31,21 @@ Typing `/read_file README.md` in the TUI or web chat calls the same endpoint.
 ## 3. Plugin tools (generic dispatch)
 
 ```bash
-curl -X POST http://127.0.0.1:8001/api/plugins/berg-plugin-shared-todo/tools/list_todo_items \
+curl -X POST http://127.0.0.1:8001/api/plugins/<plugin-id>/tools/<tool-name> \
   -H 'Content-Type: application/json' -d '{}'
 ```
 
 The backend validates the plugin exists and is enabled, matches the tool by advertised name or function `__name__`, runs it with the project as cwd, and JSON-encodes non-string returns.
 Unknown plugin or tool returns 404.
+
+The Todos panel does NOT use this path: the plan store is berg's own (`berg_agents/plans`), so a surface that renders a plan calls berg directly.
+
+```bash
+curl -X POST http://127.0.0.1:8001/api/plans/tools/list_todo_items \
+  -H 'Content-Type: application/json' -d '{"sessionId": "<session>"}'
+```
+
+`/api/plans/tools/{tool}` answers `{"result": ...}`, 400 for arguments the tool does not take, and 404 for an unknown tool name.
 
 ## 4. From Python
 
@@ -58,4 +67,4 @@ For single synchronous tool runs outside chat, use the REST endpoint above.
   | Plan before implementing (`plan_task`, then `implement_task`) | Keeps multi-step work reviewable; implementation is approval-gated.                                                       |
   | Validate before mutating                                      | High-risk tools pause — have the arguments right before approving.                                                        |
   | Watch output length                                           | Session persistence is budgeted (bounded parts, newest survives); write long results to a file instead of the transcript. |
-  | Read-only first                                               | Explore with `list_directory` / `read_file` / `grep` before touching anything.                                         |
+  | Read-only first                                               | Explore with `list_directory` / `read_file` / `grep` before touching anything.                                            |

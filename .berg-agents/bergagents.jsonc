@@ -1,18 +1,24 @@
 {
   //# BergAgents Configuration file (JSONC format, comments allowed).
-  "BERG_AGENT_OPENAI_API_KEY": "${env:BERG_AGENT_OPENAI_API_KEY}",
-  "BERG_AGENT_OPENAI_MODEL": "${env:BERG_AGENT_OPENAI_MODEL}",
-  "BERG_AGENT_OPENAI_BASE_URL": "${env:BERG_AGENT_OPENAI_BASE_URL}",
-  "BERG_AGENT_OLLAMA_SCHEME": "${env:BERG_AGENT_OLLAMA_SCHEME}",
-  "BERG_AGENT_OLLAMA_HOST": "${env:BERG_AGENT_OLLAMA_HOST}",
-  "BERG_AGENT_OLLAMA_PORT": "${env:BERG_AGENT_OLLAMA_PORT}",
-  "BERG_AGENT_OLLAMA_MODEL": "${env:BERG_AGENT_OLLAMA_MODEL}",
-  "BERG_AGENT_TEMPERATURE": 0.7,
-  "BERG_AGENT_STREAM": true,
-  "BERG_AGENT_ROOT_DIR": "${env:BERG_AGENT_ROOT_DIR}",
-  "BERG_AGENT_VERBOSE": true,
   "BERG_AGENT_LOG_LEVEL": "info",
+  "BERG_AGENT_RETRY_ATTEMPTS": 10,
+  "BERG_AGENT_RETRY_MAX_DELAY": 280,
   "BERG_AGENT_MCP_SERVERS": ".berg-agents/mcp.json",
+  "BERG_AGENT_OLLAMA_HOST": "${env:BERG_AGENT_OLLAMA_HOST}",
+  "BERG_AGENT_OLLAMA_MODEL": "${env:BERG_AGENT_OLLAMA_MODEL}",
+  "BERG_AGENT_OLLAMA_PORT": "${env:BERG_AGENT_OLLAMA_PORT}",
+  "BERG_AGENT_OLLAMA_SCHEME": "${env:BERG_AGENT_OLLAMA_SCHEME}",
+  "BERG_AGENT_OPENAI_API_KEY": "${env:BERG_AGENT_OPENAI_API_KEY}",
+  "BERG_AGENT_OPENAI_BASE_URL": "${env:BERG_AGENT_OPENAI_BASE_URL}",
+  "BERG_AGENT_OPENAI_MODEL": "${env:BERG_AGENT_OPENAI_MODEL}",
+  "BERG_AGENT_ROOT_DIR": "${env:BERG_AGENT_ROOT_DIR}",
+  "BERG_AGENT_STREAM": true,
+  "BERG_AGENT_TEMPERATURE": 0.7,
+  "BERG_AGENT_VERBOSE": true,
+  "caching": {
+    "retention": "1h"
+  },
+  // or "5m", "30m", "12h"; omit for the default
   //# BergAgents skills: JSON array of paths (or [path, label] pairs) to
   //# SKILL.md directories, loaded progressively by the harness.
   //# Paths must live under the mounted workspace (BERG_AGENT_ROOT_DIR).
@@ -22,10 +28,9 @@
   //# (Ollama search index, needs OLLAMA_API_KEY), "duckduckgo" (search,
   //# no key), "direct" (fetch, no key). Default when commented out:
   //# ["ollama", "duckduckgo", "direct"].
-  "BERG_AGENT_WEB_SEARCH_BACKENDS": "[\"ollama\", \"duckduckgo\", \"direct\"]",
+  "BERG_AGENT_WEB_SEARCH_BACKENDS": "[\"duckduckgo\", \"direct\"]",
   //# BergAgents memory: JSON array of AGENTS.md file paths, always loaded.
-  "BERG_AGENT_MEMORY": "[ \"AGENTS.md\"]",
-  "BERG_AGENT_PLUGINS": "[\"./.shared_todo/\"]",
+  "BERG_AGENT_MEMORY": "[ \"AGENTS.md\", \".berg-agents/memory/MEMORY.md\" ]",
   //# BergAgents todo list: when true (default) the agent gets a write_todos
   //# tool to maintain a structured task list during execution.
   "BERG_AGENT_TODOS_ENABLED": true,
@@ -35,15 +40,15 @@
   //#         [{"tokens": 4000, "messages": 10}] (AND clause)
   "BERG_AGENT_SUMMARIZATION_TRIGGER": "[[\"fraction\", 0.8], [\"tokens\", 80000], [\"messages\", 100]]",
   //# Context retention after summarization, e.g. ["messages", 20].
-  "BERG_AGENT_SUMMARIZATION_KEEP": "[\"messages\", 20]",
+  "BERG_AGENT_SUMMARIZATION_KEEP": "[\"messages\", 2]",
   //# Provider-agnostic configuration. Use BERG_AGENT_PROVIDER to select
   //# the backend ("openai" or "ollama"). When "ollama" is selected, the
   //# harness transparently routes to ChatOpenAI against http://localhost:11434/v1.
   //# Example: "BERG_AGENT_PROVIDER": "openai"
-  "BERG_AGENT_PROVIDER": "ollama",
+  // "BERG_AGENT_PROVIDER": "ollama",
   //# Optional explicit base URL for OpenAI-compatible endpoints.
   //# When unset, the provider's default applies (OpenAI: https://api.openai.com/v1).
-  "BERG_AGENT_BASE_URL": "${env:BERG_AGENT_BASE_URL}",
+  // "BERG_AGENT_BASE_URL": "${env:BERG_AGENT_BASE_URL}",
   //# Optional explicit model name override.
   //"BERG_AGENT_MODEL": "${env:BERG_AGENT_MODEL}",
 
@@ -56,6 +61,104 @@
   //# startup model; when omitted the first declared model is used.
   //# ---------------------------------------------------------------------------
   "providers": {
+    "ollama": {
+      "npm": "@ai-sdk/openai-compatible",
+      "options": {
+        "baseURL": "http://localhost:11434/v1",
+        "timeout": 120000,
+        "apiKey": "${env:BERG_AGENT_OLLAMA_API_KEY}"
+      },
+      "models": {
+        "lfm2.5:8b": {
+          "name": "lfm2.5:8b",
+          "limit": {
+            "context": 128000,
+            "output": 120000
+          },
+          "options": {
+            "input_price": 0,
+            "output_price": 0
+          }
+        },
+        "bonsai-2:9b": {
+          "name": "bonsai-2:9b",
+          "limit": {
+            "context": 235929,
+            "output": 235929
+          },
+          "options": {
+            "input_price": 0,
+            "output_price": 0
+          }
+        },
+        "byczech/qwen3.6-16G-UD-IQ3_S:35b": {
+          "name": "byczech/qwen3.6-16G-UD-IQ3_S:35b",
+          "limit": {
+            "context": 262144,
+            "output": 235929
+          },
+          "options": {
+            "input_price": 0,
+            "output_price": 0
+          }
+        },
+        "gemma4:12b": {
+          "name": "gemma4:12b",
+          "limit": {
+            "context": 262144,
+            "output": 235929
+          },
+          "options": {
+            "input_price": 0,
+            "output_price": 0
+          }
+        },
+        "hf.co/IsValorum/Qwen3.8-27B-VAL-APEX-I-MiniPlus-V3-GGUF": {
+          "name": "hf.co/IsValorum/Qwen3.8-27B-VAL-APEX-I-MiniPlus-V3-GGUF",
+          "limit": {
+            "context": 262144,
+            "output": 235929
+          },
+          "options": {
+            "input_price": 0,
+            "output_price": 0
+          }
+        },
+        "hf.co/JackAgentLead/Jack-3.8-27B-Coder-16GB-VRAM:latest": {
+          "name": "Jack-3.8-27B-Coder",
+          "limit": {
+            "context": 262144,
+            "output": 235929
+          },
+          "options": {
+            "input_price": 0,
+            "output_price": 0
+          }
+        },
+        "ornith-1.5:9b": {
+          "name": "ornith-1.5:9b",
+          "limit": {
+            "context": 262144,
+            "output": 235929
+          },
+          "options": {
+            "input_price": 0,
+            "output_price": 0
+          }
+        },
+        "ssfdre38/gemma4-turbo:latest": {
+          "name": "ssfdre38/gemma4-turbo:latest",
+          "limit": {
+            "context": 131072,
+            "output": 125000
+          },
+          "options": {
+            "input_price": 0,
+            "output_price": 0
+          }
+        }
+      }
+    },
     "unsloth": {
       "npm": "@ai-sdk/openai-compatible",
       "options": {
@@ -64,29 +167,68 @@
         "timeout": 120000
       },
       "models": {
-        
-        "mradermacher/qwen3-14b-code-reasoning-conversational-GGUF:Q6_K": {  "name":"mradermacher/qwen3-14b-code-reasoning-conversational-GGUF:Q6_K"},
-        "lainlives/Qwen3-Coder-30B-A3B-Instruct_Pruned_REAP-15B-A3B-SafeTensors-Q5_0-GGUF:q5_0": {  "name":"lainlives/Qwen3-Coder-30B-A3B-Instruct_Pruned_REAP-15B-A3B-SafeTensors-Q5_0-GGUF:q5_0"},
-        "unsloth/Devstral-Small-2-24B-Instruct-2512-GGUF:UD-IQ3_XXS": {
-          "name": "unsloth/Devstral-Small-2-24B-Instruct-2512-GGUF:UD-IQ3_XXS"
-        },
-        "unsloth/LFM2.5-24B-A2B-GGUF:UD-Q3_K_XL": {
-          "name": "unsloth/LFM2.5-24B-A2B-GGUF:UD-Q3_K_XL"
-        },
-        "yuxinlu1/gemma-4-12B-agentic-fable5-composer2.5-v2-3.5x-tau2-GGUF:Q6_K": {
-          "name": "yuxinlu1/gemma-4-12B-agentic-fable5-composer2.5-v2-3.5x-tau2-GGUF:Q6_K"
-        },
-        "mudler/Qwen3.8-27B-APEX-GGUF:Qwen3.8-27B-APEX-I-Nano": {
-          "name": "mudler/Qwen3.8-27B-APEX-GGUF:Qwen3.8-27B-APEX-I-Nano"
-        },
-        "sigmanih/mistralai-Devstral-Small-2-24B-Instruct-2512-GGUF-Q4_K_M:Q4_K_M": {
-          "name": "sigmanih/mistralai-Devstral-Small-2-24B-Instruct-2512-GGUF-Q4_K_M:Q4_K_M"
+        "lainlives/Qwen3-Coder-30B-A3B-Instruct_Pruned_REAP-15B-A3B-SafeTensors-Q5_0-GGUF:q5_0": {
+          "name": "lainlives/Qwen3-Coder-30B-A3B-Instruct_Pruned_REAP-15B-A3B-SafeTensors-Q5_0-GGUF:q5_0",
+          "options": {
+            "input_price": 0,
+            "output_price": 0
+          }
         },
         "mradermacher/Muse-Glimmer-30B-Hermes-Agentic-i1-GGUF:IQ3_M": {
-          "name": "mradermacher/Muse-Glimmer-30B-Hermes-Agentic-i1-GGUF:IQ3_M"
+          "name": "mradermacher/Muse-Glimmer-30B-Hermes-Agentic-i1-GGUF:IQ3_M",
+          "options": {
+            "input_price": 0,
+            "output_price": 0
+          }
+        },
+        "mradermacher/qwen3-14b-code-reasoning-conversational-GGUF:Q6_K": {
+          "name": "mradermacher/qwen3-14b-code-reasoning-conversational-GGUF:Q6_K",
+          "options": {
+            "input_price": 0,
+            "output_price": 0
+          }
+        },
+        "mudler/Qwen3.8-27B-APEX-GGUF:Qwen3.8-27B-APEX-I-Nano": {
+          "name": "mudler/Qwen3.8-27B-APEX-GGUF:Qwen3.8-27B-APEX-I-Nano",
+          "options": {
+            "input_price": 0,
+            "output_price": 0
+          }
+        },
+        "sigmanih/mistralai-Devstral-Small-2-24B-Instruct-2512-GGUF-Q4_K_M:Q4_K_M": {
+          "name": "sigmanih/mistralai-Devstral-Small-2-24B-Instruct-2512-GGUF-Q4_K_M:Q4_K_M",
+          "options": {
+            "input_price": 0,
+            "output_price": 0
+          }
+        },
+        "unsloth/Devstral-Small-2-24B-Instruct-2512-GGUF:UD-IQ3_XXS": {
+          "name": "unsloth/Devstral-Small-2-24B-Instruct-2512-GGUF:UD-IQ3_XXS",
+          "options": {
+            "input_price": 0,
+            "output_price": 0
+          }
+        },
+        "unsloth/LFM2.5-24B-A2B-GGUF:UD-Q3_K_XL": {
+          "name": "unsloth/LFM2.5-24B-A2B-GGUF:UD-Q3_K_XL",
+          "options": {
+            "input_price": 0,
+            "output_price": 0
+          }
         },
         "unsloth/Qwen-AgentWorld-35B-A3B-GGUF:UD-IQ2_M": {
-          "name": "unsloth/Qwen-AgentWorld-35B-A3B-GGUF:UD-IQ2_M"
+          "name": "unsloth/Qwen-AgentWorld-35B-A3B-GGUF:UD-IQ2_M",
+          "options": {
+            "input_price": 0,
+            "output_price": 0
+          }
+        },
+        "yuxinlu1/gemma-4-12B-agentic-fable5-composer2.5-v2-3.5x-tau2-GGUF:Q6_K": {
+          "name": "yuxinlu1/gemma-4-12B-agentic-fable5-composer2.5-v2-3.5x-tau2-GGUF:Q6_K",
+          "options": {
+            "input_price": 0,
+            "output_price": 0
+          }
         }
         //        "unsloth/Jan-nano-128k-GGUF:Q8_0S": {
         //          "name": "unsloth/Jan-nano-128k-GGUF:Q8_0"
@@ -96,34 +238,241 @@
         //        }
       }
     },
-    "ollama": {
+    "nvidia": {
       "npm": "@ai-sdk/openai-compatible",
       "options": {
-        "baseURL": "http://localhost:11434/v1",
-        "timeout": 120000,
-        "apiKey": "${env:BERG_AGENT_OLLAMA_API_KEY}"
+        "baseURL": "${env:NVIDIA_BASE_URL}",
+        "apiKey": "${env:NVIDIA_API_KEY}"
       },
       "models": {
-        "bonsai-2:9b": {
-          "name": "bonsai-2:9b"
+        "stepfun-ai/step-5-preview": {
+          "name": "stepfun-ai/step-5-preview",
+          "limit": {
+            "context": 1000000,
+            "output": 1000000
+          },
+          "options": {
+            "input_price": 0,
+            "output_price": 0
+          }
         },
-        "ornith:9b-q4_K_M": {
-          "name": "ornith:9b-q4_K_M"
+        "moonshotai/kimi-k3.1-pro": {
+          "name": "moonshotai/kimi-k3.1-pro",
+          "limit": {
+            "context": 1000000,
+            "output": 1000000
+          },
+          "options": {
+            "input_price": 0,
+            "output_price": 0
+          }
+        }
+      }
+    },
+    "logfare": {
+      "npm": "@ai-sdk/openai-compatible",
+      "options": {
+        "baseURL": "${env:BERG_AGENT_LOGFARE_BASE_URL}",
+        "apiKey": "${env:BERG_AGENT_LOGFARE_API_KEY}"
+      },
+      "models": {
+        "deepseek-v4.1-flash-1017": {
+          "name": "deepseek-v4.1-flash-1017",
+          "limit": {
+            "context": 1048576,
+            "output": 943718
+          },
+          "options": {
+            "input_price": 0,
+            "output_price": 0
+          }
         },
-        "byczech/qwen3.6-16G-UD-IQ3_S:35b": {
-          "name": "byczech/qwen3.6-16G-UD-IQ3_S:35b"
+        "minimax-m3.1-flash": {
+          "name": "minimax-m3.1-flash",
+          "limit": {
+            "context": 1048576,
+            "output": 524288
+          },
+          "options": {
+            "input_price": 0,
+            "output_price": 0
+          }
         },
-        "hf.co/IsValorum/Qwen3.8-27B-VAL-APEX-I-MiniPlus-V3-GGUF": {
-          "name": "hf.co/IsValorum/Qwen3.8-27B-VAL-APEX-I-MiniPlus-V3-GGUF"
+        "stealth/psychotic-killer": {
+          "name": "stealth/psychotic-killer",
+          "limit": {
+            "context": 256000,
+            "output": 235929
+          },
+          "options": {
+            "input_price": 0,
+            "output_price": 0
+          }
         },
-        "hf.co/JackAgentLead/Jack-3.8-27B-Coder-16GB-VRAM:latest": {
-          "name": "Jack-3.8-27B-Coder"
+        "deepseek-v4.1-flash-jailbreak": {
+          "name": "deepseek-v4.1-flash-jailbreak",
+          "limit": {
+            "context": 1048576,
+            "output": 524288
+          },
+          "options": {
+            "input_price": 0,
+            "output_price": 0
+          }
         },
-        "ssfdre38/gemma4-turbo:latest": {
-          "name": "ssfdre38/gemma4-turbo:latest"
+        "deepseek-v3.2": {
+          "name": "deepseek-v3.2",
+          "limit": {
+            "context": 163840,
+            "output": 147456
+          },
+          "options": {
+            "input_price": 0,
+            "output_price": 0
+          }
         },
-        "gemma4:12b": {
-          "name": "gemma4:12b"
+        "logfare/auto": {
+          "name": "logfare/auto",
+          "limit": {
+            "context": 256000,
+            "output": 235929
+          },
+          "options": {
+            "input_price": 0,
+            "output_price": 0
+          }
+        }
+      }
+    },
+    "omniroute": {
+      "name": "omniroute",
+      "npm": "@ai-sdk/openai-compatible",
+      "options": {
+        "baseURL": "${env:BERG_AGENT_OMNIROUTE_BASE_URL}",
+        "apiKey": "${env:BERG_AGENT_OMNIROUTE_API_KEY}",
+        "timeout": 120000
+      },
+      "models": {
+        "auto/best-free": {
+          "name": "auto/best-free",
+          "limit": {
+            "context": 256000,
+            "output": 235929
+          },
+          "options": {
+            "input_price": 0,
+            "output_price": 0
+          }
+        },
+        "llmkiwi/auto": {
+          "name": "llmkiwi/auto",
+          "limit": {
+            "context": 256000,
+            "output": 235929
+          },
+          "options": {
+            "input_price": 0,
+            "output_price": 0
+          }
+        },
+        "logfare/logfare/auto": {
+          "name": "logfare/logfare/auto",
+          "limit": {
+            "context": 256000,
+            "output": 235929
+          },
+          "options": {
+            "input_price": 0,
+            "output_price": 0
+          }
+        },
+        "sofia/base-free-stack": {
+          "name": "sofia/base-free-stack",
+          "limit": {
+            "context": 256000,
+            "output": 235929
+          },
+          "options": {
+            "input_price": 0,
+            "output_price": 0
+          }
+        },
+        "sofia/best-free": {
+          "name": "sofia/best-free",
+          "limit": {
+            "context": 256000,
+            "output": 235929
+          },
+          "options": {
+            "input_price": 0,
+            "output_price": 0
+          }
+        },
+        "sofia/coding-free": {
+          "name": "sofia/coding-free",
+          "limit": {
+            "context": 256000,
+            "output": 235929
+          },
+          "options": {
+            "input_price": 0,
+            "output_price": 0
+          }
+        },
+        "sofia/free-routing": {
+          "name": "sofia/free-routing",
+          "limit": {
+            "context": 256000,
+            "output": 235929
+          },
+          "options": {
+            "input_price": 0,
+            "output_price": 0
+          }
+        },
+        "sofia/free-stack": {
+          "name": "sofia/free-stack",
+          "limit": {
+            "context": 256000,
+            "output": 235929
+          },
+          "options": {
+            "input_price": 0,
+            "output_price": 0
+          }
+        },
+        "sofia/free-stack-route": {
+          "name": "sofia/free-stack-route",
+          "limit": {
+            "context": 256000,
+            "output": 235929
+          },
+          "options": {
+            "input_price": 0,
+            "output_price": 0
+          }
+        },
+        "sofia/logfare": {
+          "name": "sofia/logfare",
+          "limit": {
+            "context": 256000,
+            "output": 235929
+          },
+          "options": {
+            "input_price": 0,
+            "output_price": 0
+          }
+        },
+        "sofia/nvidia-nim": {
+          "name": "sofia/nvidia-nim",
+          "limit": {
+            "context": 256000,
+            "output": 235929
+          },
+          "options": {
+            "input_price": 0,
+            "output_price": 0
+          }
         }
       }
     },
@@ -140,39 +489,15 @@
       },
       "models": {
         "ac-com/logfare/auto": {
-          "name": "ac-com/logfare/auto"
-        }
-      }
-    },
-    "omniroute": {
-      "name": "omniroute",
-      "npm": "@ai-sdk/openai-compatible",
-      "options": {
-        "baseURL": "${env:BERG_AGENT_OMNIROUTE_BASE_URL}",
-        "apiKey": "${env:BERG_AGENT_OMNIROUTE_API_KEY}",
-        "timeout": 120000
-      },
-      "models": {
-        "free-stack-route": {
-          "name": "free-stack-route"
-        },
-        "sofia/free-routing": {
-          "name": "sofia/free-routing"
-        },
-        "auto/best-free": {
-          "name": "auto/best-free"
-        },
-        "logfare/logfare/auto": {
-          "name": "logfare/logfare/auto"
-        },
-        "llmkiwi/auto": {
-          "name": "llmkiwi/auto"
-        },
-        "base-free-stack": {
-          "name": "base-free-stack"
-        },
-        "auto/free-combo": {
-          "name": "auto/free-combo"
+          "name": "ac-com/logfare/auto",
+          "limit": {
+            "context": 256000,
+            "output": 235929
+          },
+          "options": {
+            "input_price": 0,
+            "output_price": 0
+          }
         }
       }
     }
@@ -186,6 +511,65 @@
   "context_window": {
     "fallback": 100000
   },
+  //# ---------------------------------------------------------------------------
+  //# TOOL PERMISSIONS
+  //# ---------------------------------------------------------------------------
+  //# Which shell commands the agent may run without asking. Read by
+  //# berg_agents/config/permissions.py; the lists are regexes matched
+  //# anywhere in the command, checked before the mode decides. deny beats
+  //# ask beats allow, so a broad allow never overrides a deny.
+  //# File writes (write_file, edit_file, create_directory) always ask.
+  //# mode: full | auto | read-only
+  "permissions": {
+    "mode": "auto",
+    "allow_commands": [
+      "ls",
+      "pwd",
+      "cat",
+      "head",
+      "tail",
+      "grep",
+      "rg",
+      "find",
+      "wc",
+      "git status",
+      "git diff",
+      "git log",
+      "git show"
+    ],
+    "ask_commands": [
+      "rm",
+      "mv",
+      "echo",
+      "chmod",
+      "chown",
+      "dd",
+      "mkfs",
+      "curl",
+      "wget",
+      "ssh",
+      "pip",
+      "uv ",
+      "npm",
+      "bun",
+      "python -c"
+    ],
+    "deny_commands": [
+      "rm -rf /",
+      "rm -rf $HOME",
+      "mkfs.",
+      "git push",
+      "git reset",
+      "git clean",
+      "git checkout",
+      "sudo",
+      "rm -rf",
+      "git commit",
+      "del",
+      "reboot",
+      "shutdown"
+    ]
+  },
   //# MCP server secrets (git-ignored; referenced as ${VAR} in .mcp.json)
   //# "GITHUB_PERSONAL_ACCESS_TOKEN": "${env:GITHUB_PERSONAL_ACCESS_TOKEN}",
   "CONTEXT7_API_KEY": "${env:CONTEXT7_API_KEY}",
@@ -193,7 +577,7 @@
   //# BERGAGENTS HARNESS (multi-agent engine)
   //# ---------------------------------------------------------------------------
 
-  // Harness as host (framework-agnostic core)
+  // Harness (framework-agnostic core)
   "harness": {
     "enable_learning": true,
     "enable_hitl": true
@@ -201,54 +585,104 @@
   // Model routing: one model list per complexity level (single axis)
   "model_routing": {
     "models": {
-      "trivial": {
-        "models": [
-
-          "ssfdre38/gemma4-turbo:latest",
-                    "bonsai-2:9b",
-          "mradermacher/qwen3-14b-code-reasoning-conversational-GGUF:Q6_K",
-          "gemma4:12b",
-          "yuxinlu1/gemma-4-12B-agentic-fable5-composer2.5-v2-3.5x-tau2-GGUF:Q6_K",
-          "ornith:9b-q4_K_M"
-        ],
-        "max_tokens": 100000
-      },
-      "standard": {
-        "models": [          "gemma4:12b",
-          "ssfdre38/gemma4-turbo:latest",
-"mradermacher/qwen3-14b-code-reasoning-conversational-GGUF:Q6_K",
-          "bonsai-2:9b",
-          "yuxinlu1/gemma-4-12B-agentic-fable5-composer2.5-v2-3.5x-tau2-GGUF:Q6_K",
-          "sofia/free-routing",
-          "auto/best-free",
-          "unsloth/Devstral-Small-2-24B-Instruct-2512-GGUF:UD-IQ3_XXS",
-          "mradermacher/Muse-Glimmer-30B-Hermes-Agentic-i1-GGUF:IQ3_M",
-          "mudler/Qwen3.8-27B-APEX-GGUF:Qwen3.8-27B-APEX-I-Nano"
-        ],
-        "max_tokens": 200000
-      },
       "complex": {
-        "models": [    "mradermacher/qwen3-14b-code-reasoning-conversational-GGUF:Q6_K",      "auto/best-free",
-          "ssfdre38/gemma4-turbo:latest",
-          "gemma4:12b",
-          "logfare/logfare/auto",
-          "bonsai-2:9b",
-          "auto/free-combo",
-          "base-free-stack"
-        ],
-        "max_tokens": 230000
+        "max_tokens": 1000000,
+        "models": [
+          "logfare:logfare/auto",
+          "nvidia:stepfun-ai/step-5-preview",
+          "nvidia:moonshotai/kimi-k3.1-pro",
+          "logfare:deepseek-v3.2",
+          "ollama:lfm2.5:8b",
+          "omniroute:auto/best-free",
+          "omniroute:auto/free-combo",
+          "ollama:bonsai-2:9b",
+          "logfare:deepseek-v4.1-flash-1017",
+          "minimax-m3.1-flash",
+          "logfare:stealth/psychotic-killer",
+          "logfare:deepseek-v4.1-flash-jailbreak",
+          "ollama:gemma4:12b",
+          "omniroute:logfare/logfare/auto",
+          "unsloth:mradermacher/qwen3-14b-code-reasoning-conversational-GGUF:Q6_K",
+          "unsloth:yuxinlu1/gemma-4-12B-agentic-fable5-composer2.5-v2-3.5x-tau2-GGUF:Q6_K",
+          "omniroute:sofia/base-free-stack",
+          "omniroute:sofia/best-free",
+          "omniroute:sofia/coding-free",
+          "omniroute:sofia/free-stack-route",
+          "omniroute:sofia/logfare",
+          "omniroute:sofia/nvidia-nim",
+          "ollama:ssfdre38/gemma4-turbo:latest"
+        ]
       },
       "critical": {
+        "max_tokens": 1000000,
         "models": [
-                    "auto/best-free","mradermacher/qwen3-14b-code-reasoning-conversational-GGUF:Q6_K",
-          "ssfdre38/gemma4-turbo:latest",
-          "auto/free-combo",
-          "gemma4:12b",
-          "bonsai-2:9b",
-          "logfare/logfare/auto",
-          "base-free-stack"
-        ],
-        "max_tokens": 230000
+          "nvidia:stepfun-ai/step-5-preview",
+          "nvidia:moonshotai/kimi-k3.1-pro",
+          "logfare:deepseek-v3.2",
+          "logfare:logfare/auto",
+          "omniroute:auto/best-free",
+          "omniroute:auto/free-combo",
+          "ollama:bonsai-2:9b",
+          "logfare:deepseek-v4.1-flash-1017",
+          "minimax-m3.1-flash",
+          "logfare:stealth/psychotic-killer",
+          "logfare:deepseek-v4.1-flash-jailbreak",
+          "ollama:gemma4:12b",
+          "omniroute:logfare/logfare/auto",
+          "unsloth:mradermacher/qwen3-14b-code-reasoning-conversational-GGUF:Q6_K",
+          "unsloth:yuxinlu1/gemma-4-12B-agentic-fable5-composer2.5-v2-3.5x-tau2-GGUF:Q6_K",
+          "unsloth:unsloth/Devstral-Small-2-24B-Instruct-2512-GGUF:UD-IQ3_XXS",
+          "omniroute:sofia/base-free-stack",
+          "omniroute:sofia/best-free",
+          "omniroute:sofia/coding-free",
+          "omniroute:sofia/free-stack-route",
+          "omniroute:sofia/logfare",
+          "omniroute:sofia/nvidia-nim",
+          "ollama:ssfdre38/gemma4-turbo:latest"
+        ]
+      },
+      "standard": {
+        "max_tokens": 1000000,
+        "models": [
+          "ollama:ornith-1.5:9b",
+          "nvidia:stepfun-ai/step-5-preview",
+          "ollama:lfm2.5:8b",
+          "ollama:ssfdre38/gemma4-turbo:latest",
+          "ollama:bonsai-2:9b",
+          "logfare:logfare/auto",
+          "logfare:deepseek-v4.1-flash-1017",
+          "minimax-m3.1-flash",
+          "logfare:stealth/psychotic-killer",
+          "logfare:deepseek-v4.1-flash-jailbreak",
+          "ollama:gemma4:12b",
+          "logfare:deepseek-v3.2",
+          "omniroute:auto/best-free",
+          "unsloth:mradermacher/Muse-Glimmer-30B-Hermes-Agentic-i1-GGUF:IQ3_M",
+          "unsloth:mradermacher/qwen3-14b-code-reasoning-conversational-GGUF:Q6_K",
+          "unsloth:mudler/Qwen3.8-27B-APEX-GGUF:Qwen3.8-27B-APEX-I-Nano",
+          "nvidia:moonshotai/kimi-k3.1-pro",
+          "omniroute:sofia/best-free",
+          "omniroute:sofia/best-free",
+          "omniroute:sofia/coding-free",
+          "omniroute:sofia/free-routing",
+          "omniroute:sofia/free-stack-route",
+          "omniroute:sofia/logfare",
+          "omniroute:sofia/nvidia-nim",
+          "unsloth:unsloth/Devstral-Small-2-24B-Instruct-2512-GGUF:UD-IQ3_XXS",
+          "unsloth:yuxinlu1/gemma-4-12B-agentic-fable5-composer2.5-v2-3.5x-tau2-GGUF:Q6_K"
+        ]
+      },
+      "trivial": {
+        "max_tokens": 200000,
+        "models": [
+          "ollama:bonsai-2:9b",
+          "ollama:ornith-1.5:9b",
+          "ollama:lfm2.5:8b",
+          "ollama:ssfdre38/gemma4-turbo:latest",
+          "ollama:gemma4:12b",
+          "unsloth:mradermacher/qwen3-14b-code-reasoning-conversational-GGUF:Q6_K",
+          "unsloth:yuxinlu1/gemma-4-12B-agentic-fable5-composer2.5-v2-3.5x-tau2-GGUF:Q6_K"
+        ]
       }
     }
   },
@@ -256,7 +690,7 @@
   "hitl_rules": {
     "auto_execute": [
       "read_file",
-      "list_directory",
+      "ls",
       "grep"
     ],
     "notify_after": [
@@ -281,27 +715,27 @@
   },
   // Agent overrides (optional)
   "agents": {
-    "guardian": {
+    "curator": {
       "preferred_complexity": "trivial"
     },
-    "planner": {
-      "preferred_complexity": "complex"
+    "guardian": {
+      "preferred_complexity": "trivial"
     },
     "implementation": {
       "preferred_complexity": "standard"
     },
-    "curator": {
-      "preferred_complexity": "trivial"
-    },
     "learning": {
       "preferred_complexity": "standard"
+    },
+    "planner": {
+      "preferred_complexity": "complex"
     }
   }
   //# ---------------------------------------------------------------------------
   //# PRESETS (config-driven toolsets/capabilities - optional, all additive).
   //# Uncomment and adapt. Schema: berg_agents/capabilities/specs.py.
   //# NOTE: when uncommenting the block below, add a trailing comma to the
-  //# closing "}" of "agents" above (JSONC allows comments, not stray commas).
+  //# closing "}" of "agents" above.
   //# ---------------------------------------------------------------------------
   //# "toolsets": {
   //#   "default": ["read-only"],
@@ -325,3 +759,4 @@
   //#     "capabilities": ["filesystem"],
   //#   },
   //# ]}
+}

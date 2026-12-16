@@ -30,15 +30,15 @@ chat agent keeps attaching their toolsets through the existing
 from __future__ import annotations
 
 import logging
-
-from pathlib import Path
 from typing import Any
 
 from plugin_system.discovery.plugin_metadata import PluginMetadata
+from plugin_system.discovery.plugin_sources import PluginSource
 from plugin_system.lifecycle.bergplugin import BergPlugin
 from plugin_system.plugin_context import PluginContext
-from plugin_system.plugin_contract import MCPCapability
+from plugin_system.plugin_contract import MCPCapability, PluginCapability
 
+from berg_agents.config.paths import resolve_config_dir
 
 logger = logging.getLogger(__name__)
 
@@ -89,7 +89,7 @@ class MCPPluginAdapter(BergPlugin):
         # NOTE: Reuses the chat MCP config reader so transport rules
         # stay identical between the adapter and the chat agent.
         from berg_agents.tools.mcp import is_sensitive_server
-        from berg_agents.tools.mcp_toolsets import _load_config
+        from berg_agents.tools.mcp_toolsets import _load_config  # ruff: ignore[import-private-name]
 
         entry = _load_config().get(server_name)
         if not isinstance(entry, dict):
@@ -108,6 +108,86 @@ class MCPPluginAdapter(BergPlugin):
             self.sensitive,
         )
 
+    async def on_enable(self, context: PluginContext) -> None:
+        """Announce the server as live on the event bus.
+
+        The adapter owns lifecycle and events, so enabling one is a fact
+        other plugins and the UI can observe — not just a log line. The
+        payload carries the descriptor's own fields (type, sensitivity)
+        because a listener deciding whether to warn about a sensitive
+        server should not have to re-read the config to find out.
+
+        :param context: Plugin context.
+        """
+        await self.emit(
+            "mcp.enabled",
+            {
+                "server": self.server_name,
+                "type": self.server_type,
+                "sensitive": self.sensitive},
+        )
+        logger.info("MCP plugin enabled: %s", self.server_name)
+
+    async def on_error(self, context: PluginContext, error: Exception) -> None:
+        """Record the failure against this server, then re-raise nothing.
+
+        The base implementation logs against the plugin id alone; this
+        adapter knows WHICH server failed and whether it was ever
+        successfully read, so the event carries both. A server that
+        failed during ``on_load`` has no ``server_name`` yet, and saying
+        so is the difference between "MCP broke" and "this config entry
+        is unreadable".
+
+        :param context: Plugin context.
+        :param error: The failure the manager caught.
+        """
+        await self.emit(
+            "mcp.error",
+            {
+                "server": self.server_name or "(unread config)",
+                "type": self.server_type,
+                "error": f"{type(error).__name__}: {error}"},
+        )
+        logger.error("MCP plugin %s failed: %s", self.server_name, error)
+
+    async def on_config_change(
+        self, context: PluginContext, new_config: dict[str, Any]
+    ) -> None:
+        """Re-read the server entry when .berg-agents/mcp.json changes.
+
+        The same read ``on_load`` does, because the same things can
+        change: the server can be enabled or disabled, its transport
+        swapped, or its sensitivity re-declared. Without this the adapter
+        keeps the descriptor it loaded at boot and a config edit takes
+        effect only on restart — which reads as "the toggle did
+        nothing".
+
+        :param context: Plugin context.
+        :param new_config: The plugin's new settings, carrying the
+            ``server_name`` this adapter reads.
+        """
+        server_name = (new_config or {}).get("server_name", "")
+        if not server_name:
+            logger.warning(
+                "MCP plugin %s lost its server_name on config change",
+                context.plugin_id,
+            )
+            return
+        from berg_agents.tools.mcp import is_sensitive_server
+        from berg_agents.tools.mcp_toolsets import _load_config  # ruff: ignore[import-private-name]
+
+        entry = _load_config().get(server_name)
+        if not isinstance(entry, dict):
+            logger.warning(
+                "MCP server %r no longer in .berg-agents, skipping", server_name
+            )
+            return
+        self.server_name = server_name
+        self.server_type = str(entry.get("type", "")).strip().lower()
+        self.enabled = entry.get("enabled", True) is not False
+        self.sensitive = is_sensitive_server(server_name)
+        logger.info("MCP plugin reloaded: %s", server_name)
+
     async def on_disable(self, context: PluginContext) -> None:
         """Disable the plugin (toolset sessions close via their owner).
 
@@ -122,7 +202,7 @@ class MCPPluginAdapter(BergPlugin):
         """
         logger.info("MCP plugin unloaded: %s", self.server_name)
 
-    def get_capabilities(self) -> list[MCPCapability]:
+    def get_capabilities(self) -> list[PluginCapability]:
         """Return the MCP server descriptor (empty when unloaded).
 
         :return: One ``MCPCapability`` once on_load read the configuration file in .berg-agents directory.
@@ -157,8 +237,8 @@ def build_mcp_metadata(
             f"MCP server '{server_name}' ({server_type or 'unknown type'}). "
             "Tools attach to the chat agent via its toolset."
         ),
-        source="local",
-        path=Path(__file__).resolve().parents[3] / ".berg-agents",
+        source=PluginSource.LOCAL,
+        path=resolve_config_dir(),
         entry_point=ENTRY_POINT,
         tags=["mcp"],
     )
@@ -174,7 +254,7 @@ def describe_mcp_server(server_name: str) -> dict[str, Any] | None:
     :return: Capability-style descriptor, or None when unconfigured.
     """
     from berg_agents.tools.mcp import is_sensitive_server
-    from berg_agents.tools.mcp_toolsets import _load_config
+    from berg_agents.tools.mcp_toolsets import _load_config  # ruff: ignore[import-private-name]
 
     entry = _load_config().get(server_name)
     if not isinstance(entry, dict):
@@ -200,8 +280,9 @@ async def register_mcp_plugins(manager: Any) -> list[str]:
     """
     # NOTE: Same config reader as the chat toolsets — adapter and chat
     # can never disagree about which servers exist.
-    from berg_agents.tools.mcp_toolsets import _load_config
     from plugin_system.exceptions import PluginError
+
+    from berg_agents.tools.mcp_toolsets import _load_config  # ruff: ignore[import-private-name]
 
     registered: list[str] = []
     for server_name, entry in _load_config().items():
@@ -239,7 +320,7 @@ async def sync_mcp_config_states(manager: Any) -> None:
 
     :param manager: Initialized ``PluginManager`` with MCP plugins.
     """
-    from berg_agents.tools.mcp_toolsets import _load_config
+    from berg_agents.tools.mcp_toolsets import _load_config  # ruff: ignore[import-private-name]
 
     config = _load_config()
     for mcp_entry in manager.registry.list_plugins():

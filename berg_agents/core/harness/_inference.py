@@ -51,7 +51,7 @@ import logging
 import re
 from typing import Any
 
-from berg_agents.agents.deps import AgentDeps
+from berg_agents.agent_utilities.deps import AgentDeps
 from berg_agents.core.interface import TaskComplexity
 
 logger = logging.getLogger(__name__)
@@ -77,11 +77,9 @@ class _ModelUnavailableError(Exception):
 def _requested_model_id(metadata: dict[str, Any]) -> str | None:
     """Return the explicit model override from task metadata.
 
-    Args:
-        metadata: Normalized task metadata mapping.
+    :param metadata: Normalized task metadata mapping.
 
-    Returns:
-        Non-empty ``requested_model`` string, else None (the
+    :return: Non-empty ``requested_model`` string, else None (the
         complexity default, then the registry default, applies).
     """
     requested = metadata.get("requested_model")
@@ -104,15 +102,13 @@ def _inference_prompt(
     and deterministic step templates so the model sees
     exactly what the harness routed.
 
-    Args:
-        description: Task description.
-        task_type: Task type label.
-        complexity: Routed complexity.
-        plan: Planner output, if any.
-        steps: Deterministic step templates.
+    :param description: Task description.
+    :param task_type: Task type label.
+    :param complexity: Routed complexity.
+    :param plan: Planner output, if any.
+    :param steps: Deterministic step templates.
 
-    Returns:
-        Plain-text prompt for the agent run.
+    :return: Plain-text prompt for the agent run.
     """
     lines = [
         f"Task: {description}",
@@ -134,19 +130,16 @@ async def _await_inference(
 ) -> Any:
     """Run one implementation-agent call under an explicit timeout.
 
-    Args:
-        agent: Built implementation agent.
-        prompt: Fully rendered task prompt.
-        deps: Per-run implementation dependencies.
-        message_history: Optional prior run's messages to share context
+    :param agent: Built implementation agent.
+    :param prompt: Fully rendered task prompt.
+    :param deps: Per-run implementation dependencies.
+    :param message_history: Optional prior run's messages to share context
             with this run (pydantic-ai message-sharing). ``None`` keeps
             the current isolated-run behaviour.
 
-    Returns:
-        The Pydantic AI run result.
+    :return: The Pydantic AI run result.
 
-    Raises:
-        asyncio.TimeoutError: When the model call exceeds
+    :raises asyncio.TimeoutError: When the model call exceeds
             ``_INFERENCE_TIMEOUT_S``.
     """
     return await asyncio.wait_for(
@@ -171,11 +164,9 @@ def _files_changed_from_run(run_result: Any) -> list[str]:
     results without messages yield an empty list instead of
     raising, so inference callers never break on this.
 
-    Args:
-        run_result: Pydantic AI run result (or test fake).
+    :param run_result: Pydantic AI run result (or test fake).
 
-    Returns:
-        Ordered, deduplicated list of touched file paths.
+    :return: Ordered, deduplicated list of touched file paths.
     """
     messages: list[Any] = []
     for accessor in ("new_messages", "all_messages"):
@@ -285,12 +276,10 @@ def _merge_files_changed(
     appended deduplicated. The caller's mapping is never
     mutated - curation gets its own copy.
 
-    Args:
-        metadata: Normalized task metadata mapping.
-        observed: Paths extracted from the inference run.
+    :param metadata: Normalized task metadata mapping.
+    :param observed: Paths extracted from the inference run.
 
-    Returns:
-        New metadata mapping for the curation step.
+    :return: New metadata mapping for the curation step.
     """
     merged: dict[str, Any] = dict(metadata)
     if not isinstance(observed, list):
@@ -316,11 +305,9 @@ def _render_answer(output: Any) -> str:
     line plus their execution-plan steps; plain strings pass
     through; anything else is stringified.
 
-    Args:
-        output: Run output (structured result or text).
+    :param output: Run output (structured result or text).
 
-    Returns:
-        Displayable answer string (possibly empty).
+    :return: Displayable answer string (possibly empty).
     """
     if isinstance(output, str):
         return output
@@ -352,16 +339,14 @@ def _normalize_tool_call_text(text: str) -> str:
     Tolerates a missing ``call:`` separator and whitespace
     variants (case, spacing around the colon, collapsing
     internal runs), following the tolerant-parsing precedent
-    in :mod:`berg_agents.core.loop` (``_extract_tool_calls``
+    in the harness run loop (``_extract_tool_calls``
     accepts JSON-string args, missing ids, and the Anthropic
     shape instead of rejecting variants). Non-call lines pass
     through with surrounding whitespace stripped.
 
-    Args:
-        text: Raw model text (possibly multi-line).
+    :param text: Raw model text (possibly multi-line).
 
-    Returns:
-        Normalized text with ``call:``-prefixed lines in
+    :return: Normalized text with ``call:``-prefixed lines in
         canonical ``"call: <args>"`` form.
     """
     # Non-strings cannot carry the separator variant; the
@@ -386,11 +371,9 @@ def _normalize_tool_call_text(text: str) -> str:
 def _usage_dict(run_result: Any) -> dict[str, Any]:
     """Extract token usage from a run result, the best effort.
 
-    Args:
-        run_result: Pydantic AI run result.
+    :param run_result: Pydantic AI run result.
 
-    Returns:
-        Usage mapping; empty when unavailable.
+    :return: Usage mapping; empty when unavailable.
     """
     usage = getattr(run_result, "usage", None)
     raw = usage() if callable(usage) else usage
@@ -414,11 +397,9 @@ def _usage_dict(run_result: Any) -> dict[str, Any]:
 def _finish_reason(run_result: Any) -> str:
     """Extract the finish reason from a run result, the best effort.
 
-    Args:
-        run_result: Pydantic AI run result.
+    :param run_result: Pydantic AI run result.
 
-    Returns:
-        Finish-reason string, or ``"unknown"``.
+    :return: Finish-reason string, or ``"unknown"``.
     """
     direct = getattr(run_result, "finish_reason", None)
     if isinstance(direct, str) and direct.strip():

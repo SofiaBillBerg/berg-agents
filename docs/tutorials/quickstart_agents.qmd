@@ -15,7 +15,7 @@ Code: `berg_agents/core/interface.py` (`AbstractAgent`), `berg_agents/app.py` (`
 Every subagent implements two methods: `can_handle(task)` returning a 0--1 confidence, and
 `execute(task, context, model)` returning an `AgentResult`.
 
-```python
+```{python, eval=FALSE, label="custom_reviewer"}
 # my_package/agents/custom_reviewer.py
 from typing import Any
 
@@ -28,14 +28,14 @@ class CustomReviewer(AbstractAgent):
     name = "custom_reviewer"
     description = "Echo back the first 100 characters of a task"
     preferred_complexity = "trivial"
-    capabilities = ["review"]
+    capabilities = ["review"]  # ruff: ignore[mutable-class-default]
 
-    def can_handle(self, task: dict[str, Any]) -> float:
+    def can_handle(self, task: dict[str, Any]) -> float:  # ruff: ignore[undocumented-public-method]
         if "review" in task.get("description", "").lower():
             return 0.9
         return 0.1
 
-    def execute(
+    def execute(  # ruff: ignore[undocumented-public-method]
         self, task: dict[str, Any], context: TaskContext, model: Any = None
     ) -> AgentResult:
         snippet = task.get("description", "")[:100]
@@ -59,8 +59,8 @@ Registered agents appear in `/agents` (TUI) and `GET /api/agents` (web).
 
 ## 3. Run a task through it
 
-```python
-result = app.execute(
+```{python, eval=FALSE, label="run_task"}
+result = app.execute(  # ruff: ignore[too-few-spaces-before-inline-comment, undefined-name]
     "Review the login flow for obvious issues", task_type="generic"
 )
 print(result)

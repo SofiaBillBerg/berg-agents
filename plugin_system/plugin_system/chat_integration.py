@@ -29,14 +29,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
-
 from pathlib import Path
 from typing import TYPE_CHECKING as __TYPE_CHECKING
 from typing import Any
 
 from plugin_system.lifecycle.lifecycle_states import PluginState
-
 
 logger = logging.getLogger(__name__)
 
@@ -68,17 +65,10 @@ def _plugin_search_paths() -> list[Path]:
     :return: Existing directories to scan for ``plugin.yaml`` files.
     """
     try:
-        from berg_agents.config.paths import plugins_dir
+        from berg_agents.config.paths import plugins_dirs
     except ImportError:  # standalone plugin_system, no host package
-        plugins_dir = None
-    if plugins_dir is not None:
-        candidates = [plugins_dir()]
-    else:
-        override = os.environ.get("BERG_AGENT_PLUGINS_DIR")
-        if not override:
-            return []
-        candidates = [Path(override).expanduser()]
-    return [p for p in candidates if p.is_dir()]
+        return []
+    return [p for p in plugins_dirs() if p.is_dir()]
 
 
 async def ensure_plugin_system_ready() -> None:
@@ -113,21 +103,15 @@ async def ensure_plugin_system_ready() -> None:
             # ``list`` is invariant, so the concrete Path list is widened
             # to the parameter's declared element type explicitly.
             await manager.discover_plugins(list[Path | str](search_paths))
-            # NOTE: Migration-guide Phase 1 — repo skills join the
-            # registry as adapter plugins (same lifecycle, no rewrites).
-            try:
-                from berg_agents.config.settings import get_settings
-                from plugin_system.adapters.skill_adapter import (
-                    register_skill_plugins,
-                )
-
-                skill_settings = get_settings()
-                await register_skill_plugins(manager, skill_settings.skills)
-            except Exception as exc:
-                logger.warning("Skill adapter registration skipped: %s", exc)
-            # NOTE: Migration-guide Phase 1 — MCP servers join the
-            # registry the same way (descriptor + lifecycle only;
-            # toolsets keep attaching through mcp_toolsets).
+            # NOTE: Skills are NOT plugins here. They are delivered to the
+            # model by the harness's own `Skills` capability over the
+            # configured skill directories; wrapping each SKILL.md as an
+            # adapter plugin was a second path to the same content, and
+            # its registration silently stopped working when berg's own
+            # loader was retired. See the decisions log, 2026-11-29.
+            # NOTE: MCP servers join the registry the same way
+            # (descriptor + lifecycle only; toolsets keep attaching
+            # through mcp_toolsets).
             try:
                 from plugin_system.adapters.mcp_adapter import (
                     register_mcp_plugins,
@@ -202,8 +186,12 @@ async def get_plugin_tools_for(
         # tools stay usable with their own defaults.
         return tools
 
-    from berg_agents.ui.projects import project_dir, resolve_project
     from plugin_system.session_scope import bind_session_scope, session_dir_for
+
+    from berg_agents.durable_management.projects import (
+        project_dir,
+        resolve_project,
+    )
 
     project = resolve_project(root_dir)
     out: list[Any] = []
@@ -323,52 +311,6 @@ def _role_permitted(entry: Any, agent_role: str) -> bool:
     return agent_role in roles
 
 
-async def get_chat_plugin_state(
-    *, root_dir: str | None = None, session_id: str | None = None
-) -> tuple[list[Any], frozenset[str], frozenset[str]]:
-    """Full per-turn plugin state for the chat agent.
-
-    Ensures the cache is warm, then reports what the model may use.
-
-    Tools come from :func:`get_plugin_tools_for` with the ``chat`` role,
-    so this path is session-scoped like every other role's: a plugin
-    that declares ``session_scope`` gets its store bound to
-    *session_id*. Collecting them directly here (the old
-    ``collect_plugin_tools``) would hand out tools whose store argument
-    still has its manifest default, which means every session would
-    share one plan — the exact leak the scope exists to prevent.
-
-    :param root_dir: Project root; needed to resolve the project folder
-        a session-scoped store lives under.
-    :param session_id: Session id, so state is per conversation.
-    :return: ``(tools, disabled_mcp_servers, disabled_skill_ids)`` —
-        enabled plugin tools, MCP server keys to exclude from toolsets,
-        and chat skill ids (``skill-<name>``) to withhold.
-    """
-    await ensure_plugin_system_ready()
-    manager = _CACHE["manager"]
-    disabled_mcp: set[str] = set()
-    disabled_skills: set[str] = set()
-    if manager is not None:
-        for entry in _plugin_entries():
-            if entry.state == PluginState.ENABLED:
-                continue
-            plugin_id = entry.metadata.id
-            if plugin_id.startswith("berg-plugin-mcp-"):
-                disabled_mcp.add(plugin_id.removeprefix("berg-plugin-mcp-"))
-            elif plugin_id.startswith("berg-plugin-skill-"):
-                # NOTE: Adapter metadata.name is the catalog name, and
-                # chat skill ids are "skill-<name>" (see skills.py).
-                disabled_skills.add(f"skill-{entry.metadata.name}")
-    return (
-        await get_plugin_tools_for(
-            DEFAULT_AGENT_ROLE, root_dir=root_dir, session_id=session_id
-        ),
-        frozenset(disabled_mcp),
-        frozenset(disabled_skills),
-    )
-
-
 async def set_plugin_enabled(plugin_id: str, enabled: bool) -> str | None:
     """Enable or disable one plugin (powers the UI toggles).
 
@@ -415,26 +357,18 @@ def _resolve_ui_declaration(
     if not isinstance(entry, str) or not entry:
         return None
     descriptor = dict(ui)
+    # The host serves each plugin's own folder under its plugin id, so
+    # the URL needs nothing but the id — no mounted root to be relative
+    # to, which is what made an installed plugin (whose folder is in
+    # site-packages, not under a search path) fall back to a URL that
+    # could never resolve.
+    descriptor["entry_url"] = f"/berg-plugins/{plugin_id}/{entry}"
     if plugin_path is None:
-        return None
-    package_dir = Path(plugin_path).resolve()
-    built = package_dir / entry
-    # NOTE: the built bundle may not exist yet (plugin never ran its
-    # UI build) — still report the URL so the host can explain why
-    # the surface failed to load instead of silently hiding it.
-    # URL is relative to the mounted berg_plugins/ root, so it is
-    # <plugin-dir>/<entry> (NOT the absolute package dir name).
-    try:
-        roots = _plugin_search_paths()
-        if not roots:
-            raise ValueError("no plugin root configured")
-        url_suffix = package_dir.relative_to(roots[0]).as_posix()
-    except ValueError:
-        # Plugin lives outside the mounted root: fall back to the dir
-        # name so the URL is still well-formed and the host can say
-        # "not served" instead of crashing.
-        url_suffix = package_dir.name
-    descriptor["entry_url"] = f"/berg-plugins/{url_suffix}/{entry}"
+        return descriptor
+    built = Path(plugin_path).resolve() / entry
+    # NOTE: the built bundle may not exist yet (the plugin never ran its
+    # UI build) — the URL is still reported so the host can say why the
+    # surface failed instead of silently hiding it.
     descriptor["entry_built"] = built.is_file()
     return descriptor
 
@@ -509,15 +443,13 @@ async def list_chat_plugins() -> list[dict[str, Any]]:
         # would go blank. Synthesize identity descriptors instead —
         # adapter metadata plus config readers, never guesses.
         if not info["capabilities"]:
-            if entry.metadata.id.startswith("berg-plugin-skill-"):
-                from plugin_system.adapters.skill_adapter import slugify
-
-                info["capabilities"].append({
-                    "type": "skill",
-                    "id": slugify(entry.metadata.name),
-                    "name": entry.metadata.name,
-                    "enabled": active})
-            elif entry.metadata.id.startswith("berg-plugin-mcp-"):
+            # NOTE: Disable unregisters capabilities, so disabled plugins
+            # would go blank. Synthesize identity descriptors instead —
+            # adapter metadata plus config readers, never guesses.
+            # Skills have no descriptors here: they are delivered by the
+            # harness's Skills capability and register no adapter, so a
+            # `berg-plugin-skill-*` entry cannot exist any more.
+            if entry.metadata.id.startswith("berg-plugin-mcp-"):
                 from plugin_system.adapters.mcp_adapter import (
                     describe_mcp_server,
                 )
@@ -525,9 +457,10 @@ async def list_chat_plugins() -> list[dict[str, Any]]:
                 described = describe_mcp_server(
                     entry.metadata.id.removeprefix("berg-plugin-mcp-")
                 )
-                if described is not None:
-                    # NOTE: Runtime state wins so the toggle shows.
-                    described["enabled"] = active
-                    info["capabilities"].append(described)
+                if described is None:
+                    continue
+                # NOTE: Runtime state wins so the toggle shows.
+                described["enabled"] = active
+                info["capabilities"].append(described)
         plugins.append(info)
     return plugins

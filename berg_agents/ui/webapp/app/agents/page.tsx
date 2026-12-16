@@ -135,10 +135,10 @@ export default function AgentsPage() {
         <div className="mx-auto w-full max-w-6xl p-4">
           <h1 className="mb-2 text-2xl font-bold">Agents</h1>
           <p className="mb-4 text-sm text-muted-foreground">
-            An agent is a specialist brain in berg&apos;s harness. When you
-            chat, the general agent does the work itself; choosing one here
-            hands the next turn to that specialist instead — the orchestrator
-            delegates to the same ones when a task needs their skills.{" "}
+            An agent is a peer brain in berg&apos;s harness. When you chat, the
+            general agent does the work itself; choosing one here hands the next
+            turn to that agent instead — the orchestrator coordinates with the
+            same ones when a task needs their skills.{" "}
             {activeAgent
               ? `Active: ${activeAgent} (next chat turn routes to it).`
               : "None active — the general agent answers. Click one to select it."}

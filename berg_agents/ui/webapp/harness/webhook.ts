@@ -35,6 +35,12 @@ export interface AgentInfo {
   description?: string;
   preferred_complexity?: string;
   capabilities?: string[];
+  /**
+   * Which KIND of agent this is: berg's own (`"builtin"`) or a file the
+   * user installed (`"spec"`). A selector that lists them identically
+   * gives a user no way to recognise their own work in the list.
+   */
+  source?: "builtin" | "spec";
 }
 
 /** HITL request details from the backend */

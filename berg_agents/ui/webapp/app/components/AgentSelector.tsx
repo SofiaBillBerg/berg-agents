@@ -44,9 +44,22 @@ import {
   fetchActiveAgent,
   fetchAgents,
   storeActiveAgent} from "@/lib/backendCatalog";
+import { useSessionSelection } from "@/app/hooks/useSessionSelection";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue} from "@/components/ui/select";
 
 /** AgentSelector - header control for the active agent. */
-export default function AgentSelector() {
+export default function AgentSelector({
+  sessionId}: {
+  /** The open conversation, or null for a fresh chat. */
+  sessionId: string | null;
+}) {
+  // One reader for the conversation's recorded choice (see the hook).
+  const { selection, record } = useSessionSelection(sessionId);
   // One reader per catalog — the shared keys, so a change made on the
   // Agents page shows up here without a reload.
   const { data: agents = [] } = useSWR<AgentInfo[]>(
@@ -54,10 +67,7 @@ export default function AgentSelector() {
     fetchAgents,
     CATALOG_SWR_OPTIONS,
   );
-  const { data: activePayload, mutate: mutateActive } = useSWR(
-    ACTIVE_AGENT_KEY,
-    fetchActiveAgent,
-  );
+  const { data: activePayload } = useSWR(ACTIVE_AGENT_KEY, fetchActiveAgent);
   const active = activePayload?.agent ?? null;
 
   // Mirror the server's answer into localStorage for offline display.
@@ -73,47 +83,52 @@ export default function AgentSelector() {
    *
    * @param name - The chosen agent, or "" to fall back to the default.
    */
+  // Which agent the picker shows: the OPEN CONVERSATION's own choice,
+  // and nothing else. The process-global pointer is what a fresh chat
+  // starts from, never what an open conversation runs under - merging the
+  // two showed a mixture after a reload, and the user's pick appeared to
+  // have been forgotten.
+  // The conversation's recorded agent wins when it names one; without a
+  // record the effective agent is the process-global pointer, which is
+  // what a fresh chat starts from.
+  const shown = selection.agent || active || "";
+
   const onChange = (name: string) => {
     const next = name === "" ? null : name;
+    // Optimistic in the local mirror, then the recorder: ONE writer.
+    // The PUT to the process-global pointer went with it - that pointer
+    // is what a fresh chat starts from, and a restore overwrites it from
+    // the record anyway, so writing it here only ever created a second
+    // place that could disagree with this one.
     storeActiveAgent(next);
-    // Optimistic: show the choice at once, then confirm it against the
-    // server. `revalidate: false` keeps the PUT's own answer as the
-    // final word instead of immediately re-fetching over it.
-    void mutateActive(
-      async () => {
-        const resp = await fetch(ACTIVE_AGENT_KEY, {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ agent: next })});
-        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-        return (await resp.json()) as { agent: string | null };
-      },
-      {
-        optimisticData: { agent: next },
-        revalidate: false},
-    ).catch(() => undefined);
+    void record({ agent: next ?? "" });
   };
 
   return (
-    <select
+    <Select
       aria-label="Active agent"
-      className="rounded-md border border-border bg-background px-2 py-1 text-sm"
+      className="sm"
+
       id="active-agent"
       name="active-agent"
-      title={
-        active
-          ? `Active agent: ${active} - next message routes to it`
-          : "Default chat agent"
-      }
-      value={active ?? ""}
-      onChange={(e) => onChange(e.target.value)}
+      placeholder="Default chat agent"
+      value={shown}
+      onSelectionChange={(key) => onChange(String(key ?? ""))}
     >
-      <option value="">Default chat agent</option>
-      {agents.map((a) => (
-        <option key={a.name} value={a.name}>
-          {a.name}
-        </option>
-      ))}
-    </select>
+      <SelectTrigger className="h-8 text-xs" size={"sm"}>
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {agents.map((a) => (
+          <SelectItem key={a.name} value={a.name}>
+            {a.name}
+            {/* A user's own agent is marked as theirs in the picker too,
+                not only in the drawer - the two lists should not disagree
+                about which agents are whose. */}
+            {a.source === "spec" ? " (yours)" : ""}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
   );
 }

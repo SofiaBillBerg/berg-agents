@@ -30,10 +30,20 @@ import json
 import logging
 from typing import Any
 
+from plugin_system.session_scope import safe_segment
+
 from berg_agents.ui.sessions import SessionManager
 from fastapi import APIRouter, HTTPException
 
 logger = logging.getLogger(__name__)
+
+
+def _sanitize_session_id(raw: Any) -> str | None:
+    """Normalize a user-provided session id for downstream path binding."""
+    if raw is None:
+        return None
+    cleaned = safe_segment(str(raw), fallback="")
+    return cleaned or None
 
 
 async def _run_plugin_tool(
@@ -43,7 +53,7 @@ async def _run_plugin_tool(
     root_dir: str,
     session_id: str | None = None,
 ) -> Any:
-    """Run a loaded plugin's tool by name (no todo/shared-todo naming).
+    """Run a loaded plugin's tool by name.
 
     The dispatch resolves the live plugin instance from the warmed
     plugin manager, finds the named tool among the capabilities it
@@ -52,7 +62,7 @@ async def _run_plugin_tool(
     plugin's domain.
 
     A plugin that declares ``session_scope`` has that argument bound per
-    session by :func:`plugin_system.get_plugin_tools_for`, so the call is
+    session by :func:`~plugin_system.get_plugin_tools_for`, so the call is
     made through the role's *bound* tools: the UI reads and writes the
     same store the chat agent does. Calling the raw registered function
     instead would use the manifest default and silently show the user a
@@ -168,7 +178,7 @@ def register_plugin_routes(
         # against that session's scoped store — the same one the chat
         # agent writes — instead of a process-global cwd or a manifest
         # default every session would share.
-        session_id = str((body or {}).get("sessionId") or "") or None
+        session_id = _sanitize_session_id((body or {}).get("sessionId"))
         try:
             result = await _run_plugin_tool(
                 plugin_id, tool_name, args, root_dir, session_id=session_id

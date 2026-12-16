@@ -21,16 +21,17 @@
 # Discovery Algorithm
 
 import asyncio
-import logging
-
 from importlib.metadata import entry_points
+import logging
 from pathlib import Path
+import sys
 from typing import Any
 
-import yaml
-
 from plugin_system.discovery.plugin_metadata import PluginMetadata
+from plugin_system.discovery.plugin_sources import PluginSource
 
+from berg_agents.config.paths import plugins_dirs
+import yaml
 
 logger = logging.getLogger(__name__)
 
@@ -39,18 +40,33 @@ logger = logging.getLogger(__name__)
 
 
 def extract_metadata(plugin_class: Any) -> PluginMetadata:
-    """Extract metadata from a plugin class (the package install path).
+    """Extract metadata from an installed plugin (the entry-point path).
 
-    :param plugin_class: A :class:`BergPlugin` subclass exported through
+    Identity comes from the plugin's OWN packaged ``plugin.yaml``, found
+    by walking up from the module that exports the class — the same
+    manifest and schema the directory path reads, so an installed plugin
+    and a checked-out one describe themselves identically (id, version,
+    capabilities, ``toolset.roles``, ``session_scope``, ``ui``). berg names
+    no plugin location: the plugin finds its own manifest through its own
+    code, which is what keeps the dependency pointing plugin -> berg.
+
+    :param plugin_class: A :class:`~plugin_system.berg_types.BergPlugin` subclass exported through
         the ``berg_plugins`` entry point.
     :return: Metadata describing that plugin.
     """
+    manifest = _manifest_for_class(plugin_class)
+    if manifest is not None:
+        return load_manifest(manifest)
+    # No manifest beside the code: describe the class directly.
+    plugin_id = (
+        getattr(plugin_class, "plugin_id", None) or plugin_class.__name__
+    )
     return PluginMetadata(
-        id=getattr(plugin_class, "plugin_id", None),
-        version=getattr(plugin_class, "plugin_version", "0.0.1"),
-        name=getattr(plugin_class, "plugin_name", None),
-        description=getattr(plugin_class, "plugin_description", ""),
-        source="package",
+        id=str(plugin_id),
+        version=str(getattr(plugin_class, "plugin_version", "0.0.1")),
+        name=str(getattr(plugin_class, "plugin_name", None) or plugin_id),
+        description=str(getattr(plugin_class, "plugin_description", "")),
+        source=PluginSource.PACKAGE,
         path=None,
         entry_point=f"{plugin_class.__module__}.{plugin_class.__name__}",
         permissions=getattr(plugin_class, "plugin_permissions", []),
@@ -59,13 +75,56 @@ def extract_metadata(plugin_class: Any) -> PluginMetadata:
     )
 
 
+def _manifest_for_class(plugin_class: Any) -> Path | None:
+    """The ``plugin.yaml`` a plugin ships with its own code.
+
+    Two sources, in order:
+
+    1. The installed distribution's own file list — the precise answer,
+       because the RECORD names exactly which ``plugin.yaml`` belongs to
+       this plugin, whatever directory the build put it in.
+    2. The checkout: walk up from the exporting module, looking for a
+       ``plugin.yaml`` or the ``plugin_manifest/`` tree a plugin declares
+       as build data.
+
+    No plugin's location is hardcoded anywhere: the plugin finds its own
+    manifest through its own package, which is what keeps the dependency
+    pointing plugin -> berg.
+    """
+    from importlib.metadata import distribution, packages_distributions
+
+    top_level = plugin_class.__module__.split(".", 1)[0]
+    for name in packages_distributions().get(top_level, []):
+        try:
+            dist = distribution(name)
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - try the next name
+            logger.debug("Distribution %s unreadable: %s", name, exc)
+            continue
+        for shipped in dist.files or ():
+            if shipped.name == "plugin.yaml":
+                return Path(str(dist.locate_file(shipped)))
+    module = sys.modules.get(plugin_class.__module__)
+    origin = getattr(module, "__file__", None)
+    if origin:
+        for parent in Path(origin).resolve().parents:
+            direct = parent / "plugin.yaml"
+            if direct.is_file():
+                return direct
+            nested = parent / "plugin_manifest"
+            if nested.is_dir():
+                found = sorted(nested.glob("*/plugin.yaml"))
+                if found:
+                    return found[0]
+    return None
+
+
 # **Discovery:**
 
 
 def load_manifest(manifest_path: Path) -> PluginMetadata:
     """Parse and validate one ``plugin.yaml`` into discovery metadata.
 
-    The manifest is validated by :class:`PluginManifest` (the single
+    The manifest is validated by :class:`~plugin_system.plugin_schema.PluginManifest` (the single
     schema) and converted by ``to_metadata`` — one place where a file
     field becomes a runtime field, so nothing can be validated and then
     dropped on the way.
@@ -89,6 +148,7 @@ class PluginDiscovery:
     """Plugin discovery coordinator."""
 
     def __init__(self, config: dict[str, Any] | None = None) -> None:
+        """Initialize the discovery process with optional configuration."""
         config = config or {}
         self.plugin_dir = Path(config.get("plugin_dir", ".berg-agents/plugins"))
         self.cache_dir = Path(config.get("cache_dir", ".cache/plugins"))
@@ -98,38 +158,36 @@ class PluginDiscovery:
     ) -> list[PluginMetadata]:
         """Discover plugins from all sources.
 
-        Args:
-            search_paths: Optional list of paths to search. If provided, only searches these paths.
-                         If None, searches built-in, packages, and default local directory.
+        The search paths are ADDITIONAL, never exclusive. An earlier
+        version treated a non-empty list as "scan only these", which
+        silently skipped :meth:`_discover_packages` — so a plugin
+        installed as a package (the ``berg_plugins`` entry-point group)
+        was invisible to the host even though it was importable. An
+        explicitly configured path runs FIRST, so it still wins on a
+        duplicate id (a checkout copy shadows the installed package,
+        which is the development loop), and a plain ``None`` keeps the
+        built-in, package and local sources.
 
-        Returns:
-            List of discovered plugin metadata
+        :param search_paths: Extra directories to scan, before the
+            built-in, package and local sources.
+        :return: List of discovered plugin metadata
         """
-        if search_paths:
-            # Search only the specified paths
-            results = await asyncio.gather(
-                *[self._scan_directory(path) for path in search_paths],
-                return_exceptions=True,
-            )
-        else:
-            # Search all default sources
-            results = await asyncio.gather(
-                self._discover_builtin(),
-                self._discover_packages(),
-                self._discover_local(),
-                return_exceptions=True,
-            )
-
+        sources: list[Any] = [
+            *(self._scan_directory(path) for path in (search_paths or [])),
+            self._discover_builtin(),
+            self._discover_packages(),
+            self._discover_local()]
+        results = await asyncio.gather(*sources, return_exceptions=True)
         # Flatten and filter errors
-        discovered = []
+        discovered: list[PluginMetadata] = []
         for result in results:
-            if isinstance(result, Exception):
-                logger.exception(f"Discovery failed: {result}")
+            if isinstance(result, BaseException):
+                logger.exception("Discovery failed: %s", result)
             else:
                 discovered.extend(result)
 
         # Deduplicate by plugin_id (priority order)
-        seen = {}
+        seen: dict[str, PluginMetadata] = {}
         for plugin in discovered:
             if plugin.id not in seen:
                 seen[plugin.id] = plugin
@@ -140,14 +198,15 @@ class PluginDiscovery:
 
     async def _discover_builtin(self) -> list[PluginMetadata]:
         """Discover built-in plugins."""
-        builtin_dir = Path(__file__).parent.parent / "plugins" / "builtin"
-        if not builtin_dir.exists():
-            return []
-        return await self._scan_directory(builtin_dir)
+        found: list[PluginMetadata] = []
+        for directory in plugins_dirs():
+            if directory.is_dir():
+                found.extend(await self._scan_directory(directory))
+        return found
 
     async def _discover_packages(self) -> list[PluginMetadata]:
         """Discover installed package plugins."""
-        discovered = []
+        discovered: list[PluginMetadata] = []
         for ep in entry_points(group="berg_plugins"):
             try:
                 plugin_class = ep.load()
@@ -165,7 +224,7 @@ class PluginDiscovery:
 
     async def _scan_directory(self, directory: Path) -> list[PluginMetadata]:
         """Scan directory for plugin manifests."""
-        discovered = []
+        discovered: list[PluginMetadata] = []
         for item in directory.iterdir():
             if not item.is_dir():
                 continue

@@ -27,15 +27,13 @@ validation.
 
 berg's own request shape produces exactly that, for two reasons that only
 combine into a failure on strict backends:
-1. The harness Memory capability enqueues its ``<memory>`` snapshot with
-   ``ctx.enqueue(UserPromptPart(...))``, which lands it **beside** the
-   user's own prompt in the same ``ModelRequest`` (a tool call's enqueued
-   content rides along with that call's ``ToolReturnPart``, so a steered
-   message does the same).
-2. pydantic-ai's repair merges adjacent ``ModelRequest``\\ s into one turn
-   but keeps each ``UserPromptPart`` separate, and the OpenAI serializer
-   emits **one wire message per part** — so two user parts become two
-   ``user`` messages.
+
+1. The harness Memory capability enqueues its ``<memory>`` snapshot with ``ctx.enqueue(UserPromptPart(...))``,
+which lands it **beside** the user's own prompt in the same ``ModelRequest`` (a tool call's enqueued content rides
+along with that call's ``ToolReturnPart``, so a steered message does the same).
+2. pydantic-ai's repair merges
+adjacent ``ModelRequest``\\ s into one turn but keeps each ``UserPromptPart`` separate, and the OpenAI serializer
+emits **one wire message per part** — so two user parts become two ``user`` messages.
 
 Permissive backends (ollama, most OpenAI-compatible servers) accept the
 shape silently, which is why this never surfaced until a strict template
@@ -61,6 +59,9 @@ from pydantic_ai.capabilities import ProcessHistory
 from pydantic_ai.messages import ToolReturnPart
 
 logger = logging.getLogger(__name__)
+
+#: Adjacent user-prompt requests that must exist before folding is worth it.
+_MIN_FOLD_REQUESTS = 2
 
 #: A request needs at least this many user prompt parts before a merge is
 #: worth doing — one part is already the shape providers want.
@@ -114,56 +115,6 @@ def _merge_request(message: ModelRequest) -> ModelRequest:
     return replace(message, parts=parts)
 
 
-def _fold_user_into_tool_results(message: ModelRequest) -> ModelRequest:
-    """Append a request's trailing user text to its last tool result.
-
-    A ``user`` turn sitting directly after a tool result violates the
-    strict alternation rule just as two user turns do — and berg produces
-    exactly that shape whenever the memory snapshot or a mid-run steer is
-    enqueued *with* a tool call's results (pydantic-ai delivers enqueued
-    content into the request that carries the call's ``ToolReturnPart``).
-
-    The strict templates render a tool result as one text block, so the
-    user's text rides inside it: the content survives verbatim and the
-    shape becomes valid. This is the same trade pydantic-ai itself makes
-    for a file a tool result carries (``See file {id}`` plus the file on
-    the same channel), chosen here for the same reason - the wire format
-    has nowhere else to put it.
-
-    :param message: A request holding tool results and user text.
-    :return: A normalized copy, or the same object when nothing changed.
-    """
-    prompts = [
-        text
-        for part in message.parts
-        if isinstance(part, UserPromptPart)
-        and (text := _prompt_text(part)) is not None
-    ]
-    returns = [
-        index
-        for index, part in enumerate(message.parts)
-        if isinstance(part, ToolReturnPart) and isinstance(part.content, str)
-    ]
-    if not prompts or not returns:
-        return message
-    carried = "\n\n".join(prompts)
-    target = returns[-1]
-    parts = list(message.parts)
-    original = parts[target]
-    parts[target] = replace(
-        original, content=f"{original.content}\n\n{carried}"
-    )
-    # The user turn itself goes: its text now travels with the result.
-    parts = [
-        part
-        for part in parts
-        if not (
-            isinstance(part, UserPromptPart) and _prompt_text(part) is not None
-        )
-    ]
-    return replace(message, parts=parts)
-
-
 def _merge_adjacent(messages: list[ModelMessage]) -> list[ModelMessage]:
     """Fold an earlier user turn into the request that follows it.
 
@@ -187,73 +138,148 @@ def _merge_adjacent(messages: list[ModelMessage]) -> list[ModelMessage]:
     index = 0
     while index < len(messages):
         current = messages[index]
-        following = messages[index + 1] if index + 1 < len(messages) else None
-        if not (
-            isinstance(current, ModelRequest)
-            and isinstance(following, ModelRequest)
-        ):
+        if not isinstance(current, ModelRequest):
             out.append(current)
             index += 1
             continue
-        carried = [
-            text
-            for part in current.parts
-            if isinstance(part, UserPromptPart)
-            and (text := _prompt_text(part)) is not None
-        ]
-        if not carried:
+
+        # Collect all consecutive ModelRequests that carry a user prompt
+        carried: list[str] = []
+        lookahead = index
+        while lookahead < len(messages):
+            cand = messages[lookahead]
+            if not isinstance(cand, ModelRequest):
+                break
+            texts = [
+                text
+                for part in cand.parts
+                if isinstance(part, UserPromptPart)
+                and (text := _prompt_text(part)) is not None
+            ]
+            if not texts:
+                break
+            carried.extend(texts)
+            lookahead += 1
+
+        # Fewer than two adjacent user-prompt requests -> nothing to fold
+        if lookahead - index < _MIN_FOLD_REQUESTS:
             out.append(current)
             index += 1
             continue
-        target = [
-            text
-            for part in following.parts
-            if isinstance(part, UserPromptPart)
-            and (text := _prompt_text(part)) is not None
-        ]
-        if not target:
-            # The next request carries no user turn (tool results only):
-            # a lone user turn there is already provider-valid.
-            out.append(current)
-            index += 1
-            continue
+
+        # Keep non-prompt parts (e.g. tool results) on all earlier requests
+        for prev_idx in range(index, lookahead - 1):
+            prev_req = messages[prev_idx]
+            assert isinstance(prev_req, ModelRequest)
+            remaining = [
+                part
+                for part in prev_req.parts
+                if not (
+                    isinstance(part, UserPromptPart)
+                    and _prompt_text(part) is not None
+                )
+            ]
+            if remaining:
+                out.append(replace(prev_req, parts=remaining))
+
+        # Fold all collected text into the final request in the run
+        last_req = messages[lookahead - 1]
+        assert isinstance(last_req, ModelRequest)
         merged_text = "\n\n".join(carried)
         rebuilt: list[Any] = []
         placed = False
-        for part in following.parts:
-            text = (
-                _prompt_text(part) if isinstance(part, UserPromptPart) else None
+        for part in last_req.parts:
+            is_user_text = (
+                isinstance(part, UserPromptPart)
+                and _prompt_text(part) is not None
             )
-            if text is None or placed:
+            if not is_user_text:
                 rebuilt.append(part)
-                continue
-            rebuilt.append(UserPromptPart(content=f"{merged_text}\n\n{text}"))
-            placed = True
-        # ``replace`` on the *later* request keeps the identity the run
-        # stamped on it; the earlier one keeps whatever non-prompt parts
-        # it had (a tool result must stay addressable by its call).
-        remaining = [
-            part
-            for part in current.parts
-            if not (isinstance(part, UserPromptPart) and _prompt_text(part))
+            elif not placed:
+                rebuilt.append(UserPromptPart(content=merged_text))
+                placed = True
+
+        out.append(replace(last_req, parts=rebuilt))
+        index = lookahead
+
+    return out
+
+
+def _split_user_from_tool_results(
+    messages: list[ModelMessage],
+) -> list[ModelMessage]:
+    """Give a steered-in user turn its own message, not a tool result.
+
+    This is the fix for the shape ``_fold_user_into_tool_results`` used to
+    "solve" by APPENDING the user's text to a ``ToolReturnPart``'s content.
+    That made the wire format valid and destroyed the message: the model
+    then read the operator's own words — mid-turn, asking for something —
+    as part of a tool's output. Observed live as the agent answering "this
+    input appears to be a collection of system tool definitions and schemas
+    rather than an actionable request", and as the user's instruction being
+    forgotten so she had to retype it. The content barely travels either:
+    a tool result is DATA, and a model is entitled to treat data as less
+    authoritative than the user turn it was folded into.
+
+    A ``ModelRequest`` may hold tool returns and a user prompt together,
+    and the strict templates render the user text as part of the result
+    block — which is why the fold existed. Splitting instead keeps exactly
+    that content in a request of its own, arriving AFTER the returns: the
+    one shape where a user turn is unambiguously a user turn.
+
+    :param messages: The history as the run holds it.
+    :return: The history with each mixed request split into two.
+    """
+    out: list[ModelMessage] = []
+    for message in messages:
+        if not isinstance(message, ModelRequest):
+            out.append(message)
+            continue
+        prompts = [
+            text
+            for part in message.parts
+            if isinstance(part, UserPromptPart)
+            for text in (_prompt_text(part),)
+            if text is not None
         ]
-        if remaining:
-            out.append(replace(current, parts=remaining))
-        out.append(replace(following, parts=rebuilt))
-        index += 2
+        returns = [
+            part
+            for part in message.parts
+            if type(part) is ToolReturnPart and isinstance(part.content, str)
+        ]
+        if not prompts or not returns:
+            out.append(message)
+            continue
+        # One message for the results, a second for what the user said.
+        carried = "\n\n".join(prompts)
+        first = replace(
+            message,
+            parts=[
+                part
+                for part in message.parts
+                if not (
+                    isinstance(part, UserPromptPart)
+                    and _prompt_text(part) is not None
+                )
+            ],
+        )
+        second = replace(message, parts=[UserPromptPart(content=carried)])
+        out.extend((first, second))
     return out
 
 
 def coalesce_user_turns(messages: list[ModelMessage]) -> list[ModelMessage]:
     """Merge each request's user prompt parts so one turn is one message.
 
+    A user turn that arrives mid-run, alongside a tool call's results, is
+    SPLIT into a message of its own rather than folded into the result —
+    see :func:`_split_user_from_tool_results`. Folding preserved the bytes
+    and lost the turn.
+
     :param messages: The history as the run holds it.
     :return: Normalized history — same content, one user turn per request.
     """
-    merged = [
-        _fold_user_into_tool_results(m) if isinstance(m, ModelRequest) else m
-        for m in messages
-    ]
+    merged = _split_user_from_tool_results(list(messages))
     merged = [
         _merge_request(m) if isinstance(m, ModelRequest) else m for m in merged
     ]
@@ -281,7 +307,7 @@ def build_turn_shape_capability() -> Any | None:
     :return: A ready ``ProcessHistory`` capability, or ``None``.
     """
     try:
-        return ProcessHistory(coalesce_user_turns)
+        return ProcessHistory(coalesce_user_turns, id="chat-process_history")
     except Exception as exc:  # pragma: no cover - import-time failure only
         logger.warning("Turn-shape normalizer unavailable: %s", exc)
         return None

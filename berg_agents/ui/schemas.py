@@ -91,24 +91,6 @@ class ResolvedModel(BaseModel):
     timeout_ms: int | None = None
 
 
-class DelegateModel(BaseModel):
-    """The model delegated sub-agents run on."""
-
-    model: str
-
-
-class SpecialistModels(BaseModel):
-    """Per-specialist model overrides, keyed by agent name.
-
-    A specialist absent from the map has no choice of its own: the
-    delegation default still applies. The map replaces wholesale on
-    save, so the caller always sends the whole set — there is no
-    per-agent endpoint to drift from the collection.
-    """
-
-    models: dict[str, str] = Field(default_factory=dict)
-
-
 class ToolExecuteRequest(BaseModel):
     """Request to execute one tool synchronously.
 
@@ -150,3 +132,32 @@ class SessionRenameRequest(BaseModel):
     """Request to rename a session (explicit user title)."""
 
     title: str
+
+
+class SessionSelectionRequest(BaseModel):
+    """Request to record which agent and per-agent models a session runs under.
+
+    A conversation's choice is the session's own, so the pickers write it
+    here rather than to a process-global file: opening the session again
+    runs what it ran. The model the history already records per message
+    stays the record of what ran; this is the choice.
+
+    "" is the default chat agent, and an empty model clears that agent's
+    row back to the tier default rather than pinning it to the blank.
+    """
+
+    #: Agent id this session runs as. "" is the default chat agent. None
+    #: leaves the recorded agent alone - the record is the truth, so a
+    #: picker that changes only a model must not clear the agent by
+    #: sending an empty half.
+    #:
+    #: Spelled ``active_agent`` to match what ``GET .../agents`` answers:
+    #: one name for one field, in both directions, so the client cannot
+    #: send a key the server ignores and believe it saved.
+    active_agent: str | None = None
+    #: agent id -> model id. An empty value clears that agent's row.
+    agents: dict[str, str] = Field(default_factory=dict)
+    #: Whether other agents may message this session. None leaves the
+    #: recorded consent alone, so a picker that changes only a model must
+    #: not silently re-open or close the session to its peers.
+    discoverable: bool | None = None

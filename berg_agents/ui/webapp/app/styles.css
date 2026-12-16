@@ -46,6 +46,7 @@ body {
 
 body {
   margin: 0;
+  position: relative;
 
   font-family: var(--berg-font-sans), sans-serif;
   font-size: var(--berg-fs-base);
@@ -240,21 +241,11 @@ button:disabled {
 
 /* =================== Provider selector =================== */
 
-.provider-selector {
-  margin-bottom: var(--berg-sp-4);
-}
-
-.provider-select {
-  min-width: min(220px, 40vw);
-  padding: var(--berg-sp-2) var(--berg-sp-3);
-  border: 1px solid var(--berg-border);
-  border-radius: var(--berg-radius);
-
-  font-family: var(--berg-font-sans), sans-serif;
-  font-size: var(--berg-fs-sm);
-
-  background: var(--berg-surface);
-}
+/* Nothing for this control: the Select trigger draws its own frame, and
+   the rules that used to be here drew a SECOND one around it - a border,
+   radius, padding, background and min-width the header's agent picker
+   does not have, so one control in a row of them sat in a different box
+   at a different size. The trigger is the frame. */
 
 /* === Harness Panels === */
 
@@ -402,4 +393,33 @@ button:disabled {
 .input-bar button[data-variant="default"]:hover:not(:disabled),
 .input-bar [data-slot="button"][data-variant="default"]:hover:not(:disabled) {
   opacity: 0.92;
+}
+
+/* =================== Session rail =================== */
+
+/* The sidebar primitive sizes its own container with `h-svh` - the SMALL
+   viewport, which is taller than the window when the browser UI counts
+   against it (measured: 621px container inside a 577px viewport). A rail
+   that tall makes the flex row 44px taller than the window and pushes the
+   message input below the fold. The rail belongs to the app shell's
+   height, not the viewport's. */
+/* The rail belongs to the app shell's height, not the viewport's, and it
+   must resolve against a parent that HAS one - so the wrapper is h-full
+   and the rail is bounded to it with its own internal scroll. Without the
+   bound the 26-session list makes the rail 880px tall inside a 577px
+   window and the message input falls below the fold. */
+[data-slot="sidebar-container"] {
+  height: 100%;
+  max-height: 100%;
+}
+
+/* The rail wrapper, not just the container. The sidebar primitive sets
+   `min-h-svh` on its own wrapper and App passes `min-h-0 flex-1`: two
+   min-heights on one element, and which one wins is generated-CSS order,
+   not intent. When min-h-svh wins the wrapper is >=100svh under the 44px
+   navbar and the message input falls below the fold - the crop this file
+   already fixed for the container, one level up. UNLAYERED so it beats
+   Tailwind's layered utilities deterministically rather than by ordering. */
+[data-slot="sidebar-wrapper"] {
+  min-height: 0;
 }

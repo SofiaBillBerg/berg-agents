@@ -32,8 +32,9 @@
  * lib/backendCatalog, so this hook holds no fetch, no effect and no
  * loading bookkeeping of its own: SWR owns the request, the cache, the
  * deduplication across readers, and the error/empty distinction (a
- * failed read keeps the last good list instead of blanking it). The hook
- * only narrows SWR's `{ data, error }` to the three fields App draws.
+ * failed read keeps the last good list instead of blanking it). The
+ * hook only narrows SWR's `{ data, error }` to the three fields App
+ * draws.
  */
 
 import type { AgentInfo } from "@/harness";
@@ -60,7 +61,8 @@ export interface BackendCatalog {
 }
 
 /**
- * Read the backend's three catalogs, on mount and on the shared cadence.
+ * Read the backend's three catalogs, on mount, on focus, and on an
+ * explicit invalidation.
  *
  * @returns The three catalogs (each empty or null until it loads).
  */

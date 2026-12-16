@@ -21,9 +21,17 @@ set -euo pipefail
 if ! command -v quarto >/dev/null 2>&1; then
   echo "Quarto not found in PATH. Install Quarto." >&2
 else
+  echo "============================================"
+  echo "Building diagrams..."
+  project_utils/run_diagrams.sh
+  echo "============================================"
+  echo "Building API docs..."
+  project_utils/run_apidocs.sh
+  echo "============================================"
   echo "Building Quarto site to _site..."
   quarto render
   echo "Quarto site built to _site"
-  quarto render docs/index.qmd --to gfm --output README.md
-  echo "README.md generated"
+#  quarto render docs/index.qmd --to gfm --output README.md
+#  bash project_utils/render_readme.sh
+#  echo "README.md generated"
 fi

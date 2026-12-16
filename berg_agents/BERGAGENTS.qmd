@@ -66,7 +66,7 @@ pytest  # offline: mocks only, ALLOW_MODEL_REQUESTS=False
 - [API](../docs/API.qmd) - module map
 - [Memory](../docs/MEMORY.qmd) - persistent memory, compaction, recall
 - [Plugin UI](../docs/plugins/PLUGIN-UI.qmd) - runtime plugin UI bridge
-- [Shared-ToDo](../docs/plugins/SHARED-TODO.qmd) - pilot plugin walkthrough
+- [Todos](../docs/TODOS.qmd) - the plan panel and its store
 - [Manifest](../docs/plugins/MANIFEST.qmd) - plugin manifest reference
 - [Contributing](../docs/CONTRIBUTING.qmd) - architecture rules
 - [FAQ](../docs/FAQ.qmd) - troubleshooting

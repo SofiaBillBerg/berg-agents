@@ -6,13 +6,10 @@ format: html
 
 <!-- README.md is generated from index.qmd. Please edit that file -->
 
-```{r}
+```{r, include=FALSE, label="setup"}
 #| include: false
 
-knitr::opts_chunk$set(
-  collapse = TRUE,
-  comment = "#>"
-)
+knitr::opts_chunk$set(collapse = TRUE, comment = "#>")
 ```
 
 <!-- badges: start -->
@@ -26,7 +23,7 @@ knitr::opts_chunk$set(
 
 <!-- badges: end -->
 
-![Berg-Agents Overview](docs/visualizations/svg/packages_berg_agents.svg "Berg Agents overview")
+![Berg-Agents Overview](../docs/visualizations/svg/packages_berg_agents.svg "Berg Agents overview")
 
 ## Quick Start
 
@@ -54,8 +51,10 @@ Full walkthrough: [QUICKSTART](../docs/QUICKSTART.qmd).
   No global provider flag.
   See [CONFIGURATION](../docs/CONFIGURATION.qmd).
 - **Real plugin system** --- discovery, capabilities, generic tool dispatch, and plugin-owned UI bundles.
-  Pilot: shared-todo.
-  See [Shared-ToDo](../docs/plugins/SHARED-TODO.qmd) and [Plugin UI](../docs/plugins/PLUGIN-UI.qmd).
+  See [Plugin UI](../docs/plugins/PLUGIN-UI.qmd).
+- **Todos panel** --- a docked side surface over berg's own plan store (`berg_agents/plans`), compiled into the app and
+  served by `GET /api/plans`.
+  See [Todos](../docs/TODOS.qmd).
 - **Memory that persists** --- a `MEMORY.md` notebook injected every request, tiered compaction, step persistence with
   keyword recall.
   See [MEMORY](../docs/MEMORY.qmd).
@@ -93,7 +92,7 @@ The config directory resolves via `BERG_AGENTS_CONFIG_DIR` â†’ `.berg-config` â†
 
 See [CONFIGURATION](../docs/CONFIGURATION.qmd) for the full reference.
 
-![Berg-Agents Config](docs/visualizations/svg/packages_berg_agents.svg "Berg Agents Config Modules")
+![Berg-Agents Config](../docs/visualizations/svg/packages_berg_agents.svg "Berg Agents Config Modules")
 
 ## Documentation
 
@@ -106,7 +105,6 @@ See [CONFIGURATION](../docs/CONFIGURATION.qmd) for the full reference.
   | [CONFIGURATION](../docs/CONFIGURATION.qmd)       | Provider-centric config, `.env`, and env vars   |
   | [MEMORY](../docs/MEMORY.qmd)                     | Memory, compaction, and persistence             |
   | [PLUGIN-UI](../docs/plugins/PLUGIN-UI.qmd)       | Runtime plugin UI bridge                        |
-  | [SHARED-TODO](../docs/plugins/SHARED-TODO.qmd)   | Plugin pilot walkthrough                        |
   | [MANIFEST](../docs/plugins/MANIFEST.qmd)         | Plugin manifest reference                       |
   | [CHEATSHEET](../docs/CHEATSHEET.qmd)             | Commands, endpoints, and env keys               |
   | [CONTRIBUTING](../docs/CONTRIBUTING.qmd)         | Guidelines for contributing                     |

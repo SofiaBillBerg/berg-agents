@@ -25,16 +25,17 @@ from __future__ import annotations
 
 from typing import Any
 
+from berg_agents.agent_utilities.agent_card import DEFAULT_AGENT
+from berg_agents.providers.registry import provider_for_model
 from berg_agents.ui.schemas import (
     ActiveProvider,
-    DelegateModel,
     ModelTier,
     ProviderInfo,
     ProviderListResponse,
     ResolvedModel,
-    SpecialistModels,
     TierListResponse,
 )
+from berg_agents.ui.selection import write_selection
 from berg_agents.ui.sessions import SessionManager
 from fastapi import APIRouter
 
@@ -89,7 +90,7 @@ def register_provider_routes(
 
     @router.get("/api/tiers")
     async def list_tiers() -> TierListResponse:
-        """List the routing tiers and the models each offers, best first.
+        """List the routing tiers and the models each offers, the best first.
 
         Read from configuration, as ``/api/providers`` is: a tier list is edited
         in ``bergagents.jsonc`` and should be visible without a restart. This is
@@ -116,11 +117,17 @@ def register_provider_routes(
     async def get_active_provider() -> ActiveProvider:
         """Get the currently active provider/model pair.
 
+        The model is the CHAT agent's row: the session's own choice when
+        it has made one, else the project's persisted default. The
+        PROVIDER is read from the config for that model, never from the
+        process-global row - the two disagreed, and a run on a model
+        declared under one block was reported as another, which left the
+        header unable to name a (provider, model) pair at all.
+
         :return: Active provider response.
         """
-        return ActiveProvider(
-            provider=sessions.active_provider, model=sessions.active_model
-        )
+        model = sessions.agent_model(DEFAULT_AGENT)
+        return ActiveProvider(provider=provider_for_model(model), model=model)
 
     @router.get("/api/providers/resolve")
     async def resolve_provider_model(model: str = "") -> ResolvedModel:
@@ -150,9 +157,8 @@ def register_provider_routes(
         :return: The resolved endpoint and wire.
         :raises HTTPException: 404 when the model is not declared anywhere.
         """
-        from fastapi import HTTPException
-
         from berg_agents.providers.registry import resolve_model
+        from fastapi import HTTPException
 
         try:
             resolved = resolve_model(model or None)
@@ -171,7 +177,7 @@ def register_provider_routes(
             base_url=str(resolved.get("base_url", "")),
             # Normalized exactly as ``resolve_model_instance`` normalizes it:
             # a placeholder empty string is not a credential, and sending one
-            # as a bearer yields opaque 401s instead of clean keyless behaviour.
+            # as a bearer yields opaque 401s instead of clean keyless behavior.
             api_key=(
                 raw_key.strip().strip("'\"").strip()
                 if isinstance(raw_key, str)
@@ -193,68 +199,21 @@ def register_provider_routes(
     async def set_active_provider(selection: ActiveProvider) -> ActiveProvider:
         """Switch the active provider/model pair.
 
+        Writes the row of the agent the session is RUNNING AS, not the
+        generalist's. A header pick made while running as `master-agent`
+        used to write `general`'s row - a row nothing read - so the turn
+        read `master-agent`'s untouched row, found no pick, and fell back
+        to the tier default: the choice appeared to reset the moment it
+        was made.
+
         :param selection: Provider/model to activate.
         :return: The activated provider.
         """
         sessions.active_provider = selection.provider
-        sessions.active_model = selection.model
-        return selection
-
-    @router.get("/api/providers/delegate")
-    async def get_delegate_model() -> DelegateModel:
-        """Read the model delegated sub-agents run on.
-
-        Empty means the tier default from configuration is still in charge, so a
-        caller can tell "explicitly set to X" from "not chosen yet".
-
-        :return: The chosen model, or empty when the tier default applies.
-        """
-        return DelegateModel(model=sessions.delegate_model)
-
-    @router.post("/api/providers/delegate")
-    async def set_delegate_model(selection: DelegateModel) -> DelegateModel:
-        """Choose the model delegated sub-agents run on.
-
-        An empty string clears the choice, handing the model back to the tier
-        default. Cleared rather than rejected, because "not chosen" is a real
-        state worth being able to return to.
-
-        :param selection: Model to run delegated sub-agents on.
-        :return: The activated model.
-        """
-        sessions.delegate_model = selection.model.strip()
-        return DelegateModel(model=sessions.delegate_model)
-
-    @router.get("/api/providers/specialists")
-    async def get_specialist_models() -> SpecialistModels:
-        """Read the per-specialist model overrides.
-
-        Absent agents have no choice of their own: the delegation default
-        still applies, exactly as before this existed.
-
-        :return: The overrides, keyed by agent name.
-        """
-        return SpecialistModels(
-            models=getattr(sessions, "specialist_models", {}) or {}
+        row = sessions.active_agent or DEFAULT_AGENT
+        sessions.agent_models[row] = selection.model
+        # Persisted: the choice belongs to the project, not to this process.
+        write_selection(
+            agents={row: selection.model}, root_dir=sessions._harness_root_dir()
         )
-
-    @router.post("/api/providers/specialists")
-    async def set_specialist_models(
-        selection: SpecialistModels,
-    ) -> SpecialistModels:
-        """Choose which model each specialist runs on.
-
-        The map replaces wholesale — there is no per-agent endpoint to
-        drift from the collection — and every value is stripped, so a
-        blank entry clears that specialist back to the default rather
-        than pinning it to the empty string.
-
-        :param selection: The full override map, keyed by agent name.
-        :return: The overrides now in force.
-        """
-        sessions.specialist_models = {
-            agent.strip(): model.strip()
-            for agent, model in (selection.models or {}).items()
-            if agent.strip() and model.strip()
-        }
-        return SpecialistModels(models=sessions.specialist_models)
+        return selection

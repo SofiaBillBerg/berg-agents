@@ -50,20 +50,25 @@ from __future__ import annotations
 import contextlib
 from functools import lru_cache
 import json
-import logging
 import os
 from pathlib import Path
 import re
 from typing import TYPE_CHECKING, Any, get_args, get_origin
 
 from berg_agents.config.jsonc import loads as jsonc_loads
-from berg_agents.config.paths import resolve_config_dir
+from berg_agents.config.paths import project_root, resolve_config_dir
 from dotenv import dotenv_values, load_dotenv
-from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from pydantic_settings.sources import PydanticBaseSettingsSource
 from pydantic_settings.sources.providers.json import JsonConfigSettingsSource
 from pydantic_settings.sources.providers.yaml import YamlConfigSettingsSource
+
+if TYPE_CHECKING:
+    from importlib.abc import Traversable
+#: Project root (parent of the ``berg_agents`` package), where ``.env`` lives.
+# Repo root (parent of the ``berg_agents`` package), where ``.env`` and
+# ``.berg-agents/`` live.
+REPO_ROOT = project_root()
 
 #: Matches ``${env:VAR}`` or ``${VAR}`` placeholders for env substitution.
 _ENV_PLACEHOLDER_RE = re.compile(r"\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)}")
@@ -81,7 +86,7 @@ _ENV_UNSET = _EnvUnset()
 def _load_substitution_env() -> dict[str, str]:
     """Build the env mapping used for ``${env:VAR}`` substitution in config.
 
-    Merges the project ``.env`` (read without mutating :data:`os.environ`)
+    Merges the project ``.env`` (read without mutating :data:`~os.environ`)
     under the current process environment, so explicit environment variables
     win over ``.env`` values - the same precedence pydantic-settings uses.
 
@@ -89,7 +94,7 @@ def _load_substitution_env() -> dict[str, str]:
     """
     dotenv_vars = {
         k: v
-        for k, v in (dotenv_values(PROJECT_ROOT / ".env") or {}).items()
+        for k, v in (dotenv_values(project_root() / ".env") or {}).items()
         if v is not None
     }
     env: dict[str, str] = dict(dotenv_vars)
@@ -142,7 +147,7 @@ def ensure_env_loaded() -> None:
     Reads only the repo-root ``.env`` (the single centralized env
     file); it never overrides a variable the process environment
     already defines, so explicit exports always win. This is the
-    only place that mutates :data:`os.environ` from files - the
+    only place that mutates :data:`~os.environ` from files - the
     settings sources themselves read files without side effects.
 
     Also derives ``OLLAMA_BASE_URL`` from the
@@ -154,7 +159,7 @@ def ensure_env_loaded() -> None:
     Safe to call repeatedly; variables that are already set
     (by the environment or a previous call) are left alone.
     """
-    load_dotenv(PROJECT_ROOT / ".env", override=False)
+    load_dotenv(project_root() / ".env", override=False)
     if "OLLAMA_BASE_URL" not in os.environ:
         scheme = os.environ.get("BERG_AGENT_OLLAMA_SCHEME", "http")
         host = os.environ.get("BERG_AGENT_OLLAMA_HOST", "localhost")
@@ -162,27 +167,17 @@ def ensure_env_loaded() -> None:
         os.environ.setdefault("OLLAMA_BASE_URL", f"{scheme}://{host}:{port}")
 
 
-if TYPE_CHECKING:
-    from importlib.abc import Traversable
-#: Project root (parent of the ``berg_agents`` package), where ``.env`` lives.
-# Repo root (parent of the ``berg_agents`` package), where ``.env`` and
-# ``.berg-agents/`` live.  ``settings.py`` sits at ``berg_agents/config/settings.py``,
-# so the root is three parents up.
-PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
-
 #: The workspace tool inventory, with each tool's EXACT parameter names.
 #
 # One source of truth, referenced by DEFAULT_SYSTEM_PROMPT and by the
 # implementation sub-agent's own instructions. A second copy is how the two
 # drift apart: the chat prompt carried parameter names and the implementer's
 # did not, so a delegated run's tool calls were rejected as unrecognised
-# inputs and the sub-agent stalled and confabulated. Verified against the real
-# signatures in berg_agents/agents/factory.py and the harness's subagent
-# toolset on 2026-11-12 — all nine match.
+# inputs and the sub-agent stalled and confabulated.
 #:
 #: Why the names are in the text at all: a call carrying any other key is
-#: rejected BEFORE the tool runs, so `list_directory(path=...)` fails and
-#: `list_directory(file_path=...)` runs. The model was guessing, and losing.
+#: rejected BEFORE the tool runs, so `ls(file_path=...)` fails and
+#: `ls(path=...)` runs. The model was guessing, and losing.
 #: The tool-inventory section of the base prompt: a heading, a
 #: ``{{tool_inventory}}`` placeholder, and the warning about parameter names.
 #:
@@ -222,15 +217,16 @@ names fail; on failure, continue with a tool from the list above.
 WORKFLOW:
 1. If the request NAMES A FILE, call read_file on it directly - do not list
    the directory first. Listing is for when you do not know the paths.
-2. Call list_directory only when the request names a directory, or when you have
+2. Call ls only when the request names a directory, or when you have
    no exact path to work from. Its default returns the whole workspace root,
    which is far more context than a named file needs.
 3. For writes, call write_file (new file or full replace) or edit_file (one block: old_text -> new_text).
-4. For multistep work: call plan_task(description) first, present the plan
-   briefly, then delegate the plan's steps to the implementer with
-   delegate_task(agent_name, task) once the user agrees. These two come from
-   the delegated-subagent layer rather than the workspace tools above, so their
-   parameter names are given here. Never hand it work the user has not seen.
+4. For multistep work: write the plan with the plan tools (the plan panel the
+   user can see and edit), then delegate its steps to a peer with
+   task(description, subagent_type) - or create one first with
+   create_agent(name, description, instructions). Both park on the user's
+   approval card before a peer starts. Never hand a peer work the user has
+   not seen.
 5. Use the tool results to answer. If a tool returns a "not found" or
    "is a directory" message, follow its guidance instead of retrying blindly.
 EXTERNAL MCP TOOLS (security policy):
@@ -270,11 +266,20 @@ def _annotation_is_complex(annotation: Any) -> bool:
     """
     origin = get_origin(annotation)
     if origin in {list, dict}:
+        # A list/dict, however parameterised — the collection itself is
+        # what makes a raw config string JSON-decodable, so it must be
+        # answered before any recursion into the element types (a
+        # ``list[str] | None`` reached the union branch and asked about
+        # ``str`` instead, so no list field was ever decoded).
         return True
+    try:
+        if origin is None:
+            return issubclass(annotation, (list, dict))
+    except TypeError:  # Not a class (e.g. typing.Any, typing.Union, etc.)
+        pass
+
     if origin is not None:  # Union / Optional wrapper
-        return any(
-            get_origin(arg) in {list, dict} for arg in get_args(annotation)
-        )
+        return any(_annotation_is_complex(arg) for arg in get_args(annotation))
     return False
 
 
@@ -391,7 +396,6 @@ class Settings(BaseSettings):
     See the ``DEFAULT_SYSTEM_PROMPT`` docstring for details on the prompt.
 
     :param auth_token: Bearer token for authentication. Maps to ``BERG_AGENT_AUTH_TOKEN``.
-    :param checkpoint_dir: Directory to store checkpoints. Maps to ``BERG_AGENT_CHECKPOINT_DIR``.
     :param log_level: Logging level. Maps to ``BERG_AGENT_LOG_LEVEL``.
     :param max_execution_time: Maximum execution time in seconds. Maps to ``BERG_AGENT_MAX_EXECUTION_TIME``.
     :param max_iterations: Maximum number of iterations. Maps to ``BERG_AGENT_MAX_ITERATIONS``.
@@ -417,14 +421,14 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(
         env_prefix="BERG_AGENT_",
-        env_file=PROJECT_ROOT / ".env",
+        env_file=project_root() / ".env",
         env_file_encoding="utf-8",
         extra="allow",
         # Config dir resolved by the shared rule (env var →
         # project .berg-agents/ → ~/.berg-agents/), so the app,
         # plugins, and session store all agree on one location.
-        json_file=resolve_config_dir() / "bergagents.jsonc",
-        yaml_file=resolve_config_dir() / "bergagents.yaml",
+        json_file=resolve_config_dir(project_root()) / "bergagents.jsonc",
+        yaml_file=resolve_config_dir(project_root()) / "bergagents.yaml",
         json_file_encoding="utf-8",
         yaml_file_encoding="utf-8",
         case_sensitive=False,
@@ -460,9 +464,8 @@ class Settings(BaseSettings):
         )
 
     #: --- Backend selection --------------------------------------------------
-    #: Which agent backend to use: ``"berg"`` (framework-free
-    #: :class:`~berg_agents.core.loop.BergLoop`).  Maps to
-    #: ``BERG_AGENT_BACKEND``.
+    #: Legacy selector. Its only documented value named the BergLoop
+    #: engine, which is gone; no code reads this field.
     backend: str = "berg"
 
     #: --- Provider selection -------------------------------------------------
@@ -478,15 +481,9 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     max_execution_time: int = 5000
     max_iterations: int = 50
-    root_dir: str = "."
+    root_dir: str = str(project_root()) if project_root() is not None else "."
     system_prompt: str = DEFAULT_SYSTEM_PROMPT
     verbose: bool = True
-
-    #: --- Checkpointer storage path ----------------------------------------
-    #: Absolute or ``~``-relative path where the SqliteSaver writes
-    #: ``agent_state.db``.  The directory is created on startup if it does
-    #: not exist.  Maps to ``BERG_AGENT_CHECKPOINT_DIR``.
-    checkpoint_dir: str = "~/.berg_agents/checkpoints/"
 
     #: --- SSE streaming toggle ----------------------------------------------
     #: When ``False`` the ``/chat/stream`` endpoint returns HTTP 501
@@ -541,21 +538,28 @@ class Settings(BaseSettings):
     #: --- BergAgents skills -------------------------------------------------
     #: Skill source paths (bare paths or ``(path, label)`` tuples) loaded
     #: progressively by the harness from ``SKILL.md`` files.  Paths are
-    #: translated to workspace-virtual form by
-    #: :func:`berg_agents.core.filesystem.resolve_workspace_paths`;
+    #: translated to workspace-virtual form.;
     #: they must live under the mounted workspace.  Maps to
     #: ``BERG_AGENT_SKILLS`` (JSON array of strings or ``[path, label]``
     #: pairs).
     skills: list[str | list[str]] | None = None
 
+    #: --- Withheld skills ---------------------------------------------------
+    #: Skill names the model is not offered, by the name the catalog
+    #: uses (``lat-md``), NOT the old ``skill-<name>`` plugin ids. This
+    #: is the whole toggle: skills are delivered by the harness's Skills
+    #: capability and are not plugins, so there is no Plugins tab entry
+    #: to switch off.
+    #: Maps to ``BERG_AGENT_DISABLED_SKILLS`` (JSON array of strings).
+    disabled_skills: list[str] | None = None
+
     #: --- Web search/fetch backends ------------------------------------------
     #: Ordered backend names tried by the chat agent's web tools (see
     #: :mod:`berg_agents.capabilities.web_backends`). Known names:
-    #: ``"ollama"`` (Ollama search/fetch index, needs ``OLLAMA_API_KEY``),
     #: ``"duckduckgo"`` (in-process search, no key), ``"direct"``
     #: (plain HTTPS fetch, no key). Unknown names are skipped with a
     #: warning. ``None`` (default) means
-    #: ``["ollama", "duckduckgo", "direct"]`` - each capability only
+    #: ``["duckduckgo", "direct"]`` - each capability only
     #: uses the backends supporting its operation. Maps to
     #: ``BERG_AGENT_WEB_SEARCH_BACKENDS`` (JSON array of strings).
     web_search_backends: list[str] | None = None
@@ -565,13 +569,6 @@ class Settings(BaseSettings):
     #: context.  Same workspace-virtual translation rules as *skills*.
     #: Maps to ``BERG_AGENT_MEMORY`` (JSON array of strings).
     memory: list[str] | None = None
-
-    #: --- BergAgents todo list ----------------------------------------------
-    #: When true (default) a
-    #: :class:`` is added to
-    #: the agent so it can maintain a structured ``write_todos`` task list.
-    #: Maps to ``BERG_AGENT_TODOS_ENABLED``.
-    todos_enabled: bool = True
 
     #: --- BergAgents summarization (context offloading) ---------------------
     #: Explicit summarization threshold(s) for the harness's
@@ -648,47 +645,6 @@ class Settings(BaseSettings):
     #: Per-model / per-agent preset selections of toolsets + capabilities.
     #: Maps to ``presets`` in bergagents.jsonc.
     presets: list[dict[str, Any]] | None = None
-
-    @model_validator(mode="after")
-    def _validate_checkpoint_dir(self) -> Settings:
-        """Ensure ``checkpoint_dir`` can be created/accessed on the filesystem.
-
-        Expands ``~`` in the path and attempts to create the directory (and
-        any missing parents) with ``mkdir(parents=True, exist_ok=True)``.  If
-        the operation fails for any reason -- permissions error, read-only
-        filesystem, invalid path -- a WARNING is logged via the module-level
-        logger and the validator returns ``self`` unchanged.  It **never**
-        raises so that the server starts regardless of filesystem issues.
-
-        Relative paths are skipped (with a WARNING) rather than created
-        relative to the current working directory: a bare relative path is
-        ambiguous and must not silently create directories in unexpected
-        locations (e.g. inside a test suite's working directory).
-
-        :returns: ``self`` (the validated :class:`Settings` instance).
-        """
-        # Expand any leading ``~`` to the user's home directory so that
-        # Path.mkdir works correctly on the resolved absolute path.
-        expanded = Path(self.checkpoint_dir).expanduser()
-        # Only create directories for absolute paths.  Relative paths resolve
-        # against the process CWD, which is ambiguous and can pollute
-        # unrelated directories; skip them instead.
-        if not expanded.is_absolute():
-            logging.getLogger(__name__).warning(
-                "checkpoint_dir %r is relative; skipping directory creation",
-                self.checkpoint_dir,
-            )
-            return self
-        try:
-            # Create the directory tree if any part of it is missing.
-            expanded.mkdir(parents=True, exist_ok=True)
-        except Exception as exc:  # ruff: ignore[blind-except] -- intentional broad catch
-            # Log at WARNING rather than raising: a bad path should not
-            # prevent the server from starting (Requirement 6.4).
-            logging.getLogger(__name__).warning(
-                "checkpoint_dir %r is not accessible: %s", str(expanded), exc
-            )
-        return self
 
 
 @lru_cache

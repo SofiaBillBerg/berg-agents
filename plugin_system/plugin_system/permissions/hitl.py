@@ -23,13 +23,11 @@ Integrates with berg_agents approval system when available.
 """
 
 import asyncio
-import logging
-
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
+import logging
 from typing import Any
-
 
 logger = logging.getLogger(__name__)
 
@@ -68,6 +66,7 @@ class HITLManager:
     """
 
     def __init__(self, app: Any = None) -> None:
+        """Initialize HITL manager with optional berg_agents app."""
         self.app = app
         self.requests: dict[str, HITLRequest] = {}
         self.pending: asyncio.Queue[HITLRequest] = asyncio.Queue()
@@ -87,16 +86,14 @@ class HITLManager:
         Auto-approves low-risk actions. For higher risk, integrates with
         berg_agents approval system if available, otherwise queues for manual approval.
 
-        Args:
-            plugin_id: Plugin requesting approval
-            action: Action to perform
-            description: Human-readable description
-            risk_level: Risk level (low, medium, high, critical)
-            context: Additional context
-            timeout: Timeout in seconds
+        :param plugin_id: Plugin requesting approval
+        :param action: Action to perform
+        :param description: Human-readable description
+        :param risk_level: Risk level (low, medium, high, critical)
+        :param context: Additional context
+        :param timeout: Timeout in seconds
 
-        Returns:
-            True if approved, False if denied/timeout
+        :return: True if approved, False if denied/timeout
         """
         # Auto-approve low-risk actions
         if risk_level == "low":

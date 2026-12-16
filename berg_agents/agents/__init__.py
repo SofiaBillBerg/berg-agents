@@ -27,6 +27,9 @@ import bites at module load time.
 
 from __future__ import annotations
 
+# Order: factory first (pre-loads core.interface via core.__init__),
+# then guardian, implementation, planner, curator.
+from berg_agents.agent_utilities.factory import DEFAULT_SYSTEM_PROMPT
 from berg_agents.agents.curator import (
     build_update_plan,
     curate_task,
@@ -34,18 +37,12 @@ from berg_agents.agents.curator import (
     determine_actions,
     should_run_curator,
 )
-
-# Order: factory first (pre-loads core.interface via core.__init__),
-# then guardian, implementation, planner, curator.
-from berg_agents.agents.factory import DEFAULT_SYSTEM_PROMPT
 from berg_agents.agents.guardian import (
     GuardianDecision,
     GuardianDeps,
     assess_risk,
-    build_guardian_agent,
     decide_hitl,
     guard_review,
-    guardian_agent,
 )
 from berg_agents.agents.implementation import (
     EXECUTABLE_TASK_TYPES,
@@ -53,9 +50,7 @@ from berg_agents.agents.implementation import (
     AgentDeps,
     ComplexityLevel,
     PlanStep,
-    build_implementation_agent,
     estimate_confidence,
-    implementation_agent,
     plan_steps_for,
     resolve_implementation_model,
 )
@@ -64,12 +59,10 @@ from berg_agents.agents.planner import (
     PlannerDeps,
     Subtask,
     build_plan,
-    build_planner_agent,
     decompose,
     estimate_complexity,
     order_subtasks,
     plan_depth,
-    planner_agent,
 )
 
 __all__ = [
@@ -85,10 +78,7 @@ __all__ = [
     "PlannerDeps",
     "Subtask",
     "assess_risk",
-    "build_guardian_agent",
-    "build_implementation_agent",
     "build_plan",
-    "build_planner_agent",
     "build_update_plan",
     "curate_task",
     "curation_confidence",
@@ -98,11 +88,8 @@ __all__ = [
     "estimate_complexity",
     "estimate_confidence",
     "guard_review",
-    "guardian_agent",
-    "implementation_agent",
     "order_subtasks",
     "plan_depth",
     "plan_steps_for",
-    "planner_agent",
     "resolve_implementation_model",
     "should_run_curator"]

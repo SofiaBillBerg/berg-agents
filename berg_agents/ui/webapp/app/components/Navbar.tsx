@@ -37,10 +37,8 @@ import { cn } from "@/lib/utils";
 
 /** Navigation items - links to the main pages. */
 const NAV_ITEMS = [
-  { href: "/orchestrator", label: "Orchestrator", icon: "🧠" },
   { href: "/", label: "Chat", icon: "💬" },
   { href: "/agents", label: "Agents", icon: "🤖" },
-  { href: "/specialists", label: "Specialists", icon: "🧬" },
   { href: "/context", label: "Context", icon: "📚" },
   { href: "/history", label: "History", icon: "🕘" },
   { href: "/dev/plugins", label: "Dev", icon: "🧩" }];

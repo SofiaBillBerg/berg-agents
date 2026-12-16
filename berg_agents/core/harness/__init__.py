@@ -1,10 +1,8 @@
-# Berg Agents is a sophisticated multi-agent system built with a modular, extensible architecture.
-# The system follows a harness-based execution model with multiple specialized agents working together.
+# Berg Agents is a sophisticated multi-agent system built with a modular, extensible architecture. The system follows a harness-based execution model with multiple specialized agents working together.
 #
 # Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
 #
 # This program is free software: you can redistribute it and/or modify
-#
 # it under the terms of the GNU Affero General Public License as
 # published by the Free Software Foundation, either version 3 of the
 # License, or (at your option) any later version.
@@ -17,12 +15,9 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://gnu.org/licenses/agpl-3.0.html>.
 
-"""Harness package - re-exports.
+"""Harness package - re-exports :class:`Harness` from ``harness.py``."""
 
-The public surface is :class:`Harness` from the orchestrator module.
-API schema types live in :mod:`berg_agents.ui.schemas`.
-"""
+from berg_agents.core.harness.harness import Harness
+from berg_agents.core.harness.registry import shared_harness
 
-from berg_agents.core.harness.orchestrator import Harness
-
-__all__ = ["Harness"]
+__all__ = ["Harness", "shared_harness"]

@@ -40,6 +40,7 @@ import type { MutableRefObject } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { sanitizeHistory } from "./history";
+import { withPendingApprovals } from "./hitl";
 import {
   forgetStoredSessionId,
   readStoredSessionId,
@@ -54,7 +55,20 @@ export interface UseServerSessionsDeps {
 }
 
 /** The session handle and the four ways it changes. */
+export interface WorkingHistoryInfo {
+  /** A derived model view is stored for this session. */
+  present: boolean;
+  /** Messages the model sees on its next request. */
+  working_messages: number;
+  /** Authoritative recorded messages, never shortened by compaction. */
+  authoritative_messages: number;
+  /** The stored view is shorter than the recorded history. */
+  compacted: boolean;
+}
+
 export interface ServerSessions {
+  /** The derived model view for the open session, when one is stored. */
+  workingHistory: WorkingHistoryInfo | null;
   /** Active server-side session id, or null before one is adopted. */
   sessionId: string | null;
   /** Active session title for the chrome row. */
@@ -69,6 +83,7 @@ export interface ServerSessions {
   restoreMessages: (
     msgs: unknown[],
     sessionId?: string | null,
+    workingHistory?: WorkingHistoryInfo | null,
   ) => Promise<void>;
   /** Replace the transcript with the server's saved copy.
         (The data is returned for callers that need the session record;
@@ -94,6 +109,8 @@ export function useServerSessions(deps: UseServerSessionsDeps): ServerSessions {
   // below always carries the current id.
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [sessionTitle, setSessionTitle] = useState<string | null>(null);
+  const [workingHistory, setWorkingHistory] =
+    useState<WorkingHistoryInfo | null>(null);
 
   // Callbacks that fire outside React's render (Stop, follow, reconnect)
   // need the current session id without re-subscribing on every session
@@ -104,6 +121,7 @@ export function useServerSessions(deps: UseServerSessionsDeps): ServerSessions {
   const adoptSession = useCallback((id: string | null) => {
     sessionIdRef.current = id;
     setSessionId(id);
+    setWorkingHistory(null);
   }, []);
 
   // Restore server-session messages into the live chat.
@@ -115,9 +133,19 @@ export function useServerSessions(deps: UseServerSessionsDeps): ServerSessions {
   // Duplicate message ids (e.g. one request dumped to two UI messages)
   // are suffixed — React keys must be unique and ids are otherwise opaque.
   const restoreMessages = useCallback(
-    async (msgs: unknown[], sessionId?: string | null) => {
+    async (
+      msgs: unknown[],
+      sessionId?: string | null,
+      workingHistory?: WorkingHistoryInfo | null,
+    ) => {
       if (!Array.isArray(msgs)) return;
+      setWorkingHistory(workingHistory ?? null);
       let paused = false;
+      // The server's authoritative list of parked calls, when the run is
+      // live on one. Cards are rebuilt from it: a card the client dropped
+      // - an approval clicked while the resume did not fire - would
+      // otherwise leave the run parked with nothing answerable on screen.
+      let parkedCalls: unknown = null;
       if (sessionId) {
         try {
           const resp = await fetch(
@@ -125,14 +153,45 @@ export function useServerSessions(deps: UseServerSessionsDeps): ServerSessions {
           );
           if (resp.ok) {
             const state = await resp.json();
-            paused = state?.outcome === "paused";
+            // The server answers `live`, `state`, `detail` and a
+            // structured `outcome` — never the string "paused".
+            // Reading `outcome === "paused"` therefore fell through
+            // on EVERY payload, which made `paused` always false,
+            // which made every restore run sanitizeHistory with
+            // preserveLatest=false — and that rewrites a LIVE
+            // approval-requested part into `output-denied`. A turn
+            // parked on the user's approval was being restored
+            // looking DENIED: no card, no way to answer it, and a
+            // decision the user never made shown on screen.
+            // A park is `state: "waiting"` with `live: true`.
+            paused =
+              state?.live === true &&
+              (state?.state === "waiting" || state?.state === "running");
+            // The parked calls themselves, re-presented as cards. The
+            // client derived cards from its own message list alone, so
+            // one removed client-side - an approval clicked while the
+            // resume did not fire - left the run parked with no card
+            // and no way to answer. The server's list is the authority
+            // on what is still waiting.
+            parkedCalls = state?.pending;
           }
         } catch {
           // Status unreachable: fall back to the conservative
           // "no live run" assumption rather than blocking restore.
         }
       }
-      const clean = sanitizeHistory(msgs, paused) as unknown as Array<{
+      // The parked calls are rebuilt BEFORE the sanitizer, not after: with
+      // `paused` false the sanitizer rewrites an approval-requested part
+      // to `output-denied`, which is a terminal state nothing downstream
+      // reopens - so a rebuild applied afterwards can only ever see a
+      // call that already looks decided. Rebuilding first means the
+      // server's authoritative `pending` is what the sanitizer is asked
+      // to preserve.
+      const restored = withPendingApprovals(
+        msgs as UIMessage[],
+        parkedCalls as Parameters<typeof withPendingApprovals>[1],
+      );
+      const clean = sanitizeHistory(restored, paused) as unknown as Array<{
         id?: unknown;
       }>;
       const seen = new Set<string>();
@@ -154,6 +213,22 @@ export function useServerSessions(deps: UseServerSessionsDeps): ServerSessions {
     [apiBase, setUIMessages],
   );
 
+  /**
+   * Whether an error is the backend saying a session does not exist.
+   *
+   * Both places that answer — `/api/sessions/{id}` and the reload
+   * `restoreMessages` does — are 404s carrying an "Unknown session"
+   * detail. A door that leads nowhere is not an exceptional condition:
+   * the id simply names a session that has not been created yet.
+   *
+   * @param error Whatever the fetch rejected with.
+   * @returns True when the session is absent rather than unreachable.
+   */
+  function isMissingSessionError(error: unknown): boolean {
+    const message = error instanceof Error ? error.message : String(error);
+    return /HTTP 404/.test(message) || /Unknown session/i.test(message);
+  }
+
   // Replace the transcript with the server's saved copy of a session.
   // The server owns the conversation, so this is what any client shows
   // once it has stopped following a run: the turn exactly as saved.
@@ -167,6 +242,8 @@ export function useServerSessions(deps: UseServerSessionsDeps): ServerSessions {
       await restoreMessages(
         Array.isArray(data.messages) ? data.messages : [],
         id,
+        (data as { working_history?: WorkingHistoryInfo | null })
+          .working_history ?? null,
       );
       return data;
     },
@@ -180,14 +257,31 @@ export function useServerSessions(deps: UseServerSessionsDeps): ServerSessions {
   // holds for the life of the hook and the restore still happens once.
   const openSession = useCallback(
     async (id: string) => {
-      const data = await reloadSession(id);
+      let data: unknown;
+      try {
+        data = await reloadSession(id);
+      } catch (exc) {
+        // A 404 is not a failure - it is a session that does not exist
+        // YET. `?session=<id>` is a door you can open once, so an
+        // unknown id starts that session rather than throwing: the
+        // throw became an unhandled promise rejection that re-fired on
+        // every reload, with the app silently showing some other
+        // session's transcript underneath.
+        if (!isMissingSessionError(exc)) throw exc;
+        setUIMessages([]);
+        adoptSession(id);
+        setSessionTitle(null);
+        storeSessionId(id);
+        return;
+      }
       adoptSession(id);
-      if (data.session && typeof data.session.title === "string") {
-        setSessionTitle(data.session.title);
+      const record = (data as { session?: { title?: unknown } }).session;
+      if (record && typeof record.title === "string") {
+        setSessionTitle(record.title);
       }
       storeSessionId(id);
     },
-    [reloadSession, adoptSession, setSessionTitle],
+    [reloadSession, adoptSession, setSessionTitle, setUIMessages],
   );
 
   // Start a new server-side session (numbered title from the backend).
@@ -200,6 +294,11 @@ export function useServerSessions(deps: UseServerSessionsDeps): ServerSessions {
     setSessionTitle(typeof data.title === "string" ? data.title : null);
     if (typeof data.id === "string") {
       storeSessionId(data.id);
+    } else {
+      // No session exists until the first message mints one: drop the
+      // stored id, or a reload reopens the conversation this chat
+      // replaced.
+      forgetStoredSessionId();
     }
   }, [apiBase, setUIMessages, adoptSession, setSessionTitle]);
 
@@ -215,6 +314,20 @@ export function useServerSessions(deps: UseServerSessionsDeps): ServerSessions {
     let cancelled = false;
     const restore = async () => {
       try {
+        // The URL's session is the DOOR: when it names one, that session
+        // opens, whatever localStorage holds. It came second to the
+        // stored id, so a link into a conversation landed on whatever
+        // the browser last visited instead - the stored id was adopted,
+        // the param was ignored, and the two effects raced for the
+        // winner. A named session in the address bar is an explicit
+        // request; a stored id is only a fallback.
+        const requested = new URLSearchParams(window.location.search).get(
+          "session",
+        );
+        if (requested) {
+          await openSession(requested);
+          return;
+        }
         const storedId = readStoredSessionId();
         if (storedId) {
           try {
@@ -224,7 +337,12 @@ export function useServerSessions(deps: UseServerSessionsDeps): ServerSessions {
             if (resp.ok && !cancelled) {
               const data = await resp.json();
               if (Array.isArray(data.messages) && data.messages.length > 0) {
-                await restoreMessages(data.messages, storedId);
+                await restoreMessages(
+                  data.messages,
+                  storedId,
+                  (data as { working_history?: WorkingHistoryInfo | null })
+                    .working_history ?? null,
+                );
               }
               adoptSession(storedId);
               if (data.session && typeof data.session.title === "string") {
@@ -276,6 +394,7 @@ export function useServerSessions(deps: UseServerSessionsDeps): ServerSessions {
   }, [apiBase, adoptSession, openSession, restoreMessages]);
 
   return {
+    workingHistory,
     sessionId,
     sessionTitle,
     setSessionTitle,

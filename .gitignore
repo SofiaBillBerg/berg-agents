@@ -1,45 +1,36 @@
 
-/plugin_system/docs/
-/.pycharm_plugin
-**/.venv
-/project_utils/*.zip
-**/*.db
-/notes/base-notes/sofias_notes.md
-/berg_plugins/plugin_dev/
-/.run/
-/project_utils/setup-local-filter.sh
-/project_utils/licence/
-/project_utils/crlf_to_lf.sh
-/decisions/
 
-/tmp/
-/.tmp/
-/notes/*
-**/*errors*.txt
-project_utils/check_config.py
+# MemPalace per-project files (issue #185)
+mempalace.yaml
+entities.json
+
 # editiors
 /.idea/
 /.vscode/
 /.jbeval/
-project_utils/git_config.sh
-project_utils/setup-local-filter.sh
-project_utils/crlf_to_lf.sh
-**/*.bk
-**/*.bak
+/.editorconfig
+
 cspell.json
-/.venv
+/.run/
+/**/*.lock
+
 # R
 /renv/
 **/*.RData
+# rig rvenv start
+# Everything in .rvenv is machine-specific output of `rig proj sync`; it can
+# be deleted and rebuilt at any time. The committed rvenv shim package lives
+# in .rvenvlib instead.
 /.rvenv/
-/.rvenvlib/
+!/.rvenvlib/
+# rig rvenv end
+
 # quarto
 docs/docs_web/
 /.quarto/
 **/*.quarto_ipynb
 /_site/
-/.berg-agents/memory/
-/.berg-agents/.*
+
 # node
 **/node_modules
 **/.pnp
@@ -73,65 +64,85 @@ docs/docs_web/
 # local env files
 **/.env*.local
 **/.env
+**/.envrc
 
 # typescript
 **/*.tsbuildinfo
 **/next-env.d.ts
 
 # python
-.venv/
+**/.venv
 **/*cache*/
 /stubs/
 /apidocs/
 **/**/.ruff*
 **/*egg*/
+
 # testing
 **/coverage
 coverage.lcov
 **/.hypothesis/
-
-
-# code quality
-/.code_quality_outputs/
-
-
-# berg-agents app outputs
-/outputs_from_bergagents
-/suggestions/
-
-# user stuff
-/notes/
-/docs/visualizations/*.mmd
-/work_notes/
 
 # temps and logs
 **/tmp/
 **/*temp/
 **/*.log
 /.logs/
+/.tmp/
+**/*.bk
+**/*.bak
+**/*errors*.txt
+/output-deadcode.txt
+/skylos.json
+/baseline.json
 
+# code quality
+/.code_quality_outputs/
 
-# MemPalace per-project files (issue #185)
-mempalace.yaml
-entities.json
-/berg_agent_outputs/
+# berg-agents app outputs
+/berg_agent_outputs
 
-# rig rvenv start
-# Everything in .rvenv is machine-specific output of `rig proj sync`; it can
-# be deleted and rebuilt at any time. The committed rvenv shim package lives
-# in .rvenvlib instead.
-# rig rvenv end
-/.berg-agents/plugins/
+# project utilities
+project_utils/git_config.sh
+project_utils/setup-local-filter.sh
+project_utils/crlf_to_lf.sh
+/project_utils/setup-local-filter.sh
+/project_utils/licence/
+/project_utils/crlf_to_lf.sh
+/project_utils/check_config.py
+
+# big files
+**/*.zip
+**/*.db
+
+# local drafts and notes
+/plugin_system/docs/
+/suggestions/
+/notes/base-notes/
+/berg_plugins/plugin_dev/
+/notes/
+/work_notes/
 /feat_dev/test_standalone_todos/
-/.berg-agents/active_session
-/.envrc
-/.editorconfig
-/**/*.lock
 /feat_dev
+/scripts/migrate_conversations_to_postgres.py
+/scripts/migrate_outcomes_to_postgres.py
+/scripts/verify.py
+/decisions/
 /examples
-/wgate-test.txt
-/.wf*
-/.berg-agents/workflow*
-/.berg-agents/postgres
-w*.txt
+/agent_specs
+/docker-compose.yml
+/Dockerfile
+/analysis/
+
+# user stuff
+/docs/visualizations/*.mmd
+
 /**/bak
+
+/berg_agents/berg_agents_repo_map.md
+/berg_agents/.repo_map_structure.json
+
+# berg-agents app configurations
+/.berg-agents/**/
+/.berg-agents/.*
+/.berg-agents/active_session

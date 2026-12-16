@@ -3,7 +3,7 @@
     "context7": {
       "enabled": true,
       "headers": {
-        "CONTEXT7_API_KEY": "${CONTEXT7_API_KEY}"
+        "CONTEXT7_API_KEY": "${env:CONTEXT7_API_KEY}"
       },
       "type": "remote",
       "url": "https://mcp.context7.com/mcp"
@@ -17,7 +17,7 @@
       "command": ["npx", "-y", "@modelcontextprotocol/server-github"],
       "enabled": true,
       "environment": {
-        "GITHUB_PERSONAL_ACCESS_TOKEN": "${GITHUB_PERSONAL_ACCESS_TOKEN}"
+        "GITHUB_PERSONAL_ACCESS_TOKEN": "${env:GITHUB_PERSONAL_ACCESS_TOKEN}"
       },
       "type": "local"
     },
@@ -29,25 +29,19 @@
     "memory": {
       "command": ["npx", "-y", "@modelcontextprotocol/server-memory"],
       "enabled": true,
-      "type": "local"
+      "type": "local",
+      "environment": {
+        "MEMORY_FILE_PATH": "/home/sofiabillberg/code-projects/berg-agents/.memory/memory.jsonl"
+      }
     },
-          "next-devtools": {
-            "type": "local",
-                  "enabled": true,
-            "command": [
-              "npx",
-              "-y",
-              "next-devtools-mcp@latest"
-            ]
-          },
-          "heroui-react": {
-            "type": "local",
-                  "enabled": false,
-            "command": [
-              "npx",
-              "-y",
-              "@heroui/react-mcp@latest"
-            ]
-          }
+    "next-devtools": {
+      "type": "local",
+      "enabled": true,
+      "command": [
+        "npx",
+        "-y",
+        "next-devtools-mcp@latest"
+      ]
+    }
   }
 }

@@ -21,24 +21,20 @@
 
 # Sandboxing
 import asyncio
+from enum import StrEnum
 import json
 import logging
 import os
 import sys
-
-from enum import StrEnum
 from typing import Any
 
 from plugin_system.discovery.plugin_registry import PluginError
 from plugin_system.permissions.permissions import Permission, PermissionCategory
 
-
 logger = logging.getLogger(__name__)
 
 
 # Sandbox Levels
-
-
 class SandboxLevel(StrEnum):
     """Plugin sandbox isolation levels."""
 
@@ -49,12 +45,11 @@ class SandboxLevel(StrEnum):
 
 
 # Process Sandbox
-
-
 class ProcessSandbox:
     """Run plugin in isolated process."""
 
     def __init__(self, plugin_id: str, permissions: set[Permission]) -> None:
+        """Initialize process sandbox."""
         self.plugin_id = plugin_id
         self.permissions = permissions
         self.process: asyncio.subprocess.Process | None = None
@@ -88,7 +83,7 @@ class ProcessSandbox:
         # Only include allowed env vars
         for perm in self.permissions:
             if perm.category == PermissionCategory.ENV_READ:
-                for var in perm.scope.get("vars", []):
+                for var in (perm.scope or {}).get("vars", []):
                     if var in os.environ:
                         env[var] = os.environ[var]
 
@@ -100,10 +95,14 @@ class ProcessSandbox:
 
     async def call(self, method: str, args: dict[str, Any]) -> Any:
         """Call plugin method via RPC."""
-        if not self.process:
+        if (
+            not self.process
+            or self.process.stdin is None
+            or self.process.stdout is None
+        ):
             raise RuntimeError("Sandbox not started")
 
-        # Send request
+            # Send request
         request = {"jsonrpc": "2.0", "id": 1, "method": method, "params": args}
 
         self.process.stdin.write(json.dumps(request).encode() + b"\n")
@@ -127,12 +126,11 @@ class ProcessSandbox:
 
 
 # Container Sandbox (Future)
-
-
 class ContainerSandbox:
     """Run plugin in Docker/Podman container."""
 
     def __init__(self, plugin_id: str, permissions: set[Permission]) -> None:
+        """Initialize container sandbox."""
         self.plugin_id = plugin_id
         self.permissions = permissions
         self.container_id: str | None = None
@@ -154,12 +152,13 @@ class ContainerSandbox:
             "512m"]
 
         # Add volume mounts based on permissions
+        # Add volume mounts based on permissions
         for perm in self.permissions:
             if perm.category == PermissionCategory.FILESYSTEM_READ:
-                for path in perm.scope.get("paths", []):
+                for path in (perm.scope or {}).get("paths", []):
                     cmd.extend(["-v", f"{path}:{path}:ro"])
             elif perm.category == PermissionCategory.FILESYSTEM_WRITE:
-                for path in perm.scope.get("paths", []):
+                for path in (perm.scope or {}).get("paths", []):
                     cmd.extend(["-v", f"{path}:{path}:rw"])
 
         cmd.append(image)

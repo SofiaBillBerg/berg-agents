@@ -31,7 +31,8 @@ Background reading:
 | `/mcps` | MCP server status (web) |
 | `/settings` | Settings snapshot (web) |
 | `/harness <task>` or `/task <task>` | Run a task through the harness |
-<|end|> `/clear` | Clear the session's end context |
+| `/reset` | Reset the current session |
+| `/clear` | Clear the session's end context |
 
 TUI-only commands accept free text; anything non-slash becomes a
 generic task.
@@ -70,6 +71,11 @@ the web UI.
 - `POST /api/chat/stream` --- start a streamed chat run
 - `GET  /api/learning-stats` --- learning outcome stats
 
+### Plans (berg's own, not a plugin)
+
+- `GET  /api/plans` --- the project's plan directory
+- `POST /api/plans/tools/{tool_name}` --- run one plan tool against the session the call names (a `sessionId` key in the body, removed before the call)
+
 ### Plugins and sessions
 
 - `GET  /api/plugins` --- plugin inventory + capabilities + UI
@@ -107,10 +113,10 @@ For authoritative, generated docs: open the served FastAPI open API at
 - `BERG_AGENT_ROOT_DIR`: explicit workspace path
 - `BERG_AGENT_MCP_SERVERS`: MCP JSON file path
 - `BERG_AGENT_SKILLS`: JSON array of skill directories (`[[path, label]]`)
-- `BERG_AGENT_PLUGINS`: JSON array of plugin dirs (`./.shared_todo/`)
+- `BERG_AGENT_PLUGINS`: JSON array of plugin dirs (`./berg_plugins/my-plugin/`)
 - `BERG_AGENT_WEB_SEARCH_BACKENDS`: list of backends (`ollama`, `duckduckgo`, `direct`)
 - `BERG_AGENT_MEMORY`: JSON array of always-loaded AGENTS memory files
-- `BERG_AGENT_TODOS_ENABLED`: enable model's write-todos tool
+- `BERG_AGENT_TODOS_ENABLED`: removed --- it was declared in `settings.py` and read by nothing; the chat turn always registers berg's own plan-store tools
 - `BERG_AGENT_SUMMARIZATION_TRIGGER`
 - `BERG_AGENT_SUMMARIZATION_KEEP`
 - `providers`, `defaultModel`, `harness`, `model_routing`, `hitl_rules`,
@@ -130,23 +136,35 @@ For authoritative, generated docs: open the served FastAPI open API at
 ### Per-plugin settings
 
 Plugin config lives at `{config}/.{slug}/config.yaml` (for example
-`{config}/.shared_todo/config.yaml`).
+`{config}/.mcp_github/config.yaml`).
 The slug strips the `berg-plugin-`
-prefix and turns hyphens into underscores (`berg-plugin-shared-todo` →
-`shared_todo`).
+prefix and turns hyphens into underscores (`berg-plugin-mcp-github` →
+`mcp_github`).
 Settings load with manifest schema defaults; adapter
 identity fields persist with `persist=True` so they survive restarts.
+A plugin that declares no `settings_schema` reads none --- a leftover
+`{config}/.shared_todo/` folder is user data, not settings.
 
 ## Plugin identities
 
-  | Plugin id                 | Package                             | Tools                                       | UI                           |
-  | ---                       | ---                                 | ---                                         | ---                          |
-  | `berg-plugin-shared-todo` | `berg_plugins/shared-todo`          | 10 (including the `list_todo_items` helper) | side panel, label "📋 Todos" |
-  | `berg-plugin-skill-*`     | skill dirs from `BERG_AGENT_SKILLS` | deferred (guidance only)                    | none                         |
-  | `berg-plugin-mcp-*`       | servers from `mcp.json`             | contributed by the MCP server               | none (status badge)          |
+  | Plugin id                  | Package                                 | Tools                                                        | UI                           |
+  | ---                        | ---                                     | ---                                                          | ---                          |
+  | *(skills)*                 | skill dirs from `BERG_AGENT_SKILLS_DIR` | deferred (guidance only) via the harness `Skills` capability | none                         |
+  | `berg-plugin-mcp-*`        | servers from `mcp.json`                 | contributed by the MCP server                                | none (status badge)          |
+
+The Todos panel is **not** in this table: it is a native surface
+(`app/surfaces/native.tsx`), declared by `GET /api/plans`.
 
 Plugin bundles are served at `/berg-plugins/<plugin-dir>/...` with
 `Cache-Control: no-cache`, so rebuilds show on next navigation.
+
+Enable/disable (`POST /api/plugins/{id}/enable|disable`) governs a
+plugin's tools, applied per turn.
+The plan store is not plugin state:
+its tools (`create_todo`, `list_todos`, `list_todo_items`, ...) are
+berg's own (`berg_agents/plans`), always registered by the chat turn and
+by delegated runs, and reached at `POST /api/plans/tools/{tool_name}`
+--- see [`plugins/SHARED-TODO.qmd`](plugins/SHARED-TODO.qmd).
 
 ## File and data layout
 
@@ -159,7 +177,8 @@ Plugin bundles are served at `/berg-plugins/<plugin-dir>/...` with
   chat_sessions.db                 # sessions + full conversation JSON
   runs.db                         # step persistence + search
   plugins/                        # persisted per-plugin settings
-  .shared_todo/                    # shared-todo plugin config
+  .shared_todo/                   # leftover config from the plan-store plugin (unread)
+  projects/                       # per-project state; plans at projects/<id>/todos/
   memory/                         # memory runtime
     MEMORY.md                      # auto-injected notebook
     <topic>.md                     # longer per-topic memory files
@@ -186,8 +205,11 @@ Uninstalling a plugin leaves its
 ```bash
 # plugin visibility
 curl -s http://localhost:8001/api/plugins | head
-curl -s http://localhost:8001/berg-plugins/shared-todo/ui/dist/todo-surface.js | head
 curl -s http://localhost:8001/api/tools
+# plan store and the Todos panel's declaration (berg's own, not a plugin)
+curl -s http://localhost:8001/api/plans
+curl -s -X POST http://localhost:8001/api/plans/tools/list_todo_items \
+  -H 'Content-Type: application/json' -d '{}'
 ```
 
 All generated via local codebase + notes; if something changes,

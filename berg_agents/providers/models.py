@@ -29,20 +29,11 @@ model ids, so every string built here always carries the
 Resolution itself is delegated to
 :func:`berg_agents.providers.registry.resolve_model`, which
 remains the only source of truth for which provider owns a
-model id. This module adds no new lookup logic; it only
-formats the already-resolved ``_provider`` + ``model``
+model id. This module formats the already-resolved ``_provider`` + ``model``
 pair into the string form, or builds an explicit
 :class:`~pydantic_ai.models.openai.OpenAIChatModel` from the
 resolved connection options.
 
-By design this module never imports the deleted
-``berg_agents.core.model_router``. Every backend speaks the
-OpenAI Chat Completions wire format (see
-:func:`berg_agents.providers.registry.resolve_model`), so the
-explicit model is always an ``OpenAIChatModel`` pointed at
-the configured ``base_url`` - never a provider-name string
-that would make Pydantic AI guess the backend (and its
-environment variables) from the prefix.
 """
 
 from __future__ import annotations
@@ -51,6 +42,7 @@ from pathlib import Path
 from typing import Any
 
 from berg_agents.providers.registry import resolve_model
+from pydantic_ai.models import Model
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.openai import OpenAIProvider
 
@@ -70,36 +62,33 @@ def resolve_model_string(
     from a global flag, so adding a new OpenAI-compatible
     endpoint needs zero code changes here.
 
-    Args:
-        model_id: Model identifier exactly as declared
+    :param model_id: Model identifier exactly as declared
             under a provider's ``models`` map (for
             example ``"qwen3.5:9b"``). ``None`` (or an
             empty/blank string) selects the first
             declared model as the default.
-        cfg: Optional plain configuration dictionary
+    :param cfg: Optional plain configuration dictionary
             override. Defaults to the app settings when
             ``None``.
 
-    Returns:
-        The Pydantic AI model string in
+    :return: The Pydantic AI model string in
         ``provider:model`` format, for example
         ``"ollama:qwen3.5:9b"``. Never a bare id.
 
-    Raises:
-        TypeError: If *model_id* is neither ``None``
+    :raises TypeError: If *model_id* is neither ``None``
             nor a string, or *cfg* is neither ``None``
             nor a dictionary.
-        KeyError: If *model_id* is not declared in any
+    :raises KeyError: If *model_id* is not declared in any
             provider block, or no models are
             configured at all.
-        ValueError: If the registry resolves to an
+    :raises ValueError: If the registry resolves to an
             empty provider or model name (defensive;
             should be unreachable).
 
     Example:
         >>> resolve_model_string(
-        ...     "qwen3.5:9b", {"providers": {"ollama": {
-        ...         "models": {"qwen3.5:9b": {}}}}}}
+        ...     "qwen3.5:9b",
+        ...     {"providers": {"ollama": {"models": {"qwen3.5:9b": {}}}}},
         ... )
         'ollama:qwen3.5:9b'
     """
@@ -200,9 +189,35 @@ def resolve_model_request_settings(
     return extra
 
 
+def resolve_agent_model(
+    model_id: str | None = None, cfg: dict[str, Any] | None = None
+) -> tuple[Model, dict[str, Any]]:
+    """Resolve a model and its per-model request options together.
+
+    Every agent builder used to call the two resolvers back to back, and
+    every one of them repeated the same two lines plus the same comment
+    about ``extra_body`` being request payload rather than client
+    construction. One call returns both halves, so a builder cannot
+    resolve the model and forget the options - or resolve them from two
+    different ``model_id`` values by accident.
+
+    :param model_id: Model id as declared under a provider's ``models``
+        map, or None/"" for the configured default.
+    :param cfg: Plain configuration override; the global settings when
+        None.
+    :return: ``(model, extra_body)`` - the ready-to-run model and the
+        options that ride the request. ``extra_body`` is empty when the
+        model declares none.
+    """
+    return (
+        resolve_model_instance(model_id, cfg),
+        resolve_model_request_settings(model_id, cfg),
+    )
+
+
 def resolve_model_instance(
     model_id: str | None = None, cfg: dict[str, Any] | None = None
-) -> OpenAIChatModel:
+) -> Model:
     """Build an explicit OpenAI-compatible model from configuration files.
 
     Uses the same resolution as :func:`resolve_model_string`
@@ -223,27 +238,25 @@ def resolve_model_instance(
     converted to seconds once here and applied to the HTTP client of
     either flavor. Without it the provider's own default applies.
 
-    Args:
-        model_id: Model identifier exactly as declared
+    :param model_id: Model identifier exactly as declared
             under a provider's ``models`` map.
             ``None`` (or an empty/blank string) selects
             the first declared model as the default.
-        cfg: Optional plain configuration dictionary
+    :param cfg: Optional plain configuration dictionary
             override. Defaults to the app settings when
             ``None``.
 
-    Returns:
-        An ``OpenAIChatModel`` bound to the resolved
-        endpoint, suitable for ``Agent(...)`` directly.
+    :return: A ``Model`` bound to the resolved endpoint - an
+        ``OpenAIChatModel``, or an ``AnthropicModel`` when the provider
+        block says so - suitable for ``Agent(...)`` directly.
 
-    Raises:
-        TypeError: If *model_id* is neither ``None``
+    :raises TypeError: If *model_id* is neither ``None``
             nor a string, or *cfg* is neither ``None``
             nor a dictionary.
-        KeyError: If *model_id* is not declared in any
+    :raises KeyError: If *model_id* is not declared in any
             provider block, or no models are
             configured at all.
-        ValueError: If the registry resolves to an
+    :raises ValueError: If the registry resolves to an
             empty model name or base URL (defensive;
             should be unreachable).
     """
@@ -261,6 +274,17 @@ def resolve_model_instance(
     # A blank string means "no preference", matching the
     # falsy-means-default contract of resolve_model.
     key = model_id if model_id and model_id.strip() else None
+
+    # The genai-prices snapshot, loaded once at model construction so the
+    # one-time cost never lands on the event loop. pydantic-ai's own cost
+    # accounting, context-window lookup and usage limits all read it, so
+    # loading it here is what makes those work for berg's models too.
+    # ruff: ignore[import-private-name] - the loader is pydantic-ai's own
+    # public-API gap: it exists so a host can warm the snapshot at model
+    # construction, which is exactly what berg does here.
+    from pydantic_ai._genai_prices import preload_pricing_data
+
+    preload_pricing_data()
 
     # Single source of truth, shared with the string form.
     resolved = resolve_model(key, cfg)
@@ -342,12 +366,16 @@ def resolve_model_instance(
             if root.endswith(suffix):
                 root = root[: -len(suffix)] or "/"
                 break
-        return AnthropicModel(  # type: ignore[return-value]
+        model = AnthropicModel(  # type: ignore[return-value]
             name,
             provider=AnthropicProvider(
                 base_url=root, api_key=api_key, http_client=http_client
             ),
         )
+        from berg_agents.providers.pricing import attach
+
+        attach(model, resolved)
+        return model
     if base_url.rstrip("/").endswith("/messages"):
         raise ValueError(
             f"Provider base URL {base_url!r} looks like an Anthropic "
@@ -355,9 +383,13 @@ def resolve_model_instance(
             '"api": "anthropic-messages". Add that option instead of '
             "letting the OpenAI client append /chat/completions to it."
         )
-    return OpenAIChatModel(
+    model = OpenAIChatModel(
         name,
         provider=OpenAIProvider(
             base_url=base_url, api_key=api_key, http_client=http_client
         ),
     )
+    from berg_agents.providers.pricing import attach
+
+    attach(model, resolved)
+    return model

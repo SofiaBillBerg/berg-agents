@@ -34,15 +34,19 @@ from berg_agents.ui.route_handlers.agents import register_agent_routes
 from berg_agents.ui.route_handlers.chat import register_chat_routes
 from berg_agents.ui.route_handlers.compaction import register_compaction_routes
 from berg_agents.ui.route_handlers.context import register_context_routes
+from berg_agents.ui.route_handlers.plans import register_plan_routes
 from berg_agents.ui.route_handlers.plugins import register_plugin_routes
 from berg_agents.ui.route_handlers.providers import register_provider_routes
 from berg_agents.ui.route_handlers.router_stats import (
     register_router_stats_routes,
 )
-from berg_agents.ui.route_handlers.sessions import register_session_routes
+from berg_agents.ui.route_handlers.sessions import (
+    register_coordination_routes,
+    register_session_agent_routes,
+    register_session_routes,
+)
 from berg_agents.ui.route_handlers.tools import register_tool_routes
 from berg_agents.ui.sessions import SessionManager
-from berg_agents.workflow.routes import register_workflow_routes
 from fastapi import APIRouter
 
 logger = logging.getLogger(__name__)
@@ -74,12 +78,11 @@ def create_router(
     register_context_routes(router, sessions=sessions)
     register_router_stats_routes(router, harness=harness)
     register_plugin_routes(router, sessions=sessions)
+    register_plan_routes(router, sessions=sessions)
     register_session_routes(router, sessions=sessions)
+    register_session_agent_routes(router, harness=harness, sessions=sessions)
+    register_coordination_routes(router, sessions=sessions)
     register_tool_routes(router, harness=harness, sessions=sessions)
 
     register_provider_routes(router, sessions, providers)
-    # Mounted last and next to nothing: the workflow host's two surfaces
-    # (the queue intake and the SDK's consumer) are read by the runtime,
-    # not by the chat UI.
-    register_workflow_routes(router, port=web_port)
     return router

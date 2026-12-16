@@ -19,13 +19,11 @@
 
 """Configuration validators for the plugin system."""
 
-import re
-
 # Configuration Validation
 from collections.abc import Callable
 from pathlib import Path
+import re
 from typing import Any
-
 
 # Custom Validators
 
@@ -34,6 +32,7 @@ class ConfigValidator:
     """Custom configuration validators."""
 
     def __init__(self) -> None:
+        """Initialize the validator registry."""
         self.validators: dict[str, Callable] = {}
 
     def register(self, name: str, validator: Callable) -> None:

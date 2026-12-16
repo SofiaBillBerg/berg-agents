@@ -47,9 +47,7 @@ import {
   ASK_USER_TOOL_NAME,
   isQuestionAnswerPayload,
   parseQuestionCall} from "./askUser";
-import { partToolName, delegatedApprovalIds } from "./messageParts";
-
-import { apiFetch } from "@/envConfig";
+import { partToolName } from "./messageParts";
 
 /** One approval card: a tool call the user decides on. */
 export interface PendingApproval {
@@ -64,10 +62,182 @@ export interface PendingApproval {
   decided?: boolean;
   /** User's denial reason, when rejected with one. */
   reason?: string;
-  /** True when the call belongs to a delegated task rather than to this
-        run, so it is answered through the delegation endpoint instead of
-        the resume batch. */
-  delegated?: boolean;
+}
+
+/**
+ * Rebuild approval-requested parts the client lost, from the server's
+ * authoritative `pending`.
+ *
+ * The cards were derived from the client's message list alone, so a card
+ * removed client-side - an approval clicked while the resume did not
+ * fire, a tab reloaded mid-park - was gone for good while the run stayed
+ * parked on it: the run waits on `/api/chat/status`'s `pending`, and
+ * nothing ever put that back on screen. The user saw no card and no way
+ * to answer, on a decision that was still theirs to make.
+ *
+ * The server's list wins: for every pending call that the messages do
+ * not already carry as `approval-requested`, one part is appended to the
+ * last assistant message. A run with nothing pending is untouched.
+ *
+ * @param messages - The restored transcript.
+ * @param pending - `/api/chat/status`'s `pending`, one entry per parked
+ *   call with `tool_call_id`, `tool_name`, `args` and `kind`.
+ * @returns The messages, with the parked calls answerable again.
+ */
+export function withPendingApprovals(
+  messages: readonly UIMessage[],
+  pending: readonly Record<string, unknown>[] | null | undefined,
+): UIMessage[] {
+  if (!Array.isArray(pending) || pending.length === 0) {
+    return messages as UIMessage[];
+  }
+  // The last assistant message, whether or not it still has parts. Two
+  // derivations disagree about scope: `pendingApprovalsFrom` scans every
+  // message, `approvalBatchFrom` reads only the LAST assistant message
+  // and breaks there - even when that one is empty. So a card rebuilt
+  // onto the message that holds the tool call is invisible to the
+  // banner, which is exactly what a journal replay produces: the call
+  // sits in an earlier assistant message behind a trailing empty one.
+  // Rebuild onto the message the banner reads.
+  const target = [...messages]
+    .reverse()
+    .find((m) => m.role === "assistant" && Array.isArray(m.parts));
+  if (!target) return messages as UIMessage[];
+
+  const added: Record<string, unknown>[] = [];
+  // Parent delegation parts a pending peer call replaces: the peer's own
+  // card is the answerable surface, so the parent part leaves with it.
+  const replaced = new Set<string>();
+  // Replacements, keyed by call id, applied immutably when the messages
+  // are rebuilt below.
+  const rewrites = new Map<string, Record<string, unknown>>();
+  for (const call of pending) {
+    if (
+      call.kind === "approval" &&
+      typeof call.parent_tool_call_id === "string" &&
+      call.parent_tool_call_id
+    ) {
+      replaced.add(call.parent_tool_call_id);
+    }
+    const id = typeof call.tool_call_id === "string" ? call.tool_call_id : "";
+    // Only an approval is a card. A question is answered with its
+    // rendered result, and re-presenting it as an approval card would
+    // put an Approve button on something that needs an answer.
+    if (!id || call.kind !== "approval") continue;
+
+    let args: unknown = call.args;
+    // The server sends the arguments as a JSON string; a card reads an
+    // object, and a string leaves it showing a quoted blob.
+    if (typeof args === "string") {
+      try {
+        args = JSON.parse(args);
+      } catch {
+        args = undefined;
+      }
+    }
+
+    // Dedupe by id alone is not enough, and was the bug: the part is
+    // usually ALREADY there, in the state the server last streamed -
+    // `input-available`, a call that has not parked yet. Skipping it by
+    // id left the call exactly as invisible as a missing part, which is
+    // the failure this exists to end. Such a part is PROMOTED to
+    // `approval-requested`, the state a card reads.
+    const existing = target.parts.find(
+      (p) =>
+        typeof p === "object" &&
+        p !== null &&
+        (p as { toolCallId?: unknown }).toolCallId === id,
+    ) as Record<string, unknown> | undefined;
+
+    if (existing) {
+      const state = existing.state;
+      // A decided or completed call is not re-opened: the server would
+      // not list it as pending, so this guards a stale payload rather
+      // than a real case.
+      if (state === "approval-responded") continue;
+      if (String(state).startsWith("output-")) continue;
+      // The state is only half of what a card reads. A journal replay
+      // yields the call in the right state with NO `approval` object,
+      // because the approval identity is the client's, not the journal's
+      // - and both derivations skip a part without `approval.id`. So the
+      // id is backfilled whether or not the state needed promoting.
+      const needsState = state !== "approval-requested";
+      const hasId =
+        typeof (existing.approval as { id?: unknown } | undefined)?.id ===
+        "string";
+      const needsInput = existing.input == null && args != null;
+      if (!needsState && hasId && !needsInput) continue;
+      // REPLACED, never mutated: the SDK freezes the messages it hands
+      // out, and writing to a frozen part throws in strict mode - which
+      // the caller's catch then swallows, leaving the card exactly as
+      // missing as it was before.
+      rewrites.set(id, {
+        ...existing,
+        ...(needsState ? { state: "approval-requested" } : {}),
+        ...(hasId ? {} : { approval: { id } }),
+        ...(needsInput ? { input: args } : {})});
+      continue;
+    }
+
+    const name =
+      typeof call.tool_name === "string" && call.tool_name
+        ? call.tool_name
+        : "tool";
+    // No toolName field: the name rides in the type, and the server's
+    // part models forbid it beside the type - carrying it made the
+    // resume body unparseable and the answer was dropped.
+    added.push({
+      type: `tool-${name}`,
+      toolCallId: id,
+      state: "approval-requested",
+      approval: { id },
+      input: args});
+  }
+
+  const replacedPresent = messages.some((m) =>
+    (m.parts ?? []).some(
+      (p) =>
+        typeof p === "object" &&
+        p !== null &&
+        replaced.has(String((p as { toolCallId?: unknown }).toolCallId ?? "")),
+    ),
+  );
+  const parts = (
+    rewrites.size > 0
+      ? target.parts.map((p) => {
+          const callId = (p as { toolCallId?: unknown }).toolCallId;
+          const rewrite =
+            typeof callId === "string" ? rewrites.get(callId) : undefined;
+          return (rewrite ?? p) as unknown as UIMessage["parts"][number];
+        })
+      : [...target.parts, ...added]
+  ).filter(
+    (p) =>
+      !replaced.has(String((p as { toolCallId?: unknown }).toolCallId ?? "")),
+  );
+  if (rewrites.size === 0 && added.length === 0 && !replacedPresent) {
+    return messages as UIMessage[];
+  }
+
+  // The same call MOVES here; it is not copied. A journal replay leaves
+  // the tool part in an earlier assistant message behind a trailing one,
+  // and `approvalBatchFrom` reads only the last - so the card has to be
+  // on that one. Leaving the original in place as well produced two parts
+  // for one call: the answer marked the one the card rendered from, the
+  // other stayed `approval-requested`, `waiting` never reached zero, and
+  // the resume never fired. The user's approve was silently dropped.
+  const moved = new Set([
+    ...[...rewrites.keys()],
+    ...added.map((p) => String(p.toolCallId)),
+    ...replaced]);
+  return messages.map((m) => {
+    if (m === target) return { ...m, parts };
+    if (!Array.isArray(m.parts)) return m;
+    const kept = m.parts.filter(
+      (p) => !moved.has(String((p as { toolCallId?: unknown }).toolCallId)),
+    );
+    return kept.length === m.parts.length ? m : { ...m, parts: kept };
+  }) as UIMessage[];
 }
 
 export function pendingApprovalsFrom(
@@ -102,11 +272,7 @@ export function pendingApprovalsFrom(
         pendingApprovals.push({
           id: approvalId,
           toolName,
-          args,
-          // A delegated task's approvals cannot be answered
-          // through the run's resume batch, so they are told
-          // apart here from the bracket the relay already scans.
-          delegated: delegatedApprovalIds(msg).has(approvalId)});
+          args});
       }
     }
   }
@@ -164,13 +330,6 @@ export function approvalBatchFrom(
       const decided = p.state === "approval-responded";
       const reason =
         typeof approval?.reason === "string" ? approval.reason : undefined;
-      if (delegatedApprovalIds(msg).has(approvalId)) {
-        // A delegated task's write is answered inside its own card,
-        // not in this top-level batch: the run cannot resolve it,
-        // so showing it here would offer a click that does
-        // nothing.
-        continue;
-      }
       if (!approvalBatch.some((a) => a?.id === approvalId)) {
         approvalBatch.push({ id: approvalId, toolName, args, decided, reason });
       }
@@ -314,15 +473,22 @@ export interface HitlResponderDeps {
   }) => Promise<unknown> | unknown;
   /** Replace the messages in place (AI SDK) - the edit/revert channel. */
   setMessages: (updater: (prev: UIMessage[]) => UIMessage[]) => void;
+  /** Deliver an answer when the SDK's in-stream channel cannot.
+
+        ``addToolApprovalResponse`` writes the decision into the NEXT
+        request, so it only survives while a stream is open. After a
+        connection drop the card is still rendered - its parts are still
+        ``approval-requested``, so the click is accepted - but the answer
+        has nowhere to go and the run stays parked forever. This posts
+        the same request body directly; a no-op while a stream is live,
+        where the SDK delivers it for free. */
+  answerDirectly?: () => Promise<void> | void;
 }
 
 /** The six answer actions the UI drives. */
 export interface HitlResponders {
   respondToApproval: (id: string, approved: boolean, reason?: string) => void;
   respondToAllApprovals: (approved: boolean, reason?: string) => Promise<void>;
-  /** Answer a delegated task's gated write. The run's batch cannot, so
-        this is a separate route to the child. */
-  resolveDelegatedApproval: (id: string, approved: boolean) => Promise<void>;
   editApprovalArgs: (id: string, args: unknown) => void;
   revertApproval: (id: string) => void;
   respondToQuestion: (
@@ -344,15 +510,19 @@ export interface HitlResponders {
  * @returns The six responders.
  */
 export function createHitlResponders(deps: HitlResponderDeps): HitlResponders {
-  const { messages, addToolApprovalResponse, addToolOutput, setMessages } =
-    deps;
+  const {
+    messages,
+    addToolApprovalResponse,
+    addToolOutput,
+    setMessages,
+    answerDirectly} = deps;
 
   // Answer ONE approval (per-item stepwise decision). The SDK marks
   // that single part as responded; the resume only fires once EVERY
   // pending part in the paused message is answered (see
   // sendAutomaticallyWhen), so partial decisions never trigger a
   // partial resume — the backend requires a complete answer set.
-  const respondToApproval = (
+  const respondToApproval = async (
     id: string,
     approved: boolean,
     reason?: string,
@@ -364,29 +534,26 @@ export function createHitlResponders(deps: HitlResponderDeps): HitlResponders {
       );
       return;
     }
-    // A delegated task's write is not the run's to answer: the SDK
-    // would throw on an id it does not hold, so it goes to the
-    // endpoint that reaches the child instead. Same decision, one
-    // more door - which is why the two paths sit together here.
-    const delegated = pendingApprovalsFrom(messages).find((a) => a?.id === id);
-    if (delegated?.delegated) {
-      void resolveDelegatedApproval(id, approved);
-      return;
-    }
-    void addToolApprovalResponse({ id, approved, reason });
-  };
-
-  // Answer a delegated task's gated write. Lives in the hook so the
-  // decision travels the one path the run cannot.
-  const resolveDelegatedApproval = async (id: string, approved: boolean) => {
     try {
-      await apiFetch("/api/chat/delegation-approval", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ call_id: id, approved })});
-    } catch (error) {
-      console.warn("[useAISDKChat] delegated approval failed:", error);
+      await addToolApprovalResponse({ id, approved, reason });
+    } catch (err) {
+      // Orphaned id after a drop (see respondToAllApprovals): the direct
+      // POST below is the only door left.
+      console.warn(
+        "[useAISDKChat] SDK approval channel unavailable; answering directly",
+        err,
+      );
     }
+    // Awaiting the SDK's write above matters: the direct body is built
+    // from the live messages, and a read taken before the answer landed
+    // posts the previous render's set. The send itself is unconditional
+    // - the backend keeps a partial batch parked (it waits for the LAST
+    // card), so an extra send costs nothing, while a skipped one can
+    // leave the run parked when the SDK's own resume never fires. The
+    // old `length <= 1` guard did exactly that: it read the message set
+    // bound to the click, so on a batch the final card still saw two
+    // pending parts and sent nothing.
+    await answerDirectly?.();
   };
 
   // Answer EVERY pending approval at once (batch convenience).
@@ -396,9 +563,26 @@ export function createHitlResponders(deps: HitlResponderDeps): HitlResponders {
       .filter(
         (id): id is string => Boolean(id) && approvalResolvableIn(messages, id),
       );
-    for (const id of ids) {
-      await addToolApprovalResponse({ id, approved, reason });
+    try {
+      for (const id of ids) {
+        await addToolApprovalResponse({ id, approved, reason });
+      }
+    } catch (err) {
+      // The SDK no longer holds these ids - a connection drop orphans
+      // them, and it throws on an id it cannot resolve. The in-stream
+      // channel is then dead, so the direct POST below is not a fallback
+      // but the ONLY door left: the run must not stay parked on a card
+      // the user already answered.
+      console.warn(
+        "[useAISDKChat] SDK approval channel unavailable; answering directly",
+        err,
+      );
     }
+    // Every part of the batch is answered, so the resume may fire. The SDK
+    // fires it only through a live stream; with none open the answer goes
+    // out directly, rather than leaving the run parked on a card the user
+    // already answered.
+    await answerDirectly?.();
   };
 
   // Replace a paused call's args before approving (edit). Updates the
@@ -516,9 +700,50 @@ export function createHitlResponders(deps: HitlResponderDeps): HitlResponders {
   return {
     respondToApproval,
     respondToAllApprovals,
-    resolveDelegatedApproval,
     editApprovalArgs,
     revertApproval,
     respondToQuestion,
     declineAllQuestions};
+}
+
+/** Expire approvals the server no longer holds.
+ *
+ * Rewriting an outstanding approval to a terminal state is what keeps a
+ * dead park from masquerading as a live card. Used when the session
+ * demonstrably holds nothing waiting (restored page, stopped turn, 409
+ * from the answer route): the user is done deciding, so every
+ * unanswered approval part becomes an inert ``output-denied`` record,
+ * the same shape a restore produces for a dead run. Answers already
+ * given are left alone.
+ *
+ * @param messages - The messages to rewrite, in place-by-reference.
+ * @returns The input unchanged (same reference) when nothing expired.
+ */
+export function expireStaleApprovals(
+  messages: readonly UIMessage[],
+): UIMessage[] {
+  let changed = false;
+  const next = messages.map((m) => {
+    if (m.role !== "assistant" || !Array.isArray(m.parts)) return m;
+    let touched = false;
+    const parts = (m.parts as unknown as Array<Record<string, unknown>>).map(
+      (p) => {
+        if (typeof p !== "object" || p === null) return p;
+        const state = p.state as string | undefined;
+        if (
+          state !== "approval-requested" &&
+          !(state === "approval-responded" && p.output === undefined)
+        ) {
+          return p;
+        }
+        const { approval: _dropped, ...rest } = p as Record<string, unknown>;
+        touched = true;
+        return { ...rest, state: "output-denied" };
+      },
+    );
+    if (!touched) return m;
+    changed = true;
+    return { ...m, parts } as unknown as UIMessage;
+  });
+  return changed ? next : (messages as UIMessage[]);
 }

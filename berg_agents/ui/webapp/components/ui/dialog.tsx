@@ -48,7 +48,10 @@ function DialogOverlay({
   return (
     <ModalOverlayPrimitive
       className={cn(
-        "fixed inset-0 isolate z-50 bg-black/10 duration-100 data-entering:animate-in data-entering:fade-in-0 data-exiting:animate-out data-exiting:fade-out-0 supports-backdrop-filter:backdrop-blur-xs",
+        // A dim, never a blur: this overlay covers a failing chat turn,
+        // and blurring the whole app made the transcript the user needs
+        // to read the failure against unreadable.
+        "fixed inset-0 isolate z-50 bg-black/10 duration-100 data-entering:animate-in data-entering:fade-in-0 data-exiting:animate-out data-exiting:fade-out-0",
         className,
       )}
       data-slot="dialog-overlay"
@@ -70,9 +73,55 @@ function Dialog({
     className?: string;
     children: React.ReactNode;
     showCloseButton?: boolean;
+    /**
+     * Whether opening this dialog hides the rest of the page from
+     * assistive technology (a true modal). Default true, which is right
+     * for a decision the user MUST answer.
+     *
+     * A NOTICE must pass false. A modal overlay puts aria-hidden on the
+     * whole app, so a header button that still holds focus becomes a
+     * hidden focus target ("Blocked aria-hidden on an element because its
+     * descendant retained focus"), and everything outside - including the
+     * transcript the notice is ABOUT - is unreachable until it is
+     * dismissed. A failure notice has to be readable beside the work that
+     * failed, so it stays non-modal and the page stays live.
+     */
+    trapFocus?: boolean;
   }) {
+  // The overlay is what applies aria-hidden to the page, so the choice
+  // of whether to mount it at all is the choice of modal-ness.
+  const { trapFocus: _unused, ...overlayProps } = props;
+  const isNonModal = props.trapFocus === false;
+  if (isNonModal) {
+    return (
+      <ModalPrimitive
+        className={cn(
+          "fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-4 rounded-xl bg-popover p-4 text-sm text-popover-foreground ring-1 ring-foreground/10 duration-100 outline-none data-entering:animate-in data-entering:fade-in-0 data-entering:zoom-in-95 data-exiting:animate-out data-exiting:fade-out-0 data-exiting:zoom-out-95 sm:max-w-sm",
+          className,
+        )}
+        data-slot="dialog-content"
+      >
+        <DialogPrimitive
+          className="[display:inherit] [gap:inherit] outline-none"
+          data-slot="dialog"
+        >
+          {children}
+          {showCloseButton && (
+            <DialogClose
+              className="absolute top-2 right-2"
+              size="icon-sm"
+              variant="ghost"
+            >
+              <RiCloseLine />
+              <span className="sr-only">Close</span>
+            </DialogClose>
+          )}
+        </DialogPrimitive>
+      </ModalPrimitive>
+    );
+  }
   return (
-    <DialogOverlay isDismissable={isDismissable} {...props}>
+    <DialogOverlay isDismissable={isDismissable} {...overlayProps}>
       <ModalPrimitive
         className={cn(
           "fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-4 rounded-xl bg-popover p-4 text-sm text-popover-foreground ring-1 ring-foreground/10 duration-100 outline-none data-entering:animate-in data-entering:fade-in-0 data-entering:zoom-in-95 data-exiting:animate-out data-exiting:fade-out-0 data-exiting:zoom-out-95 sm:max-w-sm",

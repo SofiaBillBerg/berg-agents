@@ -15,18 +15,12 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://gnu.org/licenses/agpl-3.0.html>.
 
-"""Session compaction endpoint — the ``/compact`` command.
+"""Session compaction report endpoint — the ``/compact`` command.
 
-The client owns history: every turn re-sends the whole transcript, and
-the adapter rebuilds context from the messages it is sent. So a durable
-compaction has to rewrite the *stored* messages, and the client has to
-reload the session afterwards — otherwise the next turn re-sends the long
-version and the compaction is undone.
-
-The strategy is shared with the live path by design
-(:func:`~berg_agents.capabilites.context_capabilities.build_compaction`),
-so the interactive command and automatic compaction can never disagree
-about what compaction means.
+Compaction is applied per model request: each request is sent compacted
+against the model's window, and the recorded conversation keeps the
+originals plus whatever each turn added. This endpoint reports what a
+compaction would reclaim; it never rewrites the stored history.
 """
 
 from __future__ import annotations
@@ -34,8 +28,9 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from berg_agents.agent_utilities.agent_card import DEFAULT_AGENT
+from berg_agents.durable_management import conversation_store
 from berg_agents.providers.models import resolve_model_string
-from berg_agents.ui import session_store
 from berg_agents.ui.schemas import SessionCompactRequest
 from berg_agents.ui.sessions import SessionManager
 from fastapi import APIRouter, HTTPException
@@ -56,24 +51,24 @@ def register_compaction_routes(
     async def compact_session_endpoint(
         session_id: str, request: SessionCompactRequest | None = None
     ) -> dict[str, Any]:
-        """Compact one session's stored history (the /compact command).
+        """Report what compaction would do; the stored history is never rewritten.
 
-        :param session_id: Session to compact.
+        :param session_id: Session to measure.
         :param request: Optional ``focus`` steering the summarizer.
-        :return: Dict with before/after counts and token estimates.
-        :raises HTTPException: 404 for an unknown session, 409 on a
-            write conflict, 502 when the strategy cannot run.
+        :return: Dict with before/would-be-after counts and token estimates.
+        :raises HTTPException: 404 for an unknown session, 502 when the
+            strategy cannot run.
         """
         focus = (request.focus if request is not None else None) or None
-        store = session_store.get_store(sessions._harness_root_dir())
+        store = conversation_store.get_store(sessions._harness_root_dir())
         try:
             # The session tracks a bare model name ("bonsai-2:9b");
             # the summarizer and tokenizer need the provider-qualified
             # form ("ollama:bonsai-2:9b").
-            result = await session_store.compact_session(
+            result = await conversation_store.compact_session(
                 store,
                 session_id,
-                model=resolve_model_string(sessions.active_model),
+                model=resolve_model_string(sessions.agent_model(DEFAULT_AGENT)),
                 focus=focus,
             )
         except LookupError:
@@ -96,8 +91,10 @@ def register_compaction_routes(
             "after": result.get("after", 0),
             "tokens_before": result.get("tokens_before"),
             "tokens_after": result.get("tokens_after"),
+            "persisted": False,
+            "note": result.get("note", ""),
             "summary": (
-                session_store.summary_to_dict(summary)
+                conversation_store.summary_to_dict(summary)
                 if summary is not None
                 else None
             )}

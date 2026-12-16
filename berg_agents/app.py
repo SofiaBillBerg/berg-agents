@@ -41,7 +41,7 @@ import logging
 from typing import Any
 
 from berg_agents.agents.guardian import GuardianDeps
-from berg_agents.core.harness import Harness
+from berg_agents.core.harness import Harness, shared_harness
 
 logger = logging.getLogger(__name__)
 
@@ -182,10 +182,13 @@ class BergAgentsApp:
         :param enable_inference: Whether the default harness may
             call the model synchronously.
         """
-        self.harness = harness or Harness(
-            enable_router_stats=enable_router_stats,
-            enable_inference=enable_inference,
-        )
+        # THE ONE registry, shared with the UI. Building a second one here put
+        # the app's agent list and the chat path's on different objects:
+        # ``register_spec_agents`` registered a user's agent into THIS
+        # one while ``_build_turn_agent`` read ``shared_harness()``, so an
+        # agent the UI offered raised ``KeyError: Unknown agent``. See
+        # ``core/harness/registry.py``.
+        self.harness = harness or shared_harness(enable_inference=True)
 
     @classmethod
     def create(cls, config: dict[str, Any] | None = None) -> BergAgentsApp:
@@ -211,9 +214,18 @@ class BergAgentsApp:
         # 2) Global .berg-agents (bergagents.jsonc via settings) if not set
         _apply_global_settings(opts, config)
 
-        harness = Harness(
-            enable_router_stats=opts.enable_router_stats,
+        # THE ONE registry, shared with the UI. This used to construct its own
+        # `Harness`, which was the second of THREE registries in one
+        # process (this one, `shared_harness()`, and `__init__`'s): the
+        # chat path reads `shared_harness()` while the routes and this
+        # factory read this one, so a user-installed agent registered by
+        # the server's lifespan was visible in the roster and absent to
+        # the builder — `KeyError: Unknown agent 'master-agent'` on a turn
+        # the UI was offering. `create_asgi_app` goes through here, so the
+        # ASGI path and the routes now agree.
+        harness = shared_harness(
             enable_inference=opts.enable_inference,
+            enable_router_stats=opts.enable_router_stats,
             hitl_gates=GuardianDeps(**_guardian_gate_kwargs(opts.hitl_rules)),
             model_cfg=(
                 {"model_routing": opts.model_routing}
@@ -230,18 +242,77 @@ class BergAgentsApp:
             enable_inference=opts.enable_inference,
         )
 
-    def serve(self, host: str = "0.0.0.0", port: int = 8001) -> None:
+    def serve(
+        self,
+        host: str = "0.0.0.0",
+        port: int = 8001,
+        *,
+        debug: bool = False,
+        reload: bool = False,
+        include_dirs: list[str] | None = None,
+        excluded_dirs: list[str] | None = None,
+        log_level: str = "info",
+    ) -> None:
         """Start the FastAPI web server.
 
         :param host: Host to bind to.
         :param port: Port to listen on.
+        :param debug: Enable debug logging/reload.
+        :param reload: Enable Uvicorn auto-reload on file changes.
+        :param include_dirs: Directories to watch when reload is enabled.
+        :param excluded_dirs: Patterns/directories to exclude from reload.
+        :param log_level: Uvicorn log level.
         """
+        import os
+
         from berg_agents.ui.server import create_app
         import uvicorn
 
+        use_reload = bool(reload or debug)
+        effective_log_level = (
+            "debug" if debug and log_level == "info" else log_level
+        )
+
+        if use_reload:
+            # Share the configured port with the child reload worker
+            os.environ["BERG_WEB_PORT"] = str(port)
+            # Cache this instance so get_app() in the same process reuses it
+            if not _app_holder:
+                _app_holder.append(self)
+            logger.info(
+                "Starting BergAgents server on %s:%d (reload=True, dirs=%s, excludes=%s)",
+                host,
+                port,
+                include_dirs or ["."],
+                excluded_dirs or [],
+            )
+            uvicorn.run(
+                "berg_agents.app:create_asgi_app",
+                factory=True,
+                host=host,
+                port=port,
+                reload=True,
+                reload_dirs=include_dirs or None,
+                reload_excludes=excluded_dirs or None,
+                log_level=effective_log_level,
+                # Open streaming connections (SSE) never close on their
+                # own, and uvicorn waits for connections before the
+                # lifespan shutdown runs — without a bound, one open
+                # stream hangs a --reload here forever. Bound the wait:
+                # connections get this long to finish, then tasks are
+                # cancelled and the lifespan shutdown runs, which is
+                # what wakes the stream loops to unsubscribe.
+                timeout_graceful_shutdown=2,
+            )
+            return
+
         logger.info("Starting BergAgents server on %s:%d", host, port)
         uvicorn.run(
-            create_app(self.harness, web_port=port), host=host, port=port
+            create_app(self.harness, web_port=port),
+            host=host,
+            port=port,
+            log_level=effective_log_level,
+            timeout_graceful_shutdown=2,
         )
 
     def execute(
@@ -289,3 +360,13 @@ def get_app() -> BergAgentsApp:
     if not _app_holder:
         _app_holder.append(BergAgentsApp.create())
     return _app_holder[0]
+
+
+def create_asgi_app() -> Any:
+    """Zero-arg ASGI app factory used by ``uvicorn --reload``."""
+    import os
+
+    from berg_agents.ui.server import create_app
+
+    port = int(os.environ.get("BERG_WEB_PORT", "8001"))
+    return create_app(get_app().harness, web_port=port)

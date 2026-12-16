@@ -78,20 +78,20 @@ async def _run_task_tool(
     return ToolExecuteResponse(tool="run_task", output=output)
 
 
-#: The MCP surfaces an agent may use DIRECTLY, without a specialist run.
+#: The MCP surfaces an agent may use DIRECTLY, without an agent run.
 #
-# Sofia's decision (2026-11-16): an advisor that can only read the files is half
+#  an advisor that can only read the files is half
 # an advisor, so the orchestrator can also look things up — documentation, code
-# intelligence, her memory — without delegating. Two ways an MCP server can be
+# intelligence, memory — without delegating. Two ways an MCP server can be
 # listed here:
 #
 # - **autonomous** — every tool from this server may be called directly. That is
 #   berg's existing `READONLY_SERVERS` policy (`codegraph`, `context7`), which is
 #   already the "safe to run without asking" set, plus the two knowledge stores
-#   Sofia chose to open fully (`memory`, `mempalace-light`) — writing to her own
+#   that is chosen to open fully (`memory`, `mempalace-light`) — writing to
 #   memory is not a workspace write, and the file gate was never protecting it.
 # - **reads** — only the named tools may be called. Used for `github`, where
-#   Sofia chose reads-only: searching an issue is a lookup, opening one is not.
+#    searching an issue is a lookup, opening one is not.
 #
 # MCP schemas do not declare which of their tools mutate, so an explicit list is
 # the only honest mechanism — `READONLY_SERVERS` says as much about a whole
@@ -115,7 +115,6 @@ GITHUB_READ_TOOLS: frozenset[str] = frozenset({
     "search_code",
     "search_issues",
     "search_users"})
-
 
 #: How far to unwrap berg's toolset wrappers looking for the MCP client. Two is
 #: what today's stacking needs (prefixed → resilient → MCP toolset); the bound
@@ -258,7 +257,7 @@ async def _execute_mcp_tool(
 
     The route that makes an MCP server reachable outside an agent run — the
     point being that the orchestrator can look things up (documentation, code,
-    her own memory) without starting a specialist for a read. The allowlist is
+    the user's own memory) without starting an agent run for a read. The allowlist is
     enforced HERE, in berg, rather than trusted from the caller: what may run
     unattended is berg's decision, not the client's.
 
@@ -277,7 +276,7 @@ async def _execute_mcp_tool(
             detail=(
                 f"{server}.{tool} is not on the direct-call allowlist. "
                 "Reads that answer the question are; anything that changes "
-                "something belongs in a specialist, behind a gate."
+                "something belongs in an agent run, behind a gate."
             ),
         )
 
@@ -303,7 +302,8 @@ async def _execute_mcp_tool(
                         status_code=404,
                         detail=f"{server} has no tool named {tool!r}",
                     )
-                result = await client.call_tool(tool, args)
+                result = await entered.call_tool(tool, args)
+
                 text = (
                     result
                     if isinstance(result, str)
@@ -323,12 +323,13 @@ async def _execute_mcp_tool(
     )
 
 
-#: The workspace tools this seam serves through the harness's FileSystem
-#: toolset. Read, list, grep (ripgrep), write, edit — the same six the
-#: specialist agents carry, so the route and the agents are one surface.
+#: The workspace tools this seam serves through the console toolset —
+#: the same operations agent runs use
+#: (:class:`~berg_agents.agents.console_gate.BergConsoleCapability`),
+#: so the route and the agents are one surface.
 _SEAM_FILE_TOOLS: frozenset[str] = frozenset({
     "read_file",
-    "list_directory",
+    "ls",
     "grep",
     "write_file",
     "edit_file"})
@@ -338,147 +339,235 @@ _SEAM_FILE_TOOLS: frozenset[str] = frozenset({
 #: definition from the toolset when it runs.
 _SEAM_TOOL_DESCRIPTIONS: dict[str, str] = {
     "read_file": "Read a file from the workspace.",
-    "list_directory": "List a workspace directory.",
+    "ls": "List a workspace directory.",
     "grep": "Search file contents (ripgrep; literal at this seam).",
     "write_file": "Create or overwrite a file.",
     "edit_file": "Replace one block of text inside a file.",
-    "run_command": "Run a shell command in the workspace root."}
+    "execute": "Run a shell command in the workspace root."}
+
+
+class _SeamProfile:
+    """The profile the seam's console capability compiles from."""
+
+    read_only = False
+    allow_shell = True
 
 
 @lru_cache(maxsize=1)
-def _file_toolset() -> Any:
-    """The harness FileSystem toolset, built once and reused.
+def _console_toolset() -> Any:
+    """Berg's console toolset, built once and reused.
 
-    Stateless — every call passes its own LocalWorkspaceBackend, so one
-    instance serves every root. All ten tools are registered (reads,
-    writes, edits, searches, listings) so the seam is not a subset that
-    later has to grow; which ones the route serves is
-    :data:`_SEAM_FILE_TOOLS` plus the ``run_command`` bridge.
+    Stateless — every call passes its own workspace (a
+    :class:`~pydantic_ai.workspaces.Workspace` over the resolved root),
+    so one instance serves every root. Which tools the route serves is
+    :data:`_SEAM_FILE_TOOLS` plus ``execute``.
 
-    :return: The toolset, or None when the harness is unavailable.
+    :return: The toolset, or None when it cannot be built.
     """
     try:
-        from pydantic_ai_harness import FileSystem
+        from berg_agents.agents.console_gate import berg_console_capability
 
-        return FileSystem(
-            tools=[
-                "read_file",
-                "write_file",
-                "edit_file",
-                "list_directory",
-                "search_files",
-                "find_files",
-                "create_directory",
-                "file_info",
-                "list_files",
-                "grep"]
-        ).get_toolset()
-    except Exception as exc:  # a missing harness must not 500 the route
-        logger.warning("FileSystem toolset unavailable: %s", exc)
+        return berg_console_capability(_SeamProfile()).get_toolset()
+    except Exception as exc:
+        logger.warning("console toolset unavailable: %s", exc)
         return None
 
 
-def _harness_args(tool: str, args: dict[str, Any]) -> dict[str, Any]:
-    """Map berg's wire names onto the harness tool's parameter names.
+def _seam_workspace(root_dir: str) -> Any:
+    """The run-less workspace over one resolved root.
 
-    The wire contract stays berg's (``file_path``, ``directory``) — the
-    slash palette, the orchestrator's TS tools and the system prompt all
-    speak it — while the harness underneath takes ``path``. This boundary
-    is where the translation lives, in one place.
+    :param root_dir: The workspace root to pin.
+    :return: A ``Workspace`` over a local backend at that root.
+    """
+    from pydantic_ai.workspaces import LocalWorkspaceBackend, Workspace
+
+    return Workspace(LocalWorkspaceBackend(root_dir))
+
+
+def _seam_args(
+    tool: str, args: dict[str, Any], root_dir: str
+) -> dict[str, Any]:
+    """Map seam arguments onto the console tools' parameter names.
+
+    Paths resolve to absolute against the seam's root first — the
+    console tools take absolute paths. ``grep`` stays literal at this
+    seam, as its callers have always been promised. ``edit_file`` keeps
+    the wire's ``old_text``/``new_text`` spellings.
 
     :param tool: The seam tool name.
     :param args: The arguments as the caller sent them.
-    :return: The kwargs for the harness toolset method.
+    :param root_dir: The resolved workspace root.
+    :return: The kwargs for the console tool function.
     """
-    file_path = args.get("file_path", args.get("path"))
+    import pathlib
+
+    from pydantic_ai_backends.capability import TOOL_OPERATIONS
+    from pydantic_ai_backends.permissions import PermissionDeniedError
+
+    root = pathlib.Path(root_dir).expanduser().resolve()
+
+    # The operation this tool addresses, so a refused path names the
+    # operation that refused it rather than a made-up one.
+    operation: Any = TOOL_OPERATIONS.get(tool, "read")
+
+    def absolute(value: Any) -> str:
+        """One caller-supplied path, pinned inside the workspace root.
+
+        Requests reach this seam from a browser, so every path is
+        untrusted: an escape here reads or writes outside the workspace.
+
+        Escaping forms are rejected before a ``Path`` is built from the
+        input — an absolute path (which would make ``root / raw`` discard
+        the root), a Windows drive or UNC root, or parts that climb out.
+        The join is then resolved, which follows a symlink planted inside
+        the root, and the result is checked against the root.
+
+        :param value: The caller's path, any type.
+        :return: The absolute path, inside the root.
+        :raises PermissionDeniedError: When the path escapes the root.
+        """
+        raw = str(value or ".")
+        p_posix = pathlib.PurePosixPath(raw)
+        p_windows = pathlib.PureWindowsPath(raw)
+        if (
+            p_posix.is_absolute()
+            or p_windows.is_absolute()
+            or p_windows.drive
+            or p_windows.root
+            or raw.startswith(("\\\\", "//"))
+            or ".." in pathlib.PurePosixPath(raw.replace("\\", "/")).parts
+        ):
+            raise PermissionDeniedError(operation, raw)
+
+        joined = (root / raw).resolve()
+        if root not in joined.parents and joined != root:
+            raise PermissionDeniedError(operation, raw)
+        return str(joined)
+
     if tool == "read_file":
-        return {"path": file_path}
-    if tool == "list_directory":
-        return {"path": file_path or "."}
+        return {"path": absolute(args.get("file_path", args.get("path")))}
+    if tool == "ls":
+        return {"path": absolute(args.get("file_path", args.get("path")))}
     if tool == "grep":
-        # literal=True: berg's search contract is literal text, and the
-        # callers (TS tool description, prompt) say so. The harness's grep
-        # is ripgrep regex by default, which would reject patterns literal
-        # callers send and accept ones they do not mean.
         return {
             "pattern": args.get("pattern", ""),
-            "path": args.get("directory") or ".",
-            "literal": True}
+            "path": absolute(args.get("directory") or ".")}
     if tool == "write_file":
-        return {"path": file_path, "content": args.get("content", "")}
+        return {
+            "path": absolute(args.get("file_path", args.get("path"))),
+            "content": args.get("content", "")}
+    if tool == "edit_file":
+        return {
+            "path": absolute(args.get("file_path", args.get("path"))),
+            "old_string": args.get("old_text", args.get("old_string", "")),
+            "new_string": args.get("new_text", args.get("new_string", ""))}
     return {
-        "path": file_path,
-        "old_text": args.get("old_text", ""),
-        "new_text": args.get("new_text", "")}
+        "command": str(args.get("command", "")),
+        "timeout": args.get("timeout")}
 
 
-async def _run_file_tool(tool: str, args: dict[str, Any], root_dir: str) -> str:
-    """Run one workspace tool through the harness's FileSystem toolset.
+def _seam_verdict(tool: str, args: dict[str, Any]) -> str:
+    """The compiled policy's verdict for one seam call.
 
-    The out-of-run pattern the harness documents: call the toolset method
-    directly with a workspace backend built from berg's resolved root
-    (``settings.root_dir`` — bergagents.jsonc / BERG_AGENT_ROOT_DIR — via
-    ``SessionManager._harness_root_dir``), never a hardcoded path.
+    :param tool: The seam tool name.
+    :param args: The arguments as the caller sent them.
+    :return: ``"allow"``, ``"ask"`` or ``"deny"``.
+    """
+    from berg_agents.agents.console_gate import TOOL_OPERATIONS
+    from berg_agents.config.permissions import compile_ruleset
+    from pydantic_ai_backends.permissions import PermissionChecker
+
+    operation = TOOL_OPERATIONS.get(tool)
+    if operation is None:
+        return "allow"
+    if operation in {"read", "write", "edit"}:
+        target = str(args.get("path") or args.get("file_path") or "*")
+    elif operation == "execute":
+        target = str(args.get("command", "*"))
+    else:
+        return "allow"
+    return PermissionChecker(ruleset=compile_ruleset()).check_sync(
+        operation, target
+    )
+
+
+async def _run_seam_tool(tool: str, args: dict[str, Any], root_dir: str) -> str:
+    """Run one workspace tool through berg's console toolset.
+
+    The out-of-run shape the console tools support: call the tool
+    function directly with a namespace carrying the run's workspace.
+    Paths inside the tools resolve against that workspace's root, so
+    seam arguments are made absolute first (see :func:`_seam_args`).
+    One policy governs the seam: a "deny" verdict is refused before
+    execution, an "ask" verdict is refused with the approval pointer -
+    this route has no card to park on, and answering happens in a chat
+    turn.
 
     :param tool: The seam tool name.
     :param args: The arguments as the caller sent them.
     :param root_dir: The resolved workspace root.
     :return: The tool's output.
+    :raises RuntimeError: When the console toolset is unavailable.
+    :raises LookupError: For an unknown tool name.
     """
-    from pydantic_ai.workspaces import LocalWorkspaceBackend
+    import types
 
-    toolset = _file_toolset()
+    from pydantic_ai_backends.capability import TOOL_OPERATIONS
+    from pydantic_ai_backends.permissions import PermissionDeniedError
+
+    toolset = _console_toolset()
     if toolset is None:
         raise RuntimeError("workspace tools unavailable")
-    method = getattr(toolset, tool, None)
-    if method is None or not callable(method):
+    entry = toolset.tools.get(tool) if isinstance(toolset.tools, dict) else None
+    if entry is None:
         raise LookupError(f"unknown workspace tool {tool!r}")
-    return str(
-        await method(
-            workspace=LocalWorkspaceBackend(root_dir),
-            **_harness_args(tool, args),
+    cli_args = _seam_args(tool, args, root_dir)
+    verdict = _seam_verdict(tool, cli_args)
+    if verdict == "deny":
+        raise PermissionDeniedError(
+            TOOL_OPERATIONS.get(tool, "execute"),
+            str(cli_args.get("command") or cli_args.get("path") or ""),
         )
+    if verdict == "ask":
+        raise PermissionError(
+            "Approval required: ask in a chat turn, where the approval "
+            "card can park on it."
+        )
+    ctx = types.SimpleNamespace(
+        workspace=_seam_workspace(root_dir), deps=None, last_attempt=None
     )
+    return str(await entry.function(ctx, **cli_args))
 
 
-def _run_command(args: dict[str, Any], root_dir: str) -> ToolExecuteResponse:
-    """Run the one shell tool through berg's shared bridge function.
-
-    The same function the agents' ``WorkspaceToolset`` serves — one shell
-    implementation, not a route copy. The Shell capability (whose
-    ``run_command`` needs a run context) replaces this bridge on both
-    sides when it lands.
+async def _execute_seam(
+    args: dict[str, Any], root_dir: str
+) -> ToolExecuteResponse:
+    """Run the execute tool through the seam's console path.
 
     :param args: The caller's arguments (``command``, optional timeout).
     :param root_dir: The resolved workspace root the command runs in.
     :return: The tool's output, or an error response.
     """
-    from berg_agents.tools.workspace_toolset import run_command_tool
-
     command = str(args.get("command", ""))
     if not command:
         return ToolExecuteResponse(
-            tool="run_command",
+            tool="execute",
             output="Missing 'command': e.g. "
-            '/run_command {"command": "pytest -q"}.',
+            '/execute {"command": "pytest -q"}.',
             status="error",
         )
     try:
-        timeout = int(args.get("timeout", 30))
-    except (TypeError, ValueError):
-        timeout = 30
-    bridge = run_command_tool(root_dir)
-    try:
+        output = await _run_seam_tool("execute", args, root_dir)
+    except PermissionError as exc:
         return ToolExecuteResponse(
-            tool="run_command", output=bridge(command, timeout)
+            tool="execute", output=f"Error: {exc}", status="error"
         )
     except Exception as exc:
-        logger.warning("run_command failed: %s", exc)
+        logger.warning("execute failed: %s", exc)
         return ToolExecuteResponse(
-            tool="run_command",
-            output=f"run_command failed: {exc}",
-            status="error",
+            tool="execute", output=f"execute failed: {exc}", status="error"
         )
+    return ToolExecuteResponse(tool="execute", output=output)
 
 
 def register_tool_routes(
@@ -495,13 +584,13 @@ def register_tool_routes(
     async def list_tools() -> dict[str, Any]:
         """List tools the ``/api/tool/execute`` endpoint can run.
 
-        The workspace file tools (now the harness's FileSystem toolset,
-        served under berg's wire names) plus the ``run_command`` bridge,
-        then the harness entry points. ``plan_task`` / ``implement_task``
-        are marked ``delegated``: they run inside the chat turn as chat
-        tools, so the web UI routes ``/plan`` / ``/implement`` as chat
-        messages instead of executing them directly. MCP *servers* are
-        listed separately - their live tool names need a running session.
+        The workspace tools (berg's console toolset, the same surface
+        agents run) plus the harness entry points. ``plan_task`` /
+        ``implement_task`` are marked ``delegated``: they run inside the
+        chat turn as chat tools, so the web UI routes ``/plan`` /
+        ``/implement`` as chat messages instead of executing them
+        directly. MCP *servers* are listed separately - their live tool
+        names need a running session.
 
         :return: Dict with ``tools`` and ``mcp_servers`` lists.
         """
@@ -514,9 +603,9 @@ def register_tool_routes(
                 "source": "workspace"}
             for name in (
                 "read_file",
-                "list_directory",
+                "ls",
                 "grep",
-                "run_command",
+                "execute",
                 "write_file",
                 "edit_file",
             )
@@ -568,12 +657,11 @@ def register_tool_routes(
     async def execute_tool(request: ToolExecuteRequest) -> ToolExecuteResponse:
         """Execute one tool synchronously and return its output.
 
-        Switches on the tool name: the workspace file tools run through
-        the harness's FileSystem toolset (see :func:`_run_file_tool`),
-        ``run_command`` through berg's one remaining bridge, and
+        Switches on the tool name: the workspace tools run through
+        berg's console toolset (see :func:`_run_seam_tool`), and
         ``run_task`` through the full harness pipeline. This is the
         endpoint the webapp's ``executeTool`` (slash commands like
-        ``/read_file``) and the orchestrator's own read tools call. Tool
+        ``/ls``) and the orchestrator's own read tools call. Tool
         functions return human-readable messages instead of raising, so
         failures arrive as ``status="error"`` output - never tracebacks.
 
@@ -593,32 +681,30 @@ def register_tool_routes(
             return await _run_task_tool(harness, args)
 
         if name in _SEAM_FILE_TOOLS:
-            # The harness's FileSystem toolset, called directly with
-            # berg's resolved root (see _run_file_tool). Containment,
-            # .git/.env protection and ripgrep-backed grep come from the
-            # harness; this route owns only the wire-name translation.
+            # Berg's console toolset, called directly with berg's
+            # resolved root (see _run_seam_tool). The compiled policy
+            # governs deny/ask here as it does in a run.
             try:
-                output = await _run_file_tool(
+                output = await _run_seam_tool(
                     name, args, sessions._harness_root_dir()
                 )
                 return ToolExecuteResponse(tool=name, output=output)
+            except PermissionError as exc:
+                return ToolExecuteResponse(
+                    tool=name, output=f"Error: {exc}", status="error"
+                )
             except Exception as exc:
                 logger.warning("File tool %s failed: %s", name, exc)
                 return ToolExecuteResponse(
                     tool=name, output=f"{name} failed: {exc}", status="error"
                 )
 
-        if name == "run_command":
-            # The ONE shell function berg keeps, shared with the agents'
-            # WorkspaceToolset (see _run_command) — not a second body.
-            return _run_command(args, sessions._harness_root_dir())
+        if name == "execute":
+            return await _execute_seam(args, sessions._harness_root_dir())
 
-            # The specs dict this route used to build is gone with specs.py:
-            # the seam serves the harness toolset plus the one bridge above,
-            # so an unknown name is exactly that.
-            raise HTTPException(
-                status_code=404,
-                detail=f"Unknown tool '{name}'. "
-                f"Available: {', '.join(sorted({*_SEAM_FILE_TOOLS, 'run_command'}))}"
-                ", run_task.",
-            )
+        raise HTTPException(
+            status_code=404,
+            detail=f"Unknown tool '{name}'. "
+            f"Available: {', '.join(sorted({*_SEAM_FILE_TOOLS, 'execute'}))}"
+            ", run_task.",
+        )

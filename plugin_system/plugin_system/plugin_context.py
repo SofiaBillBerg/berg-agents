@@ -22,8 +22,9 @@
 from pathlib import Path
 from typing import Any
 
-from berg_agents import BergAgentsApp, Harness
 from plugin_system.events.event_bus import EventBus
+
+from berg_agents import BergAgentsApp, Harness
 
 
 class PluginContext:
@@ -60,6 +61,7 @@ class PluginContext:
         logger: Any,
         settings: dict[str, Any],
     ) -> None:
+        """Initialize the plugin context."""
         self.plugin_id = plugin_id
         self.plugin_version = plugin_version
         self.plugin_dir = plugin_dir

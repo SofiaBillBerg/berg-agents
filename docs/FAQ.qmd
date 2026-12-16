@@ -145,7 +145,7 @@ export BERG_AGENTS_CONFIG_DIR=$HOME/.berg-agents
 python -m berg_agents --web
 ```
 
-### Shared-ToDo data access and safety
+### Plan data access and safety
 
 - The user-data folder `sharedtodos/` (device-level, at project root)
   is there by design.
@@ -153,6 +153,10 @@ python -m berg_agents --web
   install scripts.
   Manual removal and add tasks at the Markdown level are
   allowed; saving a model's rewrite without explicit intent is wrong.
+- The plan store does not read or write `sharedtodos/`: every plan tool is
+  bound to the project's own plan directory, so that path survives only as
+  an unbound default.
+  Existing files there stay intact.
 - Legacy memory files from the nested-path bug are also left untouched.
 
 ### The TUI or web UI says nothing when a command doesn't exist
@@ -280,10 +284,39 @@ clears on the next normal send success.
 state isn't always instant
 
 Plugin `enabled` is live plugin state; toggles apply on the *next* chat
-turn.
+turn, and only to that plugin's tools.
 If you turned a plugin off and it's still visible to the agent,
 the conversation was started against the old flag or context has not
 renewed itself; scroll to the latest turn or start a new session.
+
+### Why is the Todos panel not in `GET /api/plugins`?
+
+Because it is not a plugin.
+The panel is a component berg ships itself
+(`app/components/TodoSurface.tsx`, registered in `app/surfaces/native.tsx`),
+and the store behind it is berg's own (`berg_agents/plans`).
+`GET /api/plans` reports the panel's `surface` block --- id, label and the
+tool names that refresh it --- and the app renders it from there.
+`GET /api/plugins` lists only installed plugins, which is why it can be
+empty on a fresh checkout while the toolbar still shows 📋 Todos.
+
+### Can a plugin take the plan tools away?
+
+No.
+The plan store's tools (`create_todo`, `list_todos`, ...) are berg's own:
+the chat turn (`berg_agents/ui/route_handlers/chat.py`) and delegated
+runs (`berg_agents/coordination/runs.py`) call
+`berg_agents.plans.plan_tools(root_dir)` directly, so no plugin toggle ---
+and no plugin's manifest --- reaches them.
+
+### Where do the plan files actually live?
+
+Under the project folder in the config dir:
+`{config}/projects/<project-id>/todos/`, one Markdown file per todo.
+A plan is the project's, so every session sees the same list; with no
+project root known it lands in `{config}/todos/`.
+`GET /api/plans` names the directory; `POST /api/plans/tools/{tool}`
+runs one tool against it.
 
 ### Sensitive MCP servers in the UI show as locked
 

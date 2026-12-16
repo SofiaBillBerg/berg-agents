@@ -23,10 +23,9 @@
 
 from __future__ import annotations
 
-import re
-
 from dataclasses import dataclass
 from functools import total_ordering
+import re
 
 
 @total_ordering
@@ -66,6 +65,7 @@ class Version:
         )
 
     def __str__(self) -> str:
+        """Return version string."""
         v = f"{self.major}.{self.minor}.{self.patch}"
         if self.prerelease:
             v += f"-{self.prerelease}"
@@ -101,6 +101,7 @@ class VersionConstraint:
     """Version constraint matcher."""
 
     def __init__(self, constraint_str: str) -> None:
+        """Initialize with constraint string."""
         self.constraint_str = constraint_str
         self.matchers = self._parse(constraint_str)
 

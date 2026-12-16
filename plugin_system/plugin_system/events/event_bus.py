@@ -20,14 +20,12 @@
 """Event bus for plugin communication."""
 
 import asyncio
-import contextlib
-import logging
-
 from collections.abc import Awaitable, Callable
+import contextlib
 from dataclasses import dataclass, field
 from datetime import datetime
+import logging
 from typing import Any
-
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +58,7 @@ class EventBus:
     """Async event bus for plugin communication."""
 
     def __init__(self) -> None:
+        """Initialize the event bus."""
         self._handlers: dict[str, list[EventHandler]] = {}
         self._queue: asyncio.Queue[Event] = asyncio.Queue()
         self._processing_task: asyncio.Task | None = None

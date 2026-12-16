@@ -33,7 +33,7 @@ class _ToolCatalogImpl:
     """Internal tool-routing constants and helpers.
 
     This is the single source for tool routing names and requirements,
-    used by :mod:`berg_agents.core.harness._routing` to decide which
+    used by :mod:`berg_agents.core.harness.routing` to decide which
     tools a given task type needs.
     """
 
@@ -67,8 +67,8 @@ class _ToolCatalogImpl:
         :return: List of tool names (e.g. ``["read_file", "edit_file"]``).
 
         Example::
-
-            >>> result = tools_for(task_type="example_task_type")
+        >>> _ToolCatalogImpl.tools_for(task_type="edit_file")
+        ['read_file', 'edit_file']
         """
         if task_type in cls.TOOL_REQUIREMENTS:
             return list(cls.TOOL_REQUIREMENTS[task_type])

@@ -17,7 +17,7 @@ project:
     - "!.*/*.*"
     - "!notes/*.*"
     - "!apidocs/**/*.*"
-  post-render: # Moved to production profile
+  post-render:
     - "project_utils/render_readme.sh"
 website:
   title: "Berg Agents"
@@ -63,8 +63,8 @@ website:
           href: docs/USAGE.qmd
         - text: "Plugin UI"
           href: docs/plugins/PLUGIN-UI.qmd
-        - text: "Shared-ToDo pilot"
-          href: docs/plugins/SHARED-TODO.qmd
+        - text: "Todos panel"
+          href: docs/TODOS.qmd
         - text: "Manifest reference"
           href: docs/plugins/MANIFEST.qmd
         - text: "Memory & Compaction"
@@ -150,7 +150,7 @@ format:
       - LICENSE
       - docs/styles/logo/favicon.png
       - docs/visualizations/
-#  - apidocs/09
+      - apidocs/
 
 filters:
   - include-code-files

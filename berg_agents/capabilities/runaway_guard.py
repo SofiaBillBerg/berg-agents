@@ -35,13 +35,16 @@ run pauses until the user answers. That cannot be ignored, which is what
 stage one deliberately can.
 
 The count is per session and lives in the session store
-(:func:`berg_agents.ui.session_store.read_guard_progress`), because the agent
-object is rebuilt per request. A message the user sends while the agent is
-working does not reset it; only the agent yielding control does.
+(:func:`berg_agents.durable_management.guard_progress.read`), because the agent
+object is rebuilt per request. The user stepping in resets it: a fresh
+message, a steering note, or a decision on the guard-paused call itself
+clears the stretch, so the next pause needs a whole new stretch of
+unattended work.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 import logging
 from typing import TYPE_CHECKING, Any
 
@@ -49,7 +52,6 @@ from pydantic_ai.capabilities import AbstractCapability
 
 if TYPE_CHECKING:
     from pydantic_ai import ModelRequestContext, RunContext
-    from pydantic_ai.models import ModelRequestContext
     from pydantic_ai.tools import ToolDefinition
 
 logger = logging.getLogger(__name__)
@@ -66,6 +68,7 @@ _CHECK_IN_REMINDER = (
 )
 
 
+@dataclass
 class RunawayGuard(AbstractCapability[Any]):
     """Ask the agent to check in, then force a pause if it does not.
 
@@ -75,11 +78,49 @@ class RunawayGuard(AbstractCapability[Any]):
         capability for this run (there is nowhere to persist the count).
     """
 
-    def __init__(self, *, limit: int, session_id: str | None) -> None:
-        """Store the configured limit and the session to track."""
-        super().__init__()
-        self.limit = max(1, int(limit))
-        self.session_id = session_id
+    limit: int = 0
+    session_id: str | None = None
+    # MARKED kw_only so the BASE class's defaulted metadata fields come
+    # first: a plain `id: str | None = None` here lands after them with a
+    # non-defaulted `limit` before it, which dataclasses refuse outright.
+    id: str | None = field(default=None, kw_only=True)
+
+    def __post_init__(self) -> None:
+        """Clamp the limit, as the constructor used to.
+
+        The dataclass form is what makes this capability declarable in an
+        agent spec (the spec registry requires it), and a dataclass runs
+        no constructor body - so the clamp that made a bad limit safe
+        moves here, where it still runs.
+        """
+        # The durable identity is a plain field on the capability dataclass,
+        # which has no constructor of its own to forward it through.
+        self.limit = max(1, int(self.limit))
+
+    @classmethod
+    def from_spec(
+        cls, limit: int, session_id: str | None = None
+    ) -> RunawayGuard:
+        """Build one from a spec, which can set the LIMIT but not the session.
+
+        A spec declares what an agent SHOULD do; the session it runs in is
+        state the runtime holds, not something a user's file can know. The
+        default ``from_spec`` would have demanded it, so a spec naming
+        ``RunawayGuard`` would have needed a ``session_id`` field nobody
+        could fill honestly.
+
+        The library's own guidance for exactly this case: override
+        ``from_spec`` with the parameters a spec can set and build the
+        rest. Berg passes ``session_id`` at build time as it always did,
+        so declaring the limit in YAML changes the threshold and nothing
+        else about the wiring.
+
+        :param limit: Tool calls before the advisory reminder fires.
+        :param session_id: Session to track; berg supplies this at build
+            time, so a spec leaves it out.
+        :return: The guard, with berg's session bound when it has one.
+        """
+        return cls(limit=limit, session_id=session_id)
 
     async def before_model_request(
         self, ctx: RunContext[Any], request_context: ModelRequestContext
@@ -91,10 +132,10 @@ class RunawayGuard(AbstractCapability[Any]):
         """
         if not self.session_id:
             return request_context
-        from berg_agents.ui import session_store
+        from berg_agents.durable_management import guard_progress
         from pydantic_ai.messages import SystemPromptPart
 
-        count, nudged = session_store.read_guard_progress(self.session_id)
+        count, nudged = await guard_progress.read(self.session_id)
         if nudged or count < self.limit:
             return request_context
         ctx.enqueue(
@@ -109,7 +150,7 @@ class RunawayGuard(AbstractCapability[Any]):
                 metadata={"origin": "berg-agents.runaway-guard.nudge.v1"},
             )
         )
-        session_store.write_guard_progress(
+        await guard_progress.write(
             self.session_id, tool_calls=count, nudged=True
         )
         logger.info(
@@ -138,13 +179,27 @@ class RunawayGuard(AbstractCapability[Any]):
         """
         if not self.session_id:
             return args
-        from berg_agents.ui import session_store
+        from berg_agents.durable_management import guard_progress
+
+        # An approved call executes once - the user's decision on this
+        # exact call ends the unattended stretch. Counting it (and
+        # re-pausing) here would loop one pause per approval click, the
+        # same guard the other approval hooks make.
+        if getattr(ctx, "tool_call_approved", False):
+            try:
+                await guard_progress.reset(self.session_id)
+            except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - the approval still releases the call
+                logger.warning("guard reset on approval skipped: %s", exc)
+            return args
         from pydantic_ai.exceptions import ApprovalRequired
 
-        count, nudged = session_store.read_guard_progress(self.session_id)
-        count += 1
+        # One statement, not read-then-write: two concurrent hooks reading
+        # the same count would both write the same incremented value and
+        # lose one call.
+        count = await guard_progress.bump(self.session_id)
+        nudged = (await guard_progress.read(self.session_id))[1]
         if count >= self.limit * 2:
-            session_store.write_guard_progress(
+            await guard_progress.write(
                 self.session_id, tool_calls=count, nudged=nudged
             )
             logger.warning(
@@ -162,7 +217,7 @@ class RunawayGuard(AbstractCapability[Any]):
                         "the agent must check in before continuing."
                     )}
             )
-        session_store.write_guard_progress(
+        await guard_progress.write(
             self.session_id, tool_calls=count, nudged=nudged
         )
         return args

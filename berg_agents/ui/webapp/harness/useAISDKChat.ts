@@ -36,6 +36,7 @@ import type { PendingQuestion, PendingQuestionAnswer } from "./askUser";
 import type { ChatMessage } from "./messageParts";
 import type { PendingApproval } from "./hitl";
 import type { FailureNotice } from "./recovery";
+import type { WorkingHistoryInfo } from "./sessions";
 
 import { DefaultChatTransport } from "ai";
 import React, { useCallback, useEffect, useRef, useState } from "react";
@@ -50,13 +51,11 @@ import { useServerSessions } from "./sessions";
 import { usePendingSteering } from "./steering";
 import {
   approvalBatchFrom,
+  withPendingApprovals,
   createHitlResponders,
+  expireStaleApprovals,
   pendingApprovalsFrom,
   questionBatchFrom} from "./hitl";
-import {
-  answerDelegatedQuestion,
-  delegationQuestionsFrom,
-  type DelegationQuestion} from "./delegationQuestions";
 import { storeSessionId } from "./sessionIdentity";
 
 import { API_BASE } from "@/envConfig";
@@ -91,6 +90,8 @@ export interface UseAISDKChatReturn {
   pendingSteering: string[];
   /** Replace the live conversation (history restore). */
   restoreMessages: (msgs: unknown[]) => void;
+  /** The derived model view for the open session, when one is stored. */
+  workingHistory: WorkingHistoryInfo | null;
   /** Tool calls currently awaiting user approval. */
   pendingApprovals: PendingApproval[];
   /** Full active approval batch from the last assistant message: pending
@@ -99,8 +100,6 @@ export interface UseAISDKChatReturn {
   approvalBatch: PendingApproval[];
   /** Answer one approval (per-item stepwise decisions). */
   respondToApproval: (id: string, approved: boolean, reason?: string) => void;
-  /** Answer a delegated task's gated write from its own card. */
-  resolveDelegatedApproval: (id: string, approved: boolean) => Promise<void>;
   /** Answer every pending approval at once (batch convenience). */
   respondToAllApprovals: (approved: boolean, reason?: string) => Promise<void>;
   /** Replace a paused call's args (edit before approving). */
@@ -112,10 +111,6 @@ export interface UseAISDKChatReturn {
      badge until the resume fires and the server overwrites their
      outputs with the rendered results). */
   questionBatch: PendingQuestion[];
-  /** A delegated sub-agent's question, waiting for the user. */
-  delegationQuestions: DelegationQuestion[];
-  /** Answer it. Resolves true when the task was still waiting. */
-  answerDelegation: (taskId: string, answer: string) => Promise<boolean>;
   /** Answer one ask_user_question call: its answers, or a decline. */
   respondToQuestion: (
     id: string,
@@ -168,6 +163,15 @@ export function useAISDKChat(): UseAISDKChatReturn {
   const adoptSessionRef = useRef<(id: string | null) => void>(() => {});
   const sessionIdHolderRef = useRef<{ current: string | null }>({
     current: null});
+  // The live protocol messages, readable outside render. `answerDirectly`
+  // posts them when the SDK's own channel cannot (a connection drop), and
+  // it must read the CURRENT set: approving a card awaits the SDK's state
+  // update first, so the render whose closure held the click no longer
+  // has it. It also cannot read this module's `messages` further down,
+  // which is transcript-shaped ({id, role, content, toolCalls} - no
+  // `parts`), and `sanitizeHistory` drops every part-less message: a
+  // closure over that one posted `messages: []` and the run stayed parked.
+  const liveMessagesRef = useRef<UIMessage[]>([]);
 
   const {
     messages: uiMessages,
@@ -253,9 +257,18 @@ export function useAISDKChat(): UseAISDKChatReturn {
     //   wire) and "approval-requested" (a reload's dump marks every
     //   deferred call that way).
     sendAutomaticallyWhen: ({ messages }) => {
-      const last = messages[messages.length - 1] as
-        { role?: unknown; parts?: unknown } | undefined;
-      if (!last || last.role !== "assistant" || !Array.isArray(last.parts)) {
+      // The answered parts sit in the last ASSISTANT message. A steering
+      // message typed while a card is parked comes after it, so reading
+      // only the final message never sees the answers and auto-send
+      // stays false — the same trap the send filter had.
+      const last = [...messages]
+        .reverse()
+        .find(
+          (m) =>
+            (m as { role?: unknown }).role === "assistant" &&
+            Array.isArray((m as { parts?: unknown }).parts),
+        ) as { role?: unknown; parts?: unknown } | undefined;
+      if (!last || !Array.isArray(last.parts)) {
         return false;
       }
       let answered = 0;
@@ -289,6 +302,7 @@ export function useAISDKChat(): UseAISDKChatReturn {
   // changes. Created here because it needs the SDK's message setter;
   // the transport above reaches it through the refs it was given.
   const {
+    workingHistory,
     sessionId,
     sessionTitle,
     setSessionTitle,
@@ -300,6 +314,26 @@ export function useAISDKChat(): UseAISDKChatReturn {
     newServerChat} = useServerSessions({
     apiBase: API_BASE,
     setUIMessages});
+  // A session opened by URL — the standalone door. Every agent's session
+  // is addressable by its id (the durable run's task id), so a link, a
+  // fork or another surface hands the browser straight into one
+  // conversation, and the run watcher below follows a live one.
+  //
+  // The MOUNT case is handled by the restore effect, which reads the param
+  // FIRST and returns — a named session in the address bar is an explicit
+  // request and beats whatever localStorage holds. This effect covers
+  // what changes afterwards: the URL's session CHANGES, tracked in a ref,
+  // so a session switched in-app must not be snapped back to the param
+  // the browser still carries.
+  const sessionParamRef = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    const opened = new URLSearchParams(window.location.search).get("session");
+    if (opened === sessionParamRef.current) return;
+    sessionParamRef.current = opened;
+    if (opened && opened !== sessionId) {
+      void openSession(opened);
+    }
+  }, [openSession, sessionId]);
   // The transport's callbacks reach the session handle through these
   // refs. Written after commit rather than during render (which
   // react-hooks/refs forbids): both values are stable for the hook's
@@ -309,6 +343,58 @@ export function useAISDKChat(): UseAISDKChatReturn {
     adoptSessionRef.current = adoptSession;
     sessionIdHolderRef.current = sessionIdRef;
   }, [adoptSession, sessionIdRef]);
+  // Mirror the SDK's messages for the readers above. Written after commit,
+  // so an answer read after an `await` inside a responder sees the state
+  // that await produced.
+  useEffect(() => {
+    liveMessagesRef.current = uiMessages;
+  }, [uiMessages]);
+
+  // The approval answer posted directly, when the SDK's own channel cannot
+  // carry it. It reads both refs inside the callback body — never during
+  // render, because a click runs it long after — which is what
+  // react-hooks/refs asks for; hoisting it out of the responders' object
+  // literal keeps that visible.
+  const answerDirectly = useCallback(async () => {
+    // No isStreaming guard: after a drop the SDK still reports streaming
+    // until its error surfaces, which is exactly when the answer is
+    // needed. Sending twice is safe - the server answers an already
+    // applied batch with 409, which the client now recognises as the
+    // card-expiry path rather than a failure.
+    const id = sessionIdHolderRef.current.current;
+    if (!id) return;
+    // Strip stale answers the same way the transport does before a send:
+    // only the live last message may carry them. These are the SDK's
+    // protocol messages - the same array `prepareSendMessagesRequest`
+    // sends - because the parts carrying the approval answer live in
+    // them and nowhere else.
+    const body = {
+      id,
+      messages: sanitizeHistory(
+        liveMessagesRef.current as unknown as unknown[],
+        true,
+      ),
+      trigger: "submit-message" as const,
+      sessionId: id};
+    try {
+      const resp = await fetch(`${API_BASE}/api/chat/stream`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body)});
+      if (resp.status === 409) {
+        // The server no longer holds this park (a stop, or the run
+        // ended elsewhere): the card can never be answered, so it
+        // stops offering the buttons instead of looking actionable.
+        console.warn("[useAISDKChat] approval no longer held by the run");
+        setUIMessages((prev) => expireStaleApprovals(prev));
+      }
+    } catch (err) {
+      // The answer did not land. The card stays open and the run stays
+      // parked - nothing is rejected on the user's behalf - so the notice
+      // below explains it rather than the run losing the decision.
+      console.warn("[useAISDKChat] direct approval answer failed", err);
+    }
+  }, [setUIMessages]);
 
   const isStreaming = status === "streaming" || status === "submitted";
 
@@ -327,35 +413,147 @@ export function useAISDKChat(): UseAISDKChatReturn {
   const pendingApprovals = pendingApprovalsFrom(uiMessages);
   const approvalBatch = approvalBatchFrom(uiMessages);
   const questionBatch = questionBatchFrom(uiMessages);
-  // A delegated sub-agent's question. Its own derivation, for the same
-  // reason ask_user's is: the part shape lives in one module and the
-  // responder is built next to the derivation that feeds it.
-  const delegationQuestions = delegationQuestionsFrom(uiMessages);
+  // Converge on the server's truth about what is still parked.
+  //
+  // Every path that rebuilds the message set can drop the
+  // approval-requested part on the floor: the stream replay above all,
+  // which re-reads the journal and yields the call in a pre-park state.
+  // The card the user saw is gone, the run is still waiting on it, and
+  // nothing on screen can answer it - a decision that is still theirs,
+  // invisible. The server's `pending` is the authority, so after any
+  // rebuild the parts are rebuilt from it until they agree.
+  //
+  // Guarded by the derived batch rather than a fetch flag, so a message
+  // set that already carries its cards is never re-set (which would
+  // loop): only a difference from the server's list rewrites it.
+  // The messages are read through a ref, NOT a dependency: depending on
+  // `uiMessages` made the effect re-run - and its cleanup set
+  // `cancelled` - on every render, so the fetch in flight was abandoned
+  // before it could apply anything and the card never came back. A
+  // ref keeps the effect's identity stable while it still reads the
+  // messages the user is looking at.
+  const convergeMessagesRef = useRef<UIMessage[]>(uiMessages);
+  // Written after commit, the way `liveMessagesRef` above is: a ref
+  // assigned during render is what `react-hooks/refs` refuses.
+  useEffect(() => {
+    convergeMessagesRef.current = uiMessages;
+  }, [uiMessages]);
+  const [tabVisible, setTabVisible] = useState(
+    () =>
+      typeof document === "undefined" || document.visibilityState === "visible",
+  );
+  useEffect(() => {
+    const onVisibility = () =>
+      setTabVisible(
+        typeof document === "undefined" ||
+          document.visibilityState === "visible",
+      );
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, []);
+  // A parked card is the one thing worth re-checking without a user
+  // event: the user may answer it in another tab or stop the run, and
+  // this tab would otherwise hold a stale card forever. Only while a
+  // card is actually on screen, and only while the tab is visible;
+  // otherwise nothing polls at all.
+  const hasApprovalCards = approvalBatchFrom(uiMessages).length > 0;
+  useEffect(() => {
+    if (!tabVisible || (!hasApprovalCards && !isStreaming)) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const check = async () => {
+      const id = sessionIdRef.current;
+      if (!id || cancelled) return;
+      try {
+        const resp = await fetch(
+          `${API_BASE}/api/chat/status?session=${encodeURIComponent(id)}`,
+        );
+        if (resp.ok && !cancelled) {
+          const state = (await resp.json()) as {
+            pending?: unknown;
+            state?: unknown;
+          };
+          const pending = Array.isArray(state.pending) ? state.pending : [];
+          // Nothing is parked or executing server-side: any approval card
+          // still in the transcript is a dead decision. Expiring it is the
+          // stopped case users actually hit; a running pass keeps its
+          // answered parts (they are about to execute).
+          if (state.state !== "waiting" && state.state !== "running") {
+            setUIMessages((prev) => expireStaleApprovals(prev));
+          }
+          const messages = convergeMessagesRef.current;
+          // Rebuild on an id mismatch, not a length one: a parked peer's
+          // call replaces its parent's card at the same batch length.
+          const batchIds = new Set(
+            approvalBatchFrom(messages).map((a) => a.id),
+          );
+          const entries = pending as readonly Record<string, unknown>[];
+          const needsRebuild = entries.some((call) => {
+            if (call.kind !== "approval") return false;
+            const parentId = call.parent_tool_call_id;
+            if (typeof parentId === "string" && batchIds.has(parentId)) {
+              return true;
+            }
+            const id = call.tool_call_id;
+            return typeof id === "string" && !batchIds.has(id);
+          });
+          if (pending.length > 0 && needsRebuild) {
+            setUIMessages(
+              withPendingApprovals(
+                messages,
+                pending as Parameters<typeof withPendingApprovals>[1],
+              ),
+            );
+          }
+        }
+      } catch {
+        // Unreachable: the next check tries again rather than leaving
+        // the card missing.
+      }
+    };
+    void check();
+    if (isStreaming) {
+      // 2s while the turn is live: matches how fast the SDK's own
+      // stream advances; cheap and the interesting transitions happen
+      // inside the stream anyway.
+      timer = setInterval(() => void check(), 2000);
+    } else if (hasApprovalCards) {
+      // 5s while parked and idle: cards can go stale from another tab
+      // or the Stop button, but nothing here needs faster.
+      timer = setInterval(() => void check(), 5000);
+    }
+    return () => {
+      cancelled = true;
+      if (timer) clearInterval(timer);
+    };
+  }, [sessionIdRef, setUIMessages, hasApprovalCards, isStreaming, tabVisible]);
   const {
     respondToApproval,
     respondToAllApprovals,
-    resolveDelegatedApproval,
     editApprovalArgs,
     revertApproval,
     respondToQuestion,
-    declineAllQuestions} = createHitlResponders({
+    declineAllQuestions,
+    // react-hooks/refs: the responders are built per render so they read the
+    // messages the user is looking at, and they are invoked from event
+    // handlers - a click on an approval card - never during render. The
+    // callback that reads refs (answerDirectly) runs then too, long after
+    // render, so the rule's concern does not apply; the transport below is
+    // the same shape for the same reason.
+    // eslint-disable-next-line react-hooks/refs
+  } = createHitlResponders({
     messages: uiMessages,
     addToolApprovalResponse,
     addToolOutput,
-    setMessages: setUIMessages});
-
-  // Answering a delegated task's question. Unlike the ask_user batch this
-  // writes no part: the task holds the waiting question, so the answer
-  // travels to the server and the task's own stream carries on. The
-  // session id is read at call time rather than closed over, so an answer
-  // sent after a session switch still names the run that asked.
-  const answerDelegation = useCallback(
-    async (taskId: string, answer: string) => {
-      if (!sessionId) return false;
-      return answerDelegatedQuestion(sessionId, taskId, answer);
-    },
-    [sessionId],
-  );
+    setMessages: setUIMessages,
+    // The SDK delivers an approval answer only while a stream is open:
+    // it writes the decision into the NEXT request. After a connection
+    // drop the card is still on screen - its parts are still
+    // approval-requested, so the click is accepted - and the answer would
+    // have nowhere to go, leaving the run parked forever. The stable
+    // callback above posts the same body directly, and does nothing
+    // while a stream is live, where the SDK handles it.
+    answerDirectly});
 
   // Convert AI SDK UIMessage[] to the simpler ChatMessage[] our UI expects.
   // One walk per message fills all three renderings (text, reasoning,
@@ -372,13 +570,11 @@ export function useAISDKChat(): UseAISDKChatReturn {
 
   // Failed-send recovery and the one failure surface - both live in
   // ./recovery. resetRecovery is what a new send calls: the user is
-  // driving again, so the ids auto-rejected by the previous failure
-  // are forgotten.
+  // Nothing is auto-rejected on the user's behalf: a parked approval waits
+  // for the user's answer, so a failed send only reports - it never decides.
   const { failureNotice, setFailureNotice, resetRecovery } = useSendRecovery({
     error,
-    uiMessages,
-    status,
-    addToolApprovalResponse});
+    uiMessages});
 
   // The backend refines a generated title once the first real user
   // message arrives (a greeting leaves it as "#N · date"), so the
@@ -430,6 +626,36 @@ export function useAISDKChat(): UseAISDKChatReturn {
   // It belongs to the send paths here, not to ./recovery: the recovery
   // effect only ever rejects approvals, it never re-sends.
   const lastSentTextRef = useRef<string | null>(null);
+
+  // A send that never went out loses its words twice over: the box was
+  // cleared when the send was issued, and if the turn fails before the
+  // message enters the conversation the text is nowhere - not in the
+  // transcript, not in the box. The user then retypes a message they
+  // already wrote, which reads as the app eating their input. Hand the
+  // text back, but only when it really is lost: an error, no user
+  // message carrying it, and an EMPTY box. When the message reached the
+  // transcript, restoring would duplicate it; and when the user has
+  // already started typing something else, restoring would overwrite
+  // their next message with the one that failed. Both are excluded
+  // rather than assumed.
+  //
+  // Reading the SDK's error here is an adjustment from an external
+  // system, the documented use of an effect - not a render sync.
+  useEffect(() => {
+    const lost = lastSentTextRef.current;
+    if (!lost || !error) return;
+    if (input.trim()) return; // the user has typed on; leave them alone
+    const stillThere = uiMessages.some(
+      (m) =>
+        m.role === "user" &&
+        (m.parts ?? []).some((p) => p.type === "text" && p.text === lost),
+    );
+    if (stillThere) return;
+    // Handed back once: a second appearance of the same error would
+    // otherwise re-fill the box after the user had cleared it.
+    lastSentTextRef.current = null;
+    setInput(lost);
+  }, [error, uiMessages, input, setInput]);
 
   // handleInputChange for a textarea/input - reads e.target.value.
   const handleInputChange = (
@@ -504,19 +730,21 @@ export function useAISDKChat(): UseAISDKChatReturn {
     // closed so it stops looking like it is still being written.
     setUIMessages(
       (msgs) =>
-        msgs.map((m) => {
-          if (m.role !== "assistant") return m;
-          // Not every part kind carries a state; only the ones that
-          // stream text, reasoning or tool input do.
-          const parts = m.parts.map((p) => {
-            const state = (p as { state?: unknown }).state;
-            return state === "streaming"
-              ? ({ ...p, state: "done" } as typeof p)
-              : p;
-          });
-          const changed = parts.some((p, i) => p !== m.parts[i]);
-          return changed ? { ...m, parts } : m;
-        }) as unknown as UIMessage[],
+        expireStaleApprovals(
+          msgs.map((m) => {
+            if (m.role !== "assistant") return m;
+            // Not every part kind carries a state; only the ones that
+            // stream text, reasoning or tool input do.
+            const parts = m.parts.map((p) => {
+              const state = (p as { state?: unknown }).state;
+              return state === "streaming"
+                ? ({ ...p, state: "done" } as typeof p)
+                : p;
+            });
+            const changed = parts.some((p, i) => p !== m.parts[i]);
+            return changed ? { ...m, parts } : m;
+          }),
+        ) as unknown as UIMessage[],
     );
     if (id) {
       void fetch(
@@ -552,18 +780,16 @@ export function useAISDKChat(): UseAISDKChatReturn {
     steer,
     pendingSteering,
     restoreMessages,
+    workingHistory,
     pendingApprovals,
     approvalBatch,
     respondToApproval,
     respondToAllApprovals,
-    resolveDelegatedApproval,
     editApprovalArgs,
     revertApproval,
     questionBatch,
     respondToQuestion,
     declineAllQuestions,
-    delegationQuestions,
-    answerDelegation,
     failureNotice,
     dismissFailureNotice: () => setFailureNotice(null),
     retryLast,

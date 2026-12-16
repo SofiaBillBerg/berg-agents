@@ -45,7 +45,6 @@ import type { UIMessage } from "ai";
 
 import { useEffect, useRef, useState } from "react";
 
-import { SYSTEM_RETRY_REASON } from "./history";
 /**
  * One failure the failure dialog presents. The dialog is the ONE
  * surface for fatal failures (a warning toast + a hidden debug line
@@ -82,14 +81,6 @@ export interface UseSendRecoveryDeps {
   error: unknown;
   /** The messages as the user currently sees them. */
   uiMessages: readonly UIMessage[];
-  /** The SDK's streaming status. */
-  status: string;
-  /** Mark one approval decided (AI SDK) - the auto-reject channel. */
-  addToolApprovalResponse: (response: {
-    id: string;
-    approved: boolean;
-    reason?: string;
-  }) => Promise<unknown> | unknown;
 }
 
 /** The failure surface and the reset a new send performs. */
@@ -102,6 +93,17 @@ export interface SendRecovery {
   resetRecovery: () => void;
 }
 
+/** Whether an error is the server's card-expiry answer (HTTP 409).
+
+ * The SDK's error object does not reliably carry the response status, so
+ * the server's own ``stale`` marker is honoured alongside it. A run that
+ * already ended leaves nothing to answer, which is not a failure.
+ */
+function _is_stale(error: unknown): boolean {
+  const status = (error as { statusCode?: number }).statusCode;
+  return status === 409 || /stale/i.test(String(error));
+}
+
 /**
  * Own failed-send recovery and the failure dialog's contents.
  *
@@ -109,13 +111,12 @@ export interface SendRecovery {
  * @returns The notice, its setter, and the reset a new send performs.
  */
 export function useSendRecovery(deps: UseSendRecoveryDeps): SendRecovery {
-  const { error, uiMessages, status, addToolApprovalResponse } = deps;
+  const { error, uiMessages } = deps;
 
   const [failureNotice, setFailureNotice] = useState<FailureNotice | null>(
     null,
   );
   const handledErrorRef = useRef<unknown>(null);
-  const autoRejectedIds = useRef<Set<string>>(new Set());
   // Hard stop on the recovery loop itself. Each auto-reject mints NEW
   // approval ids, so an id set can never bound this: reject → auto-resume →
   // fail → reject again is an unbounded message storm (observed: ~100
@@ -137,10 +138,13 @@ export function useSendRecovery(deps: UseSendRecoveryDeps): SendRecovery {
       }
       if (handledErrorRef.current === error) return;
       handledErrorRef.current = error;
-      // A stale deferred answer (HTTP 409) is the designed card-expiry
-      // path, not a failure: the run being answered already ended, so
-      // there is nothing to diagnose. It must never open the dialog.
-      if ((error as { statusCode?: number }).statusCode === 409) return;
+      // A stale deferred answer (HTTP 409) means the run being answered
+      // already ended, so there is nothing to diagnose and no card to
+      // keep open. It must never read as a failure. The SDK's error object
+      // does not reliably surface the status code, so the server's own
+      // marker is honoured too - a 409 arriving as a bare "network error"
+      // is exactly this case.
+      if (_is_stale(error)) return;
       if (recoveryRoundsRef.current >= 1) {
         setFailureNotice({
           kind: "recovery",
@@ -149,68 +153,48 @@ export function useSendRecovery(deps: UseSendRecoveryDeps): SendRecovery {
         return;
       }
       recoveryRoundsRef.current += 1;
-      const ids: string[] = [];
-      for (const msg of uiMessages) {
-        if (msg.role !== "assistant" || !Array.isArray(msg.parts)) continue;
-        for (const part of msg.parts) {
-          const p = part as unknown as Record<string, unknown>;
-          if (
-            typeof p !== "object" ||
-            p === null ||
-            (p.state !== "approval-requested" &&
-              p.state !== "approval-responded")
-          ) {
-            continue;
-          }
-          const approval = p.approval as { id?: unknown } | undefined;
-          if (
-            typeof approval?.id === "string" &&
-            !autoRejectedIds.current.has(approval.id)
-          ) {
-            ids.push(approval.id);
-          }
-        }
-      }
-      if (ids.length === 0) {
-        // The failed send had no approvals to reject. The old behavior
-        // silently dropped the error here (nothing surfaced at all);
-        // this is exactly the class of failure the dialog is for.
-        setFailureNotice({
-          kind: "send",
-          detail: String(error).slice(0, 300),
-          hint: clientFailureHint(String(error))});
-        return;
-      }
-      for (const id of ids) autoRejectedIds.current.add(id);
-      const stopped =
-        /abort|cancel/i.test(String(error)) || status === "streaming";
-      for (const id of ids) {
-        void addToolApprovalResponse({
-          id,
-          approved: false,
-          reason: stopped
-            ? "System: the run was stopped by the user before completing. " +
-              "This rejection is automatic cleanup — you may retry on request."
-            : SYSTEM_RETRY_REASON});
-      }
+      // A parked approval is NEVER answered on the user's behalf. The
+      // library's own contract is that an unresolved request ends the run
+      // with the request still pending, so a failed send leaves the card
+      // exactly where it was: the run owns it, the journal replays it, and
+      // the user answers it whenever they choose. Rejecting here is what
+      // wrote "The user rejected this call" into the durable record for
+      // calls nobody denied - and the model, reading that as a real
+      // decision, retried the same call until the pass gave up.
+      const pending = uiMessages.some(
+        (msg) =>
+          msg.role === "assistant" &&
+          Array.isArray(msg.parts) &&
+          msg.parts.some((p) => {
+            const part = p as unknown as { state?: unknown };
+            return part.state === "approval-requested";
+          }),
+      );
       setFailureNotice(
-        stopped
+        _is_stale(error)
           ? {
               kind: "recovery",
               detail:
-                "Run stopped — the pending tool approvals were rejected as cleanup.",
-              hint: "Send a message to continue."}
-          : {
-              kind: "send",
-              detail: String(error).slice(0, 300),
-              hint: "Its pending approvals were auto-rejected so the conversation can continue — ask the model to retry."},
+                "That run had already ended, so there was nothing to answer.",
+              hint: "Send a message to start a new turn."}
+          : pending
+            ? {
+                kind: "recovery",
+                detail:
+                  "The connection dropped, but your approval card is still open — " +
+                  "the run is parked and waiting for your answer.",
+                hint: "Answer the card to continue, or Stop to end the run."}
+            : {
+                kind: "send",
+                detail: String(error).slice(0, 300),
+                hint: clientFailureHint(String(error))},
       );
     };
     recover();
-  }, [error, uiMessages, status, addToolApprovalResponse]);
+  }, [error, uiMessages, setFailureNotice]);
 
   return {
     failureNotice,
     setFailureNotice,
-    resetRecovery: () => autoRejectedIds.current.clear()};
+    resetRecovery: () => {}};
 }

@@ -284,7 +284,7 @@ class StdioMcpTransport:
                 if not line:
                     continue
                 self.logger.warning("mcp stderr: %s", line)
-        except Exception as exc:  # ruff: ignore[blind-except] - drainer never raises
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - drainer never raises
             self.logger.debug("mcp stderr drainer exited: %s", exc)
 
     def request(
@@ -384,7 +384,7 @@ class StdioMcpTransport:
                 except subprocess.TimeoutExpired:
                     proc.kill()
                     proc.wait(timeout=2.0)
-        except Exception as exc:  # ruff: ignore[blind-except]
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception]
             self.logger.debug("error closing stdio transport: %s", exc)
 
 
@@ -532,7 +532,7 @@ class HttpMcpTransport:
                         continue
                     if line.startswith("data:"):
                         data_lines.append(line[len("data:") :].lstrip())
-        except Exception as exc:  # ruff: ignore[blind-except]
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception]
             if not self._closed:
                 logging.getLogger("berg_agents.core.mcp.http").debug(
                     "SSE listen thread exited: %s", exc
@@ -841,7 +841,7 @@ def close_all(clients: Iterable[McpClient]) -> None:
     """
     logger = logging.getLogger("berg_agents.core.mcp")
     for client in clients:
-        with contextlib.suppress(Exception):  # ruff: ignore[blind-except]
+        with contextlib.suppress(Exception):  # ruff: ignore[catch-exception-or-base-exception]
             client.close()
         logger.debug("closed MCP client %s", getattr(client, "config", None))
 
@@ -888,9 +888,9 @@ def load_mcp_server_configs(
 
         path = _Path(raw)
         if not path.is_absolute():
-            from berg_agents.config.settings import PROJECT_ROOT
+            from berg_agents.config.paths import project_root
 
-            path = PROJECT_ROOT / path
+            path = project_root() / path
         if path.is_file():
             try:
                 with path.open(encoding="utf-8") as fp:

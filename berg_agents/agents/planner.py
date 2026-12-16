@@ -37,26 +37,16 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import json
 import logging
-from pathlib import Path
 from typing import Any, ClassVar
 
-from berg_agents.capabilities.turn_shape import build_turn_shape_capability
-from berg_agents.config.settings import get_settings
 from berg_agents.core.interface import (
     AbstractAgent,
     AgentResult,
     TaskComplexity,
     TaskContext,
 )
-from berg_agents.providers.models import (
-    resolve_model_instance,
-    resolve_model_request_settings,
-)
-from berg_agents.providers.tiers import model_for_complexity
-from berg_agents.tools.tool_spec import fill_tool_inventory, specs_from_toolset
-from berg_agents.tools.workspace_toolset import WorkspaceFileSystem
-from pydantic_ai import Agent, RunContext
-from pydantic_ai.capabilities import LocalWorkspace
+from pydantic_ai import RunContext
+from pydantic_deep import DeepAgentDeps
 
 logger = logging.getLogger(__name__)
 
@@ -65,12 +55,10 @@ __all__ = [
     "PlannerDeps",
     "Subtask",
     "build_plan",
-    "build_planner_agent",
     "decompose",
     "estimate_complexity",
     "order_subtasks",
-    "plan_depth",
-    "planner_agent"]
+    "plan_depth"]
 
 #: Explicit Pydantic AI agent name (labels Logfire run spans).
 PLANNER_NAME = "planner"
@@ -86,7 +74,7 @@ _CRITICAL_KEYWORDS = ("delete", "security", "production")
 _COMPLEX_KEYWORDS = ("refactor", "architecture", "multi_file")
 
 #: Keywords mapping a task onto TRIVIAL complexity.
-_TRIVIAL_KEYWORDS = ("read_file", "list_directory", "search")
+_TRIVIAL_KEYWORDS = ("read_file", "ls", "search")
 
 #: Task types that always request planning with full confidence.
 _PLAN_TASK_TYPES = frozenset({"plan", "decompose", "breakdown"})
@@ -108,7 +96,7 @@ _PLANNER_INSTRUCTIONS = (
 PLANNER_PLAN_INSTRUCTIONS = (
     "You are a planning subagent. Break the requested task into an "
     "ordered list of concrete steps. You may inspect the repository "
-    "with the read-only tools (list_directory, read_file, grep) to "
+    "with the read-only tools (ls, read_file, grep) to "
     "ground the plan in what actually exists, but never create, edit, "
     "or write anything: you have no write tools, and your caller "
     "stores the plan. Reply with only the plan — one numbered step "
@@ -160,8 +148,12 @@ class Subtask:
 
 
 @dataclass
-class PlannerDeps:
-    """Dependencies injected into planner tool runs."""
+class PlannerDeps(DeepAgentDeps):
+    """Dependencies injected into planner tool runs.
+
+    DeepAgentDeps is the base so a deep-agent-built planner satisfies the
+    framework's always-on hooks; berg's own fields stay additive.
+    """
 
 
 def estimate_complexity(
@@ -408,142 +400,56 @@ def build_plan(
         "plan_depth": plan_depth(ordered)}
 
 
-def build_planner_agent(
-    model_id: str | None = None,
-    cfg: dict[str, Any] | None = None,
-    *,
-    root_dir: str | Path | None = None,
-    instructions: str | None = None,
-) -> Agent[PlannerDeps, str]:
-    """Build the planner Pydantic AI agent.
+def attach_planner_tools(agent: Any) -> None:
+    """Berg's own planner tools, attached to the planner it is built with.
 
-    The model is always an explicit OpenAI-compatible instance
-    from :func:`berg_agents.providers.models.resolve_model_instance`;
-    bare model ids are rejected there, never here.
+    These are berg's DEFAULT planner capability: decompose a task and grade
+    its complexity, both deterministic and offline. They ship with the
+    package, so a planner with no plugins installed is still a planner.
 
-    :param model_id: Model id override; the complexity default when None.
-    :param cfg: Plain configuration override.
-    :param root_dir: The workspace the planner reads. None resolves the
-        configured root (``settings.root_dir`` — bergagents.jsonc /
-        ``BERG_AGENT_ROOT_DIR``), never a hardcoded path. The planner
-        reads only: the workspace capability is built read_only, so
-        write tools are absent rather than instructed away.
-    :param instructions: Instruction override for this agent; the
-        harness planner's default instructions when None.
-    :return: Configured planner agent.
+    The plan store is a separate capability: the planner decomposes and
+    grades, and the store keeps the list the user edits. That layering is
+    why these live here rather than inside the toolset, which is where a
+    store's own tools arrive.
+
+    :param agent: The planner agent, already built.
     """
-    # Fall back to the planner complexity model so explicit ids
-    # stay optional while the complexity preference is kept.
-    if model_id is None:
-        model_id = model_for_complexity(PLANNER_COMPLEXITY, cfg)
-    # Per-model request options as extra_body (a strict chat template
-    # override, for example). Empty when the model declares none.
-    extra_body = resolve_model_request_settings(model_id, cfg)
-    # The planner reads the repo through the harness's file tools, and
-    # nothing else: read_only at the capability, so the mutating tools
-    # are absent rather than merely discouraged. The store's write
-    # tools stay with the plan_task delegate, which is the single
-    # writer of the plan into the session's todo list.
-    root = str(root_dir) if root_dir else get_settings().root_dir
-    files = WorkspaceFileSystem(root, read_only=True)
-    # Specialized on the constructor for the same reason as the
-    # implementation agent: an unparameterized call infers `object` for
-    # the deps slot and contradicts the declared return type.
-    agent: Agent[PlannerDeps, str] = Agent[PlannerDeps, str](
-        resolve_model_instance(model_id, cfg),
-        name=PLANNER_NAME,
-        deps_type=PlannerDeps,
-        # The tool inventory is derived from the very capability this
-        # agent is built with, so the prompt cannot name a parameter
-        # the tools reject.
-        instructions=fill_tool_inventory(
-            instructions or _PLANNER_INSTRUCTIONS,
-            specs_from_toolset(files.get_toolset()),
-        ),
-        # Per-model request options (a strict chat template override,
-        # for example) ride in extra_body; None when none are declared.
-        model_settings=({"extra_body": extra_body} if extra_body else None),
-        # One user turn per request: a strict chat template
-        # (Mistral/Devstral) rejects two user turns in a row, and the
-        # plan text plus any enqueued context produce exactly that
-        # shape. Harmless on permissive backends.
-        capabilities=[
-            *([cap] if (cap := build_turn_shape_capability()) else []),
-            # The workspace the file tools act on, and the tools
-            # themselves (a capability, because they emit capability
-            # events).
-            LocalWorkspace(root),
-            files],
-    )
-    return agent
 
+    @agent.tool
+    def decompose_task(
+        ctx: RunContext[PlannerDeps],
+        description: str,
+        task_type: str = "generic",
+    ) -> str:
+        """Decompose a task into an ordered JSON plan.
 
-#: Module-level planner agent for the harness to import.
-#: Construction resolves the model string only; no network
-#: or LLM call happens until the agent is run.
-#:
-#: No model name is hardcoded here: the config is the only source
-#: (config is the only source of model names). When resolution fails
-#: the tier default is dropped
-#: in favor of the first model the registry declares (``None``), and
-#: the failure is logged loudly so a typo in ``model_routing`` is
-#: visible instead of silently substituting some other model.
-#:
-#: The annotation carries the deps type, like the builder's return type:
-#: a bare ``Agent`` here would erase it and report the assignment of a
-#: correctly-typed agent as an error.
-try:
-    planner_agent: Agent[PlannerDeps, str] = build_planner_agent()
-except Exception as exc:
-    logger.warning(
-        "Planner agent: configured model unusable (%s); "
-        "falling back to the first declared model.",
-        exc,
-        exc_info=True,
-    )
-    from berg_agents.providers.registry import first_declared_model
+        :param ctx: Run context with planner dependencies.
+        :param description: Human-readable task description.
+        :param task_type: Machine task type.
+        :return: JSON-encoded plan with subtasks in order.
+        """
+        # Context is unused beyond the required first param;
+        # the plan itself is fully deterministic.
+        _ = ctx
+        return json.dumps(build_plan(description, task_type))
 
-    planner_agent = build_planner_agent(first_declared_model())
+    @agent.tool
+    def estimate_task_complexity(
+        ctx: RunContext[PlannerDeps],
+        description: str,
+        task_type: str = "generic",
+    ) -> str:
+        """Grade a task's complexity level.
 
-
-@planner_agent.tool
-def decompose_task(
-    ctx: RunContext[PlannerDeps], description: str, task_type: str = "generic"
-) -> str:
-    """Decompose a task into an ordered JSON plan.
-
-    Args:
-        ctx: Run context with planner dependencies.
-        description: Human-readable task description.
-        task_type: Machine task type.
-
-    Returns:
-        JSON-encoded plan with subtasks in order.
-    """
-    # Context is unused beyond the required first param;
-    # the plan itself is fully deterministic.
-    _ = ctx
-    return json.dumps(build_plan(description, task_type))
-
-
-@planner_agent.tool
-def estimate_task_complexity(
-    ctx: RunContext[PlannerDeps], description: str, task_type: str = "generic"
-) -> str:
-    """Grade a task's complexity level.
-
-    Args:
-        ctx: Run context with planner dependencies.
-        description: Human-readable task description.
-        task_type: Machine task type.
-
-    Returns:
-        Complexity value (trivial/standard/complex/critical).
-    """
-    # Context is unused beyond the required first param;
-    # grading is a pure keyword rule.
-    _ = ctx
-    return estimate_complexity(description, task_type).value
+        :param ctx: Run context with planner dependencies.
+        :param description: Human-readable task description.
+        :param task_type: Machine task type.
+        :return: Complexity value (trivial/standard/complex/critical).
+        """
+        # Context is unused beyond the required first param;
+        # grading is a pure keyword rule.
+        _ = ctx
+        return estimate_complexity(description, task_type).value
 
 
 class Planner(AbstractAgent):
@@ -566,7 +472,7 @@ class Planner(AbstractAgent):
 
     # Instance method required by the AbstractAgent contract;
     # scoring is a pure function of the task dict.
-    # ruff: ignore[no-self-use]
+    # ruff: ignore[unused-self]
     def can_handle(self, task: dict[str, Any]) -> float:
         """Score confidence for handling a task.
 
@@ -589,7 +495,7 @@ class Planner(AbstractAgent):
         return 0.5
 
     # Instance method required by the AbstractAgent contract.
-    # ruff: ignore[no-self-use]
+    # ruff: ignore[unused-self]
     def execute(
         self, task: dict[str, Any], context: TaskContext, model: Any = None
     ) -> AgentResult:
@@ -619,3 +525,19 @@ class Planner(AbstractAgent):
                 "estimated_complexity": plan["estimated_complexity"]},
             metadata={"plan_depth": plan["plan_depth"]},
         )
+
+    # ruff: ignore[unused-self]
+    def build_agent(self, **kwargs: Any) -> Any:
+        """The planner's runnable pydantic-ai agent.
+
+        The facade is the deterministic contract; this is what a
+        peer addresses when it sends the planner real work, so the
+        same builder serves both. See ``AgentCard.build_agent``
+        for the registry-level version of the same idea.
+
+        :param kwargs: Forwarded to :func:`build_agent`.
+        :return: A configured planner agent.
+        """
+        from berg_agents.agents.build import build_agent
+
+        return build_agent(PLANNER_NAME, **kwargs)

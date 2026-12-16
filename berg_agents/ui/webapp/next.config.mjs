@@ -32,9 +32,9 @@
 // which is exactly the bug this fixes. The dynamic import makes the order
 // explicit rather than relying on hoisting rules.
 import { resolve } from "node:path";
-await import("./workflow-data-dir.mjs");
-
-const { withWorkflow } = await import("workflow/next");
+//await import("./workflow-data-dir.mjs");
+//
+//const { withWorkflow } = await import("workflow/next");
 
 // Bundle analyzer for Phase 2 performance monitoring
 // Enable with: ANALYZE=true bun run build
@@ -50,8 +50,8 @@ const nextConfig = {
   // `WorkflowAgent`, and the Workflow runtime starts and resumes runs from
   // server routes — which a static export cannot host.
   //
-  // ONE FRONT DOOR. The UI is served by Next now, but berg's API, sessions,
-  // specialists and workflow routes all live in the Python backend. Rather than
+  // ONE FRONT DOOR. The UI is served by Next, but berg's API, sessions,
+  // agents, etc. routes all live in the Python backend. Rather than
   // make the user (or the browser) juggle two origins, Next proxies everything
   // under /api/* that it does not handle itself through to Python.
   //
@@ -74,7 +74,7 @@ const nextConfig = {
       {
         // Plugin UI bundles are served BY PYTHON, not by this app. Each
         // plugin's manifest gives an `entry_url` such as
-        // `/berg-plugins/shared-todo/ui/dist/todo-surface.js`, and the browser
+        // `/berg-plugins/my-plugin/ui/dist/surface.js`, and the browser
         // loads it directly — so without this rewrite the Plugins page renders
         // its chrome but the bundle 404s and the panel is empty
         //
@@ -142,4 +142,4 @@ const nextConfig = {
   // eslint config now in separate file
 };
 
-export default withWorkflow(withBundleAnalyzer(nextConfig));
+export default withBundleAnalyzer(nextConfig);

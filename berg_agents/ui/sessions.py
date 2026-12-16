@@ -37,45 +37,42 @@ class SessionManager:
 
     The old SSE-thread / HITL / background-task machinery was removed
     when the chat endpoint migrated to ``VercelAIAdapter``. Only the
-    active provider selection and root directory remain.
+    provider and agent/model selection and root directory remain.
     """
 
     def __init__(
         self,
         *,
         active_provider: str = "ollama",
-        active_model: str = "",
+        agent_models: dict[str, str] | None = None,
         active_agent: str | None = None,
-        delegate_model: str = "",
-        specialist_models: dict[str, str] | None = None,
         root_dir: str = ".",
     ) -> None:
         """Initialize session state.
 
         :param active_provider: Initially selected provider name.
-        :param active_model: Initially selected model identifier.
+        :param agent_models: The project's agent->model defaults, read at
+            startup from the persisted selection. A session's own record
+            shadows these per agent (see ``record_session_selection``), so
+            what is held here is the default a fresh chat starts from,
+            never the answer for a conversation that has chosen.
         :param active_agent: Initially selected agent (None = default chat agent).
-        :param delegate_model: Model delegated sub-agents run on. Empty means
-            the tier default from configuration, which is what a delegated run
-            resolved to before the choice existed.
-        :param specialist_models: Per-specialist model overrides, keyed by
-            agent name. An agent absent from the map falls back to
-            ``delegate_model``, then the session's model.
         :param root_dir: Workspace root directory for file tools.
         """
         self.active_provider = active_provider
-        self.active_model = active_model
+        #: agent id -> model id. An absent agent means the tier default;
+        #: an empty value is never stored.
+        self.agent_models: dict[str, str] = dict(agent_models or {})
         self.active_agent = active_agent
-        # Kept separate from ``active_model`` on purpose: the chat brain's model
-        # and a specialist's model are different choices. Sharing one field made
-        # the specialist's model an invisible side effect of editing the chat
-        # selector, which is not a choice anyone can see.
-        self.delegate_model = delegate_model
-        # One choice per specialist, so a user can pin the planner to a
-        # cheap model and the implementer to a strong one in the same
-        # conversation — the single delegate value could not express that.
-        self.specialist_models: dict[str, str] = dict(specialist_models or {})
         self._root_dir = root_dir
+
+    def agent_model(self, agent_id: str) -> str:
+        """The model an agent runs on by default, or "" for the tier default.
+
+        :param agent_id: The agent whose model is wanted.
+        :return: The recorded model, empty when the tier default applies.
+        """
+        return self.agent_models.get(agent_id, "") or ""
 
     def _harness_root_dir(self) -> str:
         """Return the workspace root directory for file tools.

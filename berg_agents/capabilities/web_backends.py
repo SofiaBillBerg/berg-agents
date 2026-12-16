@@ -24,15 +24,13 @@ one returns content. Each backend declares the env var gating it
 (``None`` = always available) plus ``search``/``fetch`` callables that
 return ``str`` on success or ``None`` to pass to the next backend:
 
-- ``ollama`` - Ollama's ``/api/web_search`` + ``/api/web_fetch`` REST
-  endpoints (needs ``OLLAMA_API_KEY``).
 - ``duckduckgo`` - in-process DuckDuckGo search (no key; needs the
   ``duckduckgo`` extra). Search only.
 - ``direct`` - plain HTTPS fetch + markdownify (no key). Fetch only.
 
 Order comes from ``settings.web_search_backends``
 (``BERG_AGENT_WEB_SEARCH_BACKENDS``, default
-``["ollama", "duckduckgo"]`` for search and the fetch-capable subset
+``["duckduckgo"]`` for search and the fetch-capable subset
 thereof for fetch). Add, remove, or reorder providers in .berg-agents -
 the chain adapts without code changes. Unknown names are skipped
 with a warning.
@@ -74,57 +72,6 @@ def _env(name: str) -> str:
 # -- backend primitives ------------------------------------------------------
 
 
-def _ollama_search(query: str, max_results: int) -> str | None:
-    """Ollama-index search; ``None`` when unusable (no key/failure)."""
-    import httpx
-
-    key = _env("OLLAMA_API_KEY")
-    if not key:
-        return None
-    resp = httpx.post(
-        "https://ollama.com/api/web_search",
-        headers={"Authorization": f"Bearer {key}"},
-        json={"query": query, "max_results": max_results},
-        timeout=_TIMEOUT_S,
-    )
-    resp.raise_for_status()
-    results = (resp.json() or {}).get("results", [])
-    if not results:
-        return None
-    lines = []
-    for i, r in enumerate(results[:max_results], start=1):
-        lines.append(
-            f"{i}. {r.get('title') or 'untitled'} - {r.get('url', '')}\n"
-            f"   {(r.get('content', '') or '').strip()[:_MAX_SNIPPET_CHARS]}"
-        )
-    return "\n".join(lines)
-
-
-def _ollama_fetch(url: str) -> str | None:
-    """Ollama-index page fetch; ``None`` when unusable.
-
-    :param url: Page URL to fetch.
-    :return: Markdownified page content, or None on failure.
-    """
-    import httpx
-
-    key = _env("OLLAMA_API_KEY")
-    if not key:
-        return None
-    resp = httpx.post(
-        "https://ollama.com/api/web_fetch",
-        headers={"Authorization": f"Bearer {key}"},
-        json={"url": url},
-        timeout=_TIMEOUT_S,
-    )
-    resp.raise_for_status()
-    data = resp.json() or {}
-    content = (data.get("content", "") or "").strip()
-    if not content:
-        return None
-    return f"# {data.get('title', url)}\n\n{content[:_MAX_CONTENT_CHARS]}"
-
-
 def _duckduckgo_search(query: str, max_results: int) -> str | None:
     """In-process DuckDuckGo search; ``None`` on failure.
 
@@ -137,7 +84,7 @@ def _duckduckgo_search(query: str, max_results: int) -> str | None:
     hits = DDGS().text(query, max_results=max_results) or []
     if not hits:
         return None
-    lines = []
+    lines: list[str] = []
     for i, h in enumerate(hits[:max_results], start=1):
         lines.append(
             f"{i}. {h.get('title') or 'untitled'} - {h.get('href', '')}\n"
@@ -161,7 +108,21 @@ def _direct_fetch(url: str) -> str | None:
 
 @dataclass(frozen=True)
 class WebBackend:
-    """One named web backend with optional search/fetch support."""
+    """One named web backend with optional search/fetch support.
+
+    Deliberately NOT a capability and deliberately without a
+    ``from_spec``: a backend is a record of two callables, and the
+    library's three-form syntax builds a CAPABILITY from a name, so a
+    spec naming this class handed the library a backend record where it
+    expected a capability. It was registered in
+    ``_spec_capability_types`` once and removed for exactly that reason.
+
+    The web tools the agent actually carries are the library's own
+    ``WebSearch`` / ``WebFetch``, which a spec CAN declare with a local
+    backend name (``WebSearch: {local: duckduckgo}``,
+    ``WebFetch: {local: true}``) - berg's own chain of these backends is
+    a callable, which no file can hold, so berg keeps building it.
+    """
 
     name: str
     key_var: str | None
@@ -171,18 +132,12 @@ class WebBackend:
 
 #: Registry - data, not branches. Add providers here; select via .berg-agents.
 BACKENDS: dict[str, WebBackend] = {
-    "ollama": WebBackend(
-        name="ollama",
-        key_var="OLLAMA_API_KEY",
-        search=_ollama_search,
-        fetch=_ollama_fetch,
-    ),
     "duckduckgo": WebBackend(
         name="duckduckgo", key_var=None, search=_duckduckgo_search
     ),
     "direct": WebBackend(name="direct", key_var=None, fetch=_direct_fetch)}
 
-DEFAULT_BACKEND_ORDER = ["ollama", "duckduckgo", "direct"]
+DEFAULT_BACKEND_ORDER = ["duckduckgo", "direct"]
 
 
 def _ordered_backends(
@@ -190,7 +145,7 @@ def _ordered_backends(
 ) -> list[WebBackend]:
     """Resolve configured names to backends supporting *kind*."""
     names = order or DEFAULT_BACKEND_ORDER
-    resolved = []
+    resolved: list[WebBackend] = []
     for name in names:
         backend = BACKENDS.get(name.strip().lower())
         if backend is None:
@@ -245,7 +200,7 @@ def make_web_search(order: list[str] | None = None) -> Callable[..., str]:
                     for n in attempted
                     if n in BACKENDS
                 )
-                else " Set OLLAMA_API_KEY to enable the Ollama index."
+                else " (no backends had a configured key)"
             )
         )
 

@@ -45,6 +45,10 @@ export interface AskUserQuestionnaireProps {
   /** An ask_user_question call containing 1..N questions. */
   question: PendingQuestion;
   /** Locks the form while the agent stream is running. */
+  // Only the answered-state label reads this ("Resuming..." once the
+  // answer is in). While the question is OPEN the run is parked on the
+  // user, and the SDK still reports streaming - gating the answer
+  // controls on it muteded a parked run.
   isStreaming: boolean;
   /** Wired directly to respondToQuestion(id, answers, declined). */
   onAnswer: (
@@ -112,7 +116,6 @@ export function AskUserQuestionnaire({
   // 3. Build answers array and send via onAnswer(questionId, answers, false)
   function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (isStreaming) return;
 
     const formData = new FormData(event.currentTarget);
 
@@ -159,7 +162,6 @@ export function AskUserQuestionnaire({
 
   // 4. Decline this entire tool call
   function handleDecline() {
-    if (isStreaming) return;
     onAnswer(question.id, [], true);
   }
 
@@ -223,7 +225,6 @@ export function AskUserQuestionnaire({
 
         <QuestionnaireActions className="flex flex-wrap items-center justify-between gap-2 pt-2">
           <Button
-            isDisabled={isStreaming}
             size="sm"
             type="button"
             variant="ghost"
@@ -243,9 +244,7 @@ export function AskUserQuestionnaire({
                 </QuestionnaireNext>
               </>
             )}
-            <QuestionnaireSubmit disabled={isStreaming} size="sm">
-              Submit answer
-            </QuestionnaireSubmit>
+            <QuestionnaireSubmit size="sm">Submit answer</QuestionnaireSubmit>
           </div>
         </QuestionnaireActions>
       </Questionnaire>

@@ -50,6 +50,115 @@ const FOLLOW_POLL_LIVE_MS = 3000;
 /** How often it samples an idle session (it must notice a new run). */
 const FOLLOW_POLL_IDLE_MS = 15000;
 
+/**
+ * Whether a settled run should be adopted WITHOUT acting on it.
+ *
+ * True only when this tab neither followed the run nor started it: a
+ * failure that aged in before the tab loaded is history, the transcript
+ * already carries the durable note, and a load must never pop a modal for
+ * a run this browser never watched.
+ *
+ * A run THIS tab started must never be adopted silently, even when the
+ * server never reported it live - a capability error, an unsupported tool
+ * or an unresolvable model raises before the first model request, so a
+ * turn can fail without `live` ever being observed. Without the
+ * `startedRun` term, such a failure was swallowed here: no dialog, no
+ * reload, and a sent message that simply vanished.
+ *
+ * @param known - The settled run this tab last accounted for, if any.
+ * @param isFollowing - Whether this tab is subscribed to a live run.
+ * @param startedRun - Whether this tab started a run not yet accounted for.
+ * @returns True when the settled run is history rather than news.
+ */
+export function shouldAdoptSilently(
+  known: { session: string; fingerprint: string } | null,
+  isFollowing: boolean,
+  startedRun: boolean,
+): boolean {
+  return known === null && !isFollowing && !startedRun;
+}
+
+/** The run status as the server sends it, untyped. */
+interface RunStatusPayload {
+  live?: unknown;
+  boot?: unknown;
+  generation?: unknown;
+  state?: unknown;
+  detail?: unknown;
+  outcome?: unknown;
+  hint?: unknown;
+}
+
+/** What a settled run means to this tab, once the shapes agree. */
+interface SettledRun {
+  /** Identifies the settled run, so one is reported once. */
+  fingerprint: string;
+  /** Whether the run failed, which is what the dialog reports. */
+  failed: boolean;
+  /** The server's own reason, verbatim and in full. */
+  detail: string;
+  /** The server's recovery hint when it offers one. */
+  hint?: string;
+}
+
+/**
+ * Read a settled run out of the server's status payload.
+ *
+ * Two fields name the same thing on two layers, and only one of them was
+ * read: the server answers `state: "failed"` as a string AND an
+ * `outcome` object (`{kind, detail, success}`). The watch compared
+ * `outcome` against the string "failed", so every object read as null
+ * and a failed run looked EXACTLY like an idle one — no dialog, no
+ * transcript reload, and the user was shown nothing about a turn that
+ * had died with a reason. The failure was in the record and unreadable.
+ *
+ * `null` means nothing settled here: an idle-clean session, or one whose
+ * run has left the journal grace window.
+ *
+ * @param status - The parsed status payload.
+ * @returns The settled run, or null when none is readable.
+ */
+function readSettledRun(status: RunStatusPayload): SettledRun | null {
+  const generation =
+    typeof status.generation === "number" ? status.generation : 0;
+  const state = typeof status.state === "string" ? status.state : "";
+  const outcome = status.outcome;
+  const outcomeSuccess =
+    typeof outcome === "object" && outcome !== null
+      ? (outcome as { success?: unknown }).success
+      : undefined;
+  const outcomeDetail =
+    typeof outcome === "object" && outcome !== null
+      ? (outcome as { detail?: unknown }).detail
+      : undefined;
+  const detail =
+    (typeof status.detail === "string" && status.detail) ||
+    (typeof outcomeDetail === "string" && outcomeDetail) ||
+    "";
+  // A settled run is either named by its state or by an outcome object.
+  const settled =
+    Boolean(state && state !== "running" && state !== "waiting") ||
+    outcomeSuccess === true ||
+    outcomeSuccess === false;
+  if (generation === 0 && !state && !settled) {
+    return null;
+  }
+  if (!settled) {
+    return null;
+  }
+  const hint =
+    typeof status.hint === "string" && status.hint ? status.hint : undefined;
+  return {
+    fingerprint: [
+      String(status.boot ?? ""),
+      String(status.generation ?? ""),
+      state || (outcomeSuccess === false ? "failed" : "done"),
+      detail.slice(0, 160)].join("|"),
+    failed: state === "failed" || outcomeSuccess === false,
+    detail,
+    hint};
+}
+
 /** What the hook needs from the chat hook's own render. */
 export interface UseRunWatchDeps {
   /** Active session id, or null when none is adopted yet. */
@@ -99,6 +208,22 @@ export function useRunWatch(deps: UseRunWatchDeps): RunWatch {
   // Whether this client is currently subscribed to a run it did not start
   // (after a reload, a tab switch, or a second browser).
   const isFollowingRef = useRef(false);
+  // Whether THIS tab started a run that has not been accounted for yet.
+  // Set from the moment its send begins streaming, cleared once the watch
+  // has handled the run it produced.
+  //
+  // It exists because a turn can fail before the server ever reports the
+  // run live - the model request is what makes a run "live", and a
+  // capability error, an unsupported tool or a bad model raises before
+  // that. Such a run leaves no `live` observation behind, so
+  // `isFollowingRef` stays false, and the watch's "predates this tab's
+  // watch" branch then adopts a failure THIS TAB JUST CAUSED as history:
+  // silently, with no dialog and no reload. The send is the fact that
+  // distinguishes the two, and only this tab knows it.
+  const startedRunRef = useRef(false);
+  useEffect(() => {
+    if (isStreaming) startedRunRef.current = true;
+  }, [isStreaming]);
   // The last settled run this tab has accounted for (reloaded its
   // transcript, reported its failure once): a session key plus a
   // fingerprint of the settled status. ``null`` means the tab has not
@@ -136,6 +261,7 @@ export function useRunWatch(deps: UseRunWatchDeps): RunWatch {
     if (settledRunRef.current && settledRunRef.current.session !== sessionId) {
       settledRunRef.current = null;
       isFollowingRef.current = false;
+      startedRunRef.current = false;
     }
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -178,9 +304,8 @@ export function useRunWatch(deps: UseRunWatchDeps): RunWatch {
             // which carries an outcome.
             const generation =
               typeof status.generation === "number" ? status.generation : 0;
-            const outcome =
-              typeof status.outcome === "string" ? status.outcome : null;
-            if (generation === 0 && outcome === null) {
+            const settled = readSettledRun(status);
+            if (generation === 0 && settled === null) {
               if (isFollowingRef.current) {
                 // A followed run whose settled status is gone
                 // entirely: a throttled background tab slept
@@ -197,20 +322,24 @@ export function useRunWatch(deps: UseRunWatchDeps): RunWatch {
                   session: sessionId,
                   fingerprint: ""};
               }
-            } else if (outcome !== null) {
+            } else if (settled !== null) {
               // A run's settled fingerprint.
-              const fingerprint = [
-                String(status.boot ?? ""),
-                String(status.generation ?? ""),
-                String(status.outcome ?? ""),
-                String(status.detail ?? "").slice(0, 160)].join("|");
+              const fingerprint = settled.fingerprint;
               const known = settledRunRef.current;
-              if (known === null && !isFollowingRef.current) {
+              if (
+                shouldAdoptSilently(
+                  known,
+                  isFollowingRef.current,
+                  startedRunRef.current,
+                )
+              ) {
                 // The settled run predates this tab's watch of
-                // the session — adopt it without acting.
+                // the session — adopt it without acting. The run this
+                // tab started has now been accounted for either way.
                 settledRunRef.current = {
                   session: sessionId,
                   fingerprint};
+                startedRunRef.current = false;
               } else if (
                 known === null ||
                 known.session !== sessionId ||
@@ -231,20 +360,17 @@ export function useRunWatch(deps: UseRunWatchDeps): RunWatch {
                   isFollowingRef.current = false;
                   setPendingSteering([]);
                 }
+                startedRunRef.current = false;
                 await reloadSession(sessionId);
                 if (!cancelled) {
                   settledRunRef.current = {
                     session: sessionId,
                     fingerprint};
-                  if (outcome === "failed") {
+                  if (settled.failed) {
                     setFailureNotice({
                       kind: "run",
-                      detail:
-                        typeof status.detail === "string" ? status.detail : "",
-                      hint:
-                        typeof status.hint === "string" && status.hint
-                          ? status.hint
-                          : undefined});
+                      detail: settled.detail,
+                      hint: settled.hint});
                   }
                 }
               }
@@ -254,11 +380,11 @@ export function useRunWatch(deps: UseRunWatchDeps): RunWatch {
       } catch {
         // Backend unreachable - the next watch retries.
       }
-      // Every non-live path (idle, settled, unreadable status) re-arms:
-      // the watch is exactly the mechanism that notices a run opened
-      // in another tab, and one that stops when no run is live never
-      // starts following.
-      if (!cancelled) {
+      // Only re-arm while something is unaccounted for: a run being
+      // followed, or one this tab started that has not settled yet. An
+      // idle settled session polls nothing — the SSE stream carries
+      // live transitions now.
+      if (!cancelled && (isFollowingRef.current || startedRunRef.current)) {
         timer = setTimeout(
           () => void watch(),
           sawLive ? FOLLOW_POLL_LIVE_MS : FOLLOW_POLL_IDLE_MS,
@@ -266,9 +392,17 @@ export function useRunWatch(deps: UseRunWatchDeps): RunWatch {
       }
     };
     void watch();
+    // Coming back to the tab is the one moment the server's news is
+    // worth a check even when nothing was following: a run may have
+    // started and settled while the tab was parked.
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void watch();
+    };
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       cancelled = true;
       clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisible);
     };
   }, [
     sessionId,
@@ -301,16 +435,16 @@ export function useRunWatch(deps: UseRunWatchDeps): RunWatch {
           `${apiBase}/api/chat/status?session=${encodeURIComponent(sessionId)}`,
         );
         if (!resp.ok || cancelled) return;
-        const s = (await resp.json()) as {
-          outcome?: unknown;
-          detail?: unknown;
-          hint?: unknown;
-        };
-        if (cancelled || s.outcome !== "failed") return;
+        const s = (await resp.json()) as RunStatusPayload;
+        const settled = readSettledRun(s);
+        // The string comparison this used to make (`outcome !== "failed"`)
+        // never matched the OBJECT the server sends, so a run this very
+        // client sent could fail with a full reason and say nothing.
+        if (cancelled || settled === null || !settled.failed) return;
         setFailureNotice({
           kind: "run",
-          detail: typeof s.detail === "string" ? s.detail : "",
-          hint: typeof s.hint === "string" && s.hint ? s.hint : undefined});
+          detail: settled.detail,
+          hint: settled.hint});
       } catch {
         // Status unreachable - the journal text in the transcript
         // is the durable record; the dialog is the transient notice.

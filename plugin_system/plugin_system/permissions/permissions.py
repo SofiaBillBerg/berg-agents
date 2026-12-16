@@ -17,16 +17,15 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://gnu.org/licenses/agpl-3.0.html>.
 
-import logging
+"""Permission Categories."""
 
-# Permission Categories
 # Permission System
 from dataclasses import dataclass
 from enum import StrEnum
+import logging
 from typing import Any
 
 from plugin_system.discovery.plugin_registry import PluginRegistry
-
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +82,9 @@ class Permission:
         if not self.scope:
             return True
 
+        if target is None:
+            return False
+
         # Check scope-specific rules
         if self.category == PermissionCategory.FILESYSTEM_READ:
             return self._check_path_scope(target, self.scope.get("paths", []))
@@ -100,7 +102,6 @@ class Permission:
     def _check_path_scope(self, path: str, allowed_patterns: list[str]) -> bool:
         """Check if path matches allowed patterns."""
         import fnmatch
-
         from pathlib import Path
 
         path_obj = Path(path)
@@ -127,6 +128,7 @@ class PermissionChecker:
     """Check plugin permissions at runtime."""
 
     def __init__(self, registry: PluginRegistry) -> None:
+        """Initialize permission checker with plugin registry."""
         self.registry = registry
         self.granted: dict[str, set[Permission]] = {}
 
@@ -139,14 +141,12 @@ class PermissionChecker:
     ) -> bool:
         """Check if plugin has permission.
 
-        Args:
-            plugin_id: Plugin requesting permission
-            permission: Permission category
-            target: Specific target (file path, URL, etc.)
-            context: Additional context
+        :param plugin_id: Plugin requesting permission.
+        :param permission:  Permission category being requested.
+        :param target: Specific target (file path, URL, etc.)
+        :param context: Additional context
 
-        Returns:
-            True if permission granted
+        :return: True if permission granted
         """
         entry = self.registry.get(plugin_id)
         if not entry:
@@ -157,7 +157,8 @@ class PermissionChecker:
 
         # Check if permission was declared
         declared = any(
-            p.category == permission for p in entry.metadata.permissions
+            p in {permission, permission.value}
+            for p in entry.metadata.permissions
         )
 
         if not declared:

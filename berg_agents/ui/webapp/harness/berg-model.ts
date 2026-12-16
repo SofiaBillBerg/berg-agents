@@ -21,11 +21,7 @@
  *    serialize their *config*, and `serializeModelOptions` keeps only JSON
  *    values — so `baseURL` and the request `url` builder (both functions, or
  *    behind one) are dropped, and a deserialized `openai-compatible` model
- *    throws `this.config.url is not a function` on its first call. Verified
- *    2026-11-12 by round-tripping both `@ai-sdk/openai` and
- *    `@ai-sdk/openai-compatible`. The documented fix is
- *    `WORKFLOW_SERIALIZE` / `WORKFLOW_DESERIALIZE` carrying plain strings and
- *    rebuilding the working model on the far side, which is what this class is.
+ *    throws `this.config.url is not a function` on its first call.
  *
  * 2. THE WIRE. It used to be called `LocalModel` and to hardcode berg's own
  *    Ollama as its endpoint, so the orchestrator ran on bonsai-2:9b no matter

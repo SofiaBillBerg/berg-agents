@@ -16,11 +16,11 @@
 #
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://gnu.org/licenses/agpl-3.0.html>.
-
-import logging
+"""Dependency resolution and load order calculation."""
 
 from collections import defaultdict
 from dataclasses import dataclass, field
+import logging
 
 from plugin_system.dependency.dependency_management import (
     DependencyGraph,
@@ -37,7 +37,6 @@ from plugin_system.exceptions import (
     VersionConflictError,
 )
 from plugin_system.lifecycle.lifecycle_states import PluginState
-
 
 logger = logging.getLogger(__name__)
 
@@ -87,7 +86,7 @@ class ConflictResolver:
             )
 
             # Collect all constraints for this plugin
-            constraints = []
+            constraints: list[str] = []
             for plugin in plugins:
                 for dep in plugin.dependencies:
                     if dep.id == plugin_id:

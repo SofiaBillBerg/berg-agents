@@ -1,0 +1,1 @@
+"""Module for memory capabilies."""

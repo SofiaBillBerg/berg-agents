@@ -66,6 +66,16 @@ export interface PluginUiDeclaration {
   placement?: string;
   label?: string;
   width?: number;
+  /**
+   * Tool names whose appearance in a transcript refreshes this surface.
+   *
+   * A surface that renders data an agent writes through tools it does
+   * NOT own needs this: the panel used to refresh off the plugin's own
+   * declared tools, which worked while the plan store was a plugin's
+   * and went silent once the tools became berg's. The manifest names
+   * them so the host stays domain-agnostic.
+   */
+  refresh_tools?: string[];
 }
 
 /** One plugin as /api/plugins reports it. */
@@ -92,31 +102,24 @@ interface PluginsResponse {
  * key would silently split one catalog into two caches.
  */
 export const CATALOG_KEYS = {
+  plans: `${API_BASE}/api/plans`,
   plugins: `${API_BASE}/api/plugins`,
   agents: `${API_BASE}/api/agents`,
   routerStats: `${API_BASE}/api/router-stats`,
   tools: `${API_BASE}/api/tools`} as const;
 
 /**
- * How often a catalog is re-read on its own, in ms.
- *
- * A catalog is not only changed through the UI: a plugin file is edited
- * on disk, an agent's definition is saved, a new tool registers. Nothing
- * posts an event when that happens, so without a poll the browser keeps
- * serving the list it read at mount until someone reloads. Polling is
- * what closes that gap — the endpoints are cheap, local reads.
- */
-export const CATALOG_REFRESH_MS = 15_000;
-
-/**
- * Shared SWR options for every catalog reader: re-poll on the interval,
- * and keep the last good list visible while a re-poll fails (the fetchers
- * throw, so SWR records the error without dropping `data`). Pass this as
- * the third `useSWR` argument so the cadence lives in one place instead
- * of being restated — and drift — at each call site.
+ * Shared SWR options for every catalog reader: revalidate on focus and
+ * on explicit mutation (a plugin toggled, an agent activated, the
+ * catalogs are invalidated together), and keep the last good list
+ * visible while a revalidation fails (the fetchers throw, so SWR records
+ * the error without dropping `data`). These catalogs change only when a
+ * human flips something, so polling them on a timer only produced noise
+ * — a file edit on disk is picked up on the next focus, which is the
+ * honest trade for zero background requests.
  */
 export const CATALOG_SWR_OPTIONS = {
-  refreshInterval: CATALOG_REFRESH_MS,
+  revalidateOnFocus: true,
   keepPreviousData: true} as const;
 
 /**
@@ -154,6 +157,148 @@ export async function fetchActiveAgent(): Promise<ActiveResponse> {
   return { agent: typeof data.agent === "string" ? data.agent : null };
 }
 
+/**
+ * What /api/sessions/{id} answers about a session's own selection.
+ *
+ * The agent and model the CONVERSATION recorded, so opening it again
+ * runs what it ran. The model the history already records per message
+ * stays the record of what ran; this is the choice.
+ */
+export interface SessionSelection {
+  agent: string;
+  model: string;
+}
+
+/**
+ * The default chat agent's registry id.
+ *
+ * A CONSTANT because the name changed once (`chat` -> `general`) and a
+ * literal left behind stops matching quietly: a badge keyed on the old
+ * name renders for nothing, which reads as a feature that never worked.
+ * The server's own spelling of this lives in
+ * `berg_agents/agent_utilities/agent_card.py`; the two must be renamed
+ * together.
+ */
+export const DEFAULT_AGENT = "general";
+
+/** One agent as the settings drawer lists it. */
+export interface AgentModelRow {
+  /** Registry id: `general`, `planner`, `implementation`, or a user's own. */
+  id: string;
+  /** The agent's own name: short, and unique in the roster. */
+  name: string;
+  /**
+   * What the agent IS, in a sentence - shown as a hover tooltip rather
+   * than as the row's label, because the label has to fit on one line
+   * and identify the row, which a truncated description cannot.
+   */
+  description?: string;
+  /** The model this agent effectively runs on; empty = configured default. */
+  model: string;
+  /** Where that value came from, so a row can show chosen vs inherited. */
+  source: "session" | "config" | "default";
+  /**
+   * Which KIND of agent this is - a different question from ``source``,
+   * which says where the MODEL value came from. ``"builtin"`` is berg's
+   * own; ``"spec"`` is a file the user installed.
+   */
+  origin?: "builtin" | "spec";
+  /** The file a spec agent was read from, so the drawer can point at it. */
+  spec_path?: string;
+}
+
+/** What `GET /api/sessions/{id}/agents` answers, in one read. */
+export interface AgentSettings {
+  /** The agent this session runs as; "" is the default chat agent. */
+  activeAgent: string;
+  /** Every agent that exists, with its effective model. */
+  agents: AgentModelRow[];
+  /** The provider/model catalog the model dropdown searches. */
+  models: { name: string; model: string }[];
+  /** Whether other agents in this project may message this session. */
+  discoverable: boolean;
+}
+
+/** Read one conversation's agent settings in a single request. */
+export async function fetchAgentSettings(
+  sessionId: string,
+): Promise<AgentSettings> {
+  const resp = await fetch(
+    `${API_BASE}/api/sessions/${encodeURIComponent(sessionId)}/agents`,
+  );
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+  const data = (await resp.json()) as {
+    active_agent?: unknown;
+    agents?: unknown;
+    models?: unknown;
+    discoverable?: unknown;
+  };
+  return {
+    activeAgent: typeof data.active_agent === "string" ? data.active_agent : "",
+    agents: Array.isArray(data.agents) ? (data.agents as AgentModelRow[]) : [],
+    models: Array.isArray(data.models)
+      ? (data.models as { name: string; model: string }[])
+      : [],
+    // Absent means accepting, the server's default: a session nobody has
+    // been asked has refused nothing.
+    discoverable: data.discoverable !== false};
+}
+
+/**
+ * Record which agent this session runs as, and which model each agent uses.
+ *
+ * Only the rows that CHANGED are sent: the record merges, so a half left
+ * out keeps what the record already holds. An empty model clears that
+ * agent's row back to the configured default rather than pinning it to
+ * the blank — "not chosen" is a real state worth returning to.
+ *
+ * @param sessionId - The conversation the choice belongs to.
+ * @param change - The agent, the per-agent models, or both.
+ */
+export async function storeAgentSettings(
+  sessionId: string,
+  change: {
+    activeAgent?: string;
+    agents?: Record<string, string>;
+    discoverable?: boolean;
+  },
+): Promise<void> {
+  const body: Record<string, unknown> = {};
+  if (change.activeAgent !== undefined) {
+    body.active_agent = change.activeAgent;
+  }
+  if (change.agents !== undefined) body.agents = change.agents;
+  // Consent rides the same save: omitted leaves the recorded value alone,
+  // so changing a model can never re-open or close the session to its peers.
+  if (change.discoverable !== undefined) {
+    body.discoverable = change.discoverable;
+  }
+  await fetch(
+    `${API_BASE}/api/sessions/${encodeURIComponent(sessionId)}/selection`,
+    {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body)},
+  );
+}
+
+/** Read what a conversation recorded as its own choice. */
+export async function fetchSessionSelection(
+  sessionId: string,
+): Promise<SessionSelection> {
+  const resp = await fetch(
+    `${API_BASE}/api/sessions/${encodeURIComponent(sessionId)}`,
+  );
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+  const data = (await resp.json()) as {
+    session?: { agent?: unknown; model?: unknown };
+  };
+  const session = data.session ?? {};
+  return {
+    agent: typeof session.agent === "string" ? session.agent : "",
+    model: typeof session.model === "string" ? session.model : ""};
+}
+
 /** localStorage key the header reads for offline display. */
 const SELECTED_AGENT_KEY = "berg-selected-agent";
 
@@ -173,6 +318,61 @@ export function storeActiveAgent(agent: string | null): void {
   } catch {
     // Private-mode storage: selection stays in memory only.
   }
+}
+
+/**
+ * One native surface as the backend declares it.
+ *
+ * Berg's own panels are components in this app, so the backend names
+ * only what it knows: the id the app looks up, the tool-bar label, and
+ * the tool calls whose completion must reload the panel.
+ */
+export interface NativeSurface {
+  id: string;
+  label: string;
+  refresh_tools: string[];
+}
+
+/** What `GET /api/plans` answers. */
+export interface PlansInfo {
+  /** The project's plan directory, for diagnostics. */
+  directory: string;
+  /** The plan panel's declaration, or null when the backend offers none. */
+  surface: NativeSurface | null;
+}
+
+/**
+ * Read the plan store's directory and surface declaration.
+ *
+ * @returns The plan info the backend reports.
+ * @throws When the request fails or the payload is not an object.
+ */
+export async function fetchPlans(): Promise<PlansInfo> {
+  const resp = await fetch(CATALOG_KEYS.plans);
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+  const data = (await resp.json()) as {
+    directory?: unknown;
+    surface?: unknown;
+  };
+  const surface = data.surface;
+  return {
+    directory: typeof data.directory === "string" ? data.directory : "",
+    surface:
+      surface &&
+      typeof surface === "object" &&
+      typeof (surface as NativeSurface).id === "string"
+        ? {
+            id: (surface as NativeSurface).id,
+            label:
+              typeof (surface as NativeSurface).label === "string"
+                ? (surface as NativeSurface).label
+                : (surface as NativeSurface).id,
+            refresh_tools: Array.isArray(
+              (surface as NativeSurface).refresh_tools,
+            )
+              ? (surface as NativeSurface).refresh_tools
+              : []}
+        : null};
 }
 
 /**

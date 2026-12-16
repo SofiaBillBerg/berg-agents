@@ -16,42 +16,38 @@
 #
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://gnu.org/licenses/agpl-3.0.html>.
-
 """Security wrappers for plugin operations."""
 
 # Security Wrappers
 import asyncio
-import json
-import logging
-
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from enum import StrEnum
+import json
+import logging
 from pathlib import Path
 from typing import Any, Literal
 
-import httpx
-
-from berg_agents.capabilities.base import RISK_HIGH, RiskClass
 from plugin_system.exceptions import PermissionDeniedError
-from plugin_system.permissions import HITLManager, HITLRequest
+from plugin_system.permissions import HITLManager
 from plugin_system.permissions.permissions import (
     PermissionCategory,
     PermissionChecker,
 )
 from plugin_system.permissions.sandbox import SandboxLevel
 
+from berg_agents.capabilities.base import RISK_HIGH, RiskClass
+import httpx
 
 logger = logging.getLogger(__name__)
 
 
 # Filesystem Wrapper
-
-
 class SecureFilesystem:
     """Filesystem operations with permission checking."""
 
     def __init__(self, plugin_id: str, checker: PermissionChecker) -> None:
+        """Initialize with plugin ID and permission checker."""
         self.plugin_id = plugin_id
         self.checker = checker
 
@@ -63,10 +59,8 @@ class SecureFilesystem:
             raise PermissionDeniedError(  # TODO: Define PermissionDeniedError
                 f"Plugin {self.plugin_id} denied read access to {path}"
             )
-
         # Audit log
         await self._audit("read_file", {"path": path})
-
         # Perform operation
         return Path(path).read_text(encoding="utf-8")
 
@@ -78,10 +72,8 @@ class SecureFilesystem:
             raise PermissionDeniedError(  # TODO: Define PermissionDeniedError
                 f"Plugin {self.plugin_id} denied write access to {path}"
             )
-
         # Audit log
         await self._audit("write_file", {"path": path, "size": len(content)})
-
         # Perform operation
         Path(path).write_text(content, encoding="utf-8")
 
@@ -91,16 +83,17 @@ class SecureFilesystem:
 
 
 # Network Wrapper
-
-
 class SecureNetwork:
     """Network operations with permission checking."""
 
     def __init__(self, plugin_id: str, checker: PermissionChecker) -> None:
+        """Initialize with plugin ID and permission checker."""
         self.plugin_id = plugin_id
         self.checker = checker
 
-    async def request(self, method: str, url: str, **kwargs) -> httpx.Response:
+    async def request(
+        self, method: str, url: str, **kwargs: dict[str, Any]
+    ) -> httpx.Response:
         """HTTP request with permission check."""
         if not await self.checker.check(
             self.plugin_id, PermissionCategory.NETWORK_OUTBOUND, target=url
@@ -108,10 +101,8 @@ class SecureNetwork:
             raise PermissionDeniedError(  # TODO: Define PermissionDeniedError
                 f"Plugin {self.plugin_id} denied network access to {url}"
             )
-
         # Audit log
         await self._audit("http_request", {"method": method, "url": url})
-
         # Perform operation
         async with httpx.AsyncClient() as client:
             return await client.request(method, url, **kwargs)
@@ -122,8 +113,6 @@ class SecureNetwork:
 
 
 # Audit System
-
-
 @dataclass
 class AuditEntry:
     """Audit log entry."""
@@ -140,6 +129,7 @@ class AuditLogger:
     """Audit log for plugin actions."""
 
     def __init__(self, log_file: Path) -> None:
+        """Initialize audit logger."""
         self.log_file = log_file
         self._lock = asyncio.Lock()
 
@@ -157,13 +147,11 @@ class AuditLogger:
         limit: int = 100,
     ) -> list[AuditEntry]:
         """Query audit log."""
-        entries = []
-
+        entries: list[AuditEntry] = []
         with self.log_file.open("r", encoding="utf-8") as f:
             for line in f:
                 entry_dict = json.loads(line)
                 entry = AuditEntry(**entry_dict)
-
                 # Apply filters
                 if plugin_id and entry.plugin_id != plugin_id:
                     continue
@@ -171,24 +159,17 @@ class AuditLogger:
                     continue
                 if since and entry.timestamp < since:
                     continue
-
                 entries.append(entry)
-
                 if len(entries) >= limit:
                     break
-
         return entries
 
 
 # HITL Integration
-
-
 class PluginHITL:
     """Human-in-the-loop approval for plugins."""
 
-    def __init__(
-        self, hitl_manager: HITLManager
-    ) -> None:  # TODO: Define HITLRequest class
+    def __init__(self, hitl_manager: HITLManager) -> None:
         """Initialize with HITL manager."""
         self.hitl_manager = hitl_manager
 
@@ -200,42 +181,35 @@ class PluginHITL:
         risk_level: RiskClass = RISK_HIGH,
     ) -> bool:
         """Request user approval for operation.
-
-        Args:
-            plugin_id: Plugin requesting approval
-            operation: Operation to perform
-            details: Operation details
-            risk_level: Risk classification
-
-        Returns:
-            True if approved
+        :param plugin_id: Plugin requesting approval
+        :param operation: Operation to perform
+        :param details: Operation details
+        :param risk_level: Risk classification
+        :return: True if approved.
         """
         # Build approval request
-        request = HITLRequest(  # TODO: Define HITLRequest class
-            agent="plugin_system",
-            tool=operation,
-            args=details,
-            risk_level=risk_level,
-            context={
-                "plugin_id": plugin_id,
-                "timestamp": datetime.now().isoformat()},
-        )
-
         # Show to user and wait for approval
-        approved = await self.hitl_manager.request_approval(request)
-
+        resolved_risk = (
+            risk_level.value
+            if hasattr(risk_level, "value")
+            else str(risk_level)
+        )
+        approved = await self.hitl_manager.request_approval(
+            plugin_id=plugin_id,
+            action=operation,
+            description=str(details.get("description", operation)),
+            risk_level=resolved_risk,
+            context={**details, "timestamp": datetime.now().isoformat()},
+        )
         # Audit
         logger.info(
             f"[HITL] Plugin {plugin_id} {operation}: "
             f"{'approved' if approved else 'denied'}"
         )
-
         return approved
 
 
 # Trust Levels
-
-
 class TrustLevel(StrEnum):
     """Plugin trust levels."""
 
@@ -249,6 +223,7 @@ class TrustManager:
     """Manage plugin trust levels."""
 
     def __init__(self) -> None:
+        """Initialize trust manager."""
         self.trust_levels: dict[str, TrustLevel] = {}
 
     def get_trust_level(self, plugin_id: str) -> TrustLevel:

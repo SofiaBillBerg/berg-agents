@@ -16,8 +16,7 @@
 #
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://gnu.org/licenses/agpl-3.0.html>.
-
-# Runtime health monitoring
+"""Runtime health monitoring."""
 
 import asyncio
 import contextlib
@@ -25,7 +24,6 @@ import logging
 
 from plugin_system.lifecycle.lifecycle_hooks import PluginLifecycle
 from plugin_system.lifecycle.lifecycle_states import PluginState
-
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +34,7 @@ class HealthMonitor:
     def __init__(
         self, lifecycle: PluginLifecycle, interval: float = 60.0
     ) -> None:
+        """Initialize health monitor with lifecycle and interval."""
         self.lifecycle = lifecycle
         self.interval = interval
         self.task: asyncio.Task | None = None
@@ -67,12 +66,17 @@ class HealthMonitor:
         plugins = self.lifecycle.registry.list_plugins(
             state=PluginState.ENABLED
         )
-
         for entry in plugins:
+            instance = entry.instance
+            if instance is None:
+                logger.warning(
+                    f"Plugin {entry.metadata.id} has no loaded instance"
+                )
+                continue
             try:
                 context = await self.lifecycle._create_context(entry)
                 status = await asyncio.wait_for(
-                    entry.instance.health_check(context), timeout=10.0
+                    instance.health_check(context), timeout=10.0
                 )
 
                 if status.status == "unhealthy":

@@ -371,33 +371,6 @@ export function readMessageParts(msg: UIMessage): MessageParts {
 }
 
 /**
- * Approval call ids that belong to a delegated task, from one message.
- *
- * A delegated run's own tool calls - and their pending approvals - are
- * the parts inside a bracket, which the scan already identifies. That is
- * the only reliable discriminator: the same part is also on the message
- * at top level, and `ToolApprovalRequestChunk` carries nothing that says
- * where it came from. A delegated approval cannot be answered by the
- * run's resume batch, so the client needs this set to route it instead.
- *
- * @param msg - The AI SDK message to read.
- * @returns The delegated approval call ids, de-duplicated.
- */
-export function delegatedApprovalIds(msg: UIMessage): Set<string> {
-  const ids = new Set<string>();
-  if (!Array.isArray(msg.parts)) return ids;
-  const { claimed } = scanSubagentBrackets(msg.parts);
-  for (const part of msg.parts) {
-    if (!claimed.has(part)) continue;
-    const p = part as unknown as Record<string, unknown>;
-    if (p.state !== "approval-requested") continue;
-    const id = typeof p.toolCallId === "string" ? p.toolCallId : "";
-    if (id) ids.add(id);
-  }
-  return ids;
-}
-
-/**
  * Build the UI-facing message the transcript renders from one raw
  * protocol message.
  *

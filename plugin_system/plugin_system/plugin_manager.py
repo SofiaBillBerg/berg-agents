@@ -34,10 +34,11 @@ This class manages the complete plugin lifecycle:
 import asyncio
 import importlib
 import logging
-import sys
-
 from pathlib import Path
+import sys
 from typing import Any
+
+from plugin_system import AgentCapability, ToolCapability
 
 # NOTE: app/harness are typed as Any to avoid a circular import
 # (berg_agents/__init__ -> app -> harness -> plugin_system -> app).
@@ -57,7 +58,6 @@ from plugin_system.exceptions import (
 from plugin_system.lifecycle.bergplugin import BergPlugin
 from plugin_system.lifecycle.lifecycle_states import PluginState
 from plugin_system.plugin_context import PluginContext
-
 
 logger = logging.getLogger(__name__)
 
@@ -437,13 +437,35 @@ class PluginManager:
         logger.info(f"Resolved load order for {len(load_order)} plugins")
 
         # Load plugins in dependency order
+        failed: list[str] = []
         for plugin_id in load_order:
             try:
                 await self.load_plugin(plugin_id or "unknown")
             except Exception as e:
+                # The traceback stays, because the cause is in it. What
+                # does NOT is worth having: a per-plugin traceback is
+                # noise when several break at once, and the count and
+                # the names are the thing an operator reads first.
+                failed.append(plugin_id or "unknown")
                 logger.exception(
                     f"Failed to load {plugin_id or 'unknown'}, continuing: {e}"
                 )
+
+        # NAMED, not counted. "3 plugins failed" sends the reader hunting
+        # through the scrollback for which three; the names are the
+        # answer, and they are short enough to log whole. This is the
+        # line that says first-hand whether a breakage is one plugin or
+        # all of them — the difference between a bad config entry and a
+        # broken plugin base class.
+        if failed:
+            logger.warning(
+                "Plugins loaded with %d failure(s): %s (of %d discovered)",
+                len(failed),
+                ", ".join(failed),
+                len(load_order),
+            )
+        else:
+            logger.info("Plugins loaded: %d, no failures", len(load_order))
 
         logger.info("Plugin loading complete")
 
@@ -604,7 +626,7 @@ class PluginManager:
             module_path, class_name = entry.metadata.entry_point.split(":")
 
             # Ensure the plugin directory is importable so local
-            # plugins (e.g. berg_plugins/shared-todo) resolve without
+            # plugins (e.g. berg_plugins/my-plugin) resolve without
             # requiring an installed distribution.
             plugin_dir = entry.metadata.path
             if plugin_dir is not None:
@@ -628,8 +650,15 @@ class PluginManager:
             return plugin_instance
 
         except Exception as e:
-            logger.exception(f"Failed to import plugin {entry.plugin_id}: {e}")
-            raise PluginError(f"Failed to import {entry.plugin_id}") from e
+            # `entry.plugin_id` is only populated when a caller sets it,
+            # and `register()` never does — so this read `None` for every
+            # discovery-sourced plugin and an import failure announced
+            # itself as "Failed to import None", with the real name
+            # visible only in the outer message. The id lives on the
+            # metadata; read it from there.
+            plugin_id = entry.plugin_id or entry.metadata.id
+            logger.exception(f"Failed to import plugin {plugin_id}: {e}")
+            raise PluginError(f"Failed to import {plugin_id}") from e
 
     async def _load_plugin_settings(self, entry: PluginEntry) -> dict[str, Any]:
         """Resolve a plugin's settings from manifest + config + env.
@@ -721,14 +750,13 @@ class PluginManager:
                 # Persist every capability in the registry so pilots
                 # and UI bridges can enumerate plugin tools/agents.
                 await self.registry.register_capability(plugin_id, cap)
-                if cap.type == "tool":
+                if isinstance(cap, ToolCapability):
                     # Tool registration with the harness happens here
                     # once ToolCatalog gains a plugin-tool slot (later).
                     logger.debug(f"Registering tool: {cap.tool}")
-                elif cap.type == "agent":
+                elif isinstance(cap, AgentCapability):
                     # Register agent
                     logger.debug(f"Registering agent: {cap.agent_class}")
-                # Add other capability types as needed
 
             except Exception as e:
                 logger.exception(

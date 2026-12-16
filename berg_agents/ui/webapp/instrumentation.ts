@@ -31,6 +31,7 @@
  *
  * @see https://nextjs.org/docs/app/guides/instrumentation
  */
+/*
 export async function register(): Promise<void> {
   if (process.env.NEXT_RUNTIME !== "edge") {
     const { getWorld } = await import("workflow/runtime");
@@ -40,3 +41,4 @@ export async function register(): Promise<void> {
     await world.start?.();
   }
 }
+*/

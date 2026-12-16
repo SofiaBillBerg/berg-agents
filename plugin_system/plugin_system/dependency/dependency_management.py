@@ -19,9 +19,8 @@
 
 """Dependency management for the plugin system."""
 
-import logging
-
 from collections import defaultdict
+import logging
 
 from plugin_system.dependency.version_parsing import Version, VersionConstraint
 from plugin_system.discovery.plugin_metadata import PluginMetadata
@@ -34,7 +33,6 @@ from plugin_system.exceptions import (
     VersionConflictError,
 )
 
-
 logger = logging.getLogger(__name__)
 
 
@@ -42,6 +40,7 @@ class DependencyGraph:
     """Plugin dependency graph."""
 
     def __init__(self) -> None:
+        """Initialize an empty dependency graph."""
         self.nodes: dict[str, PluginMetadata] = {}
         self.edges: dict[str, list[str]] = defaultdict(list)
         self.reverse_edges: dict[str, list[str]] = defaultdict(list)
@@ -71,7 +70,7 @@ class DependencyGraph:
         """
         visited = set()
         rec_stack = set()
-        parent = {}
+        parent: dict[str, str] = {}
 
         def dfs(node: str) -> list[str] | None:
             """Depth-first search to detect cycles."""
@@ -132,7 +131,7 @@ class DependencyGraph:
         queue = deque([
             node for node, degree in in_degree.items() if degree == 0
         ])
-        result = []
+        result: list[str] = []
 
         while queue:
             node = queue.popleft()
@@ -150,6 +149,7 @@ class DependencyResolver:
     """Resolve plugin dependencies."""
 
     def __init__(self, registry: PluginRegistry) -> None:
+        """Initialize resolver with plugin registry."""
         self.registry = registry
 
     async def resolve(
@@ -167,7 +167,7 @@ class DependencyResolver:
             DependencyError: If dependencies cannot be resolved
         """
         graph = DependencyGraph()
-        warnings = []
+        warnings: list[str] = []
 
         # Add all plugins to graph
         for plugin in plugins:
@@ -241,7 +241,7 @@ class ConflictResolver:
             )
 
             # Collect all constraints for this plugin
-            constraints = []
+            constraints: list[str] = []
             for plugin in plugins:
                 for dep in plugin.dependencies:
                     if dep.id == plugin_id:

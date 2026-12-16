@@ -13,11 +13,9 @@ classifiers = ["Development Status :: 3 - Alpha",
     "Programming Language :: Python :: 3.14",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
-    "Programming Language :: Python :: 3.15",
-    "Operating System :: OS Independent"]
-dependencies = [
-
-] # use dependency groups
+    "Programming Language :: Python :: 3.15"]
+  #  "Operating System :: OS Independent"]
+dependencies = [] # use dependency groups
 
 [build-system]
 requires = ["uv-build>=0.11.26,<0.22"]
@@ -45,37 +43,46 @@ agent-deps = [
     "a2a-sdk[all]>=1.3.1",
     "agent-client-protocol>=0.11.1",
     "ai>=0.10.1",
+    "asyncpg>=0.32.0",
     "authlib==1.9.2",
     "cachetools==7.2.8",
     "click>=8.5.0",
     "cryptography>=50.0.2",
-    "fastapi",
+    "dotenv>=0.9.9",
+    "fasta2a[pydantic-ai]>=2.1.1",
+    "fastapi[standard]>=0.165.0",
     "fastmcp-slim==4.2.0a1",
+    "genai-prices[cli]>=0.2.5",
     "httpx2[cli]>=2.9.1",
     "httpx>=0.28.1",
     "jsonpointer==3.7",
     "jsonschema>=4.26.0",
+    "llmrouter-lib>=0.4.0",
     "markdown>=3.11.3",
     "ollama>=0.6.2",
     "openai-agents>=0.25.0",
     "openai>=3.42.1",
     "pandas>=2.3.3",
     "prompt-toolkit>=3.0.53",
-    "pydantic-ai-harness[acp,anthropic,code-mode,coder,dynamic-workflow,researcher]>=0.71.0",
-    "pydantic-ai-slim[duckduckgo,openai,web-fetch]>=2.71.0",
-    "pydantic-ai>=2.71.0",
+    "pydantic-ai-backend>=0.3.0",
+    "pydantic-ai-harness[acp,anthropic,code-mode,coder,dynamic-workflow,researcher,skills]>=0.76.0",
+    "pydantic-ai-slim[duckduckgo,openai,spec,web-fetch]>=2.76.0",
+    "pydantic-ai>=2.76.0",
     "pydantic-config>=0.4.0",
+    "pydantic-deep[cli,web]>=0.3.50",
     "pydantic-settings>=2.15.0",
     "pydantic>=2.14.4",
     "python-dotenv>=1.2.3",
     "pyyaml>=6.0.3",
     "requests>=2.34.2",
     "rich>=13.5.2",
+    "subagents-pydantic-ai>=0.2.25",
     "typer>=0.28.0",
     "typesafe-sdk>=0.7.4",
-    "uvicorn>=0.52.1",
-    'vercel-workflow>=0.13.1 ;  sys_platform == "linux"']
-docs = ["pydoctor>=25.10.1",
+    "tzdata>=2026.6",
+    "uvicorn[standard]>=0.52.1"]
+docs = [
+    "pydoctor>=25.10.1",
     "quarto>=0.1.0"]
 
 dev = [
@@ -96,6 +103,7 @@ dev = [
     "ty>=0.0.99",
     "types-pyyaml>=6.0.12.20260906",
     "uv>=0.12.9",
+    "watchfiles>=1.3.0",
     "wheel>=0.45.1"]
 tests = ["coverage>=7.16.0",
     "hypothesis>=6.165.10",
@@ -109,7 +117,6 @@ plugin-deps = ["plugin-system"]
 
 
 [optional-dependencies]
-dev-usage = ["berg-plugin-shared-todo"]
 extra-features = ["mempalace> = 3.11.0"]
 # [project.scripts]
 # berg_agents = "berg_agents.cli:main"
@@ -128,7 +135,6 @@ torch = [{ index = "pytorch-cpu", marker = "sys_platform != 'linux'" },
     { index = "pytorch-cu130", marker = "sys_platform == 'linux'" }]
 torchvision = [{ index = "pytorch-cpu", marker = "sys_platform != 'linux'" },
     { index = "pytorch-cu130", marker = "sys_platform == 'linux'" }]
-berg-plugin-shared-todo = { path = "berg_plugins/shared-todo/dist/berg_plugin_shared_todo-0.0.1.tar.gz" }
 plugin-system = { workspace = true }
 
 
@@ -153,8 +159,7 @@ extra-index-url = ["https://download.pytorch.org/whl/cu130"]
 index-strategy = "unsafe-best-match"
 
 [tool.uv.workspace]
-members = ["plugin_system",
-    "."]
+members = ["plugin_system", "."]
 
 
 [tool.uv]
@@ -185,9 +190,9 @@ extend-fixable = ["I",
     "D"]
 
 ignore = ["line-too-long",
-    "unused-noqa",
-    "blind-except",
-    "non-imperative-mood",
+    "unused-suppression-comment",
+    "catch-exception-or-base-exception",
+    "non-imperative-docstring-summary",
     "missing-todo-author",
     "missing-copyright-notice",
     "line-contains-todo",
@@ -217,13 +222,13 @@ extend-select = ["E",
     "FBT"]
 task-tags = ["TODO", "FIX", "BUG", "CHECK", "CONTROL"]
 extend-ignore = ["too-many-blank-lines", # Blank-line count is the formatter's job; E303 fights `ruff format` under preview.
-    "boolean-default-value-positional-argument",
-    "boolean-type-hint-positional-argument",
-    "too-many-arguments",
-    "missing-blank-line-after-summary",
+    "boolean-positional-parameter-default",
+    "boolean-annotated-positional-parameter",
+    "too-many-parameters",
+    "incorrect-blank-line-after-docstring-summary",
     "import-outside-top-level",
     "too-many-locals",
-    "too-many-statements"]
+    "too-many-statements", "redundant-exception-in-logging-message"]
 
 [tool.ruff.lint.isort]
 detect-same-package = true # This will allow isort to detect when imports are from the same package and group them together.
@@ -291,7 +296,7 @@ line-length = 80
 
 [tool.ruff.lint.per-file-ignores]
 "*.ipynb" = ["unused-import",
-    "undefined-local-with-import-star",
+    "star-import",
     "line-too-long",
     "T20"]
 # Ignore unused imports and wildcard imports in Jupyter notebooks.
@@ -299,12 +304,18 @@ line-length = 80
     "magic-value-comparison",
     "ARG",
     "implicit-namespace-package",
-    "no-self-use"]
+    "unused-self", "unsorted-imports"]
 "project_utils/*.py" = ["unused-import",
     "non-pep604-annotation-union",
     "non-pep604-annotation-optional",
     "non-pep585-annotation",
     "line-too-long"]
+"scripts/*.py" = ["unused-import",
+    "non-pep604-annotation-union",
+    "non-pep604-annotation-optional",
+    "non-pep585-annotation",
+    "line-too-long"]
+
 
 
 [tool.black]
@@ -429,7 +440,7 @@ redundant-condition = "error"
 respect-type-ignore-comments = true
 
 [tool.ty.environment]
-extra-paths = ["berg_agents/", "stubs/", ".venv/", "plugin_system/"]
+extra-paths = ["stubs/", ".venv/", "plugin_system/"]
 root = ["."]
 
 [tool.pyanalyze]
@@ -499,67 +510,3 @@ strict_undefined_checks = true
 use_rewrite = false
 disable = ['pyi-error']
 report_errors = true
-
-[tool.skylos]
-complexity = 25
-nesting = 15
-max_args = 30
-max_lines = 300
-god_file_max_lines = 800
-god_file_max_definitions = 20
-god_file_max_top_level_definitions = 50
-duplicate_strings = 20
-model = "omniroute/free"
-base_url = "http://localhost:20128/v1"
-exclude = ["**/.*",
-    "notes",
-    "berg_agents.egg-info",
-    "**/*cache*",
-    "build",
-    "_extensions",
-    ".*/",
-    "aws",
-    "**/archive",
-    "requirements.txt",
-    "**/*.json",
-    "**/node_modules",
-    "**/data",
-    ".venv",
-    "notes"]
-ignore = ["SKY-S101", "SKY-L021", "SKY-U005"]
-
-[tool.skylos.masking]
-names = []
-decorators = []
-bases = []
-
-[tool.skylos.dead_code]
-entrypoints = []
-
-[tool.skylos.vibe]
-extra_phantom_names = []
-extra_phantom_decorators = []
-extra_credential_names = []
-extra_sensitive_file_keywords = []
-extra_network_timeout_calls = []
-
-[tool.skylos.architecture]
-strict = false
-# Q802/Q803 are file-level I/A/D architecture signals by default. Set this to
-# true only if those signals should block strict gates in this project.
-enforce_iad = false
-
-[tool.skylos.whitelist]
-names = []
-
-[tool.skylos.whitelist.documented]
-
-[tool.skylos.whitelist.temporary]
-
-[tool.skylos.gate]
-fail_on_critical = true
-max_critical = 10
-max_high = 7
-max_security = 0
-max_quality = 10
-strict = false

@@ -35,13 +35,12 @@ plugin system and berg_agents, never the reverse.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 import inspect
 import logging
-
-from collections.abc import Callable, Iterable
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from types import FunctionType
 from typing import Any
-
 
 logger = logging.getLogger(__name__)
 
@@ -49,7 +48,7 @@ logger = logging.getLogger(__name__)
 _MAX_SEGMENT = 96
 
 
-def _safe_segment(value: str, *, fallback: str) -> str:
+def safe_segment(value: str, *, fallback: str) -> str:
     """Make one path segment safe to place under the project folder.
 
     A segment that escapes its parent would move a plugin's store outside
@@ -66,6 +65,33 @@ def _safe_segment(value: str, *, fallback: str) -> str:
     return cleaned[:_MAX_SEGMENT] or fallback
 
 
+def _reject_escape(raw: str, label: str) -> None:
+    """Refuse one raw segment that would leave the project folder.
+
+    Runs on the raw value, before anything is built from it: an absolute
+    path (which would drop the project folder from the join), a Windows
+    drive or UNC root, or a ``..`` part. Sanitizing and re-checking the
+    joined result happen too, but by then the value is already a path.
+
+    :param raw: The segment as configured, or as it arrived.
+    :param label: What the segment is, for the refusal message.
+    :raises ValueError: When the segment would leave the folder.
+    """
+    p_posix = PurePosixPath(raw)
+    p_windows = PureWindowsPath(raw)
+    if (
+        p_posix.is_absolute()
+        or p_windows.is_absolute()
+        or p_windows.drive
+        or p_windows.root
+        or raw.startswith(("\\\\", "//"))
+        # Backslashes are a separator on Windows and a filename character
+        # on POSIX, so both spellings are normalized before the check.
+        or ".." in PurePosixPath(raw.replace("\\", "/")).parts
+    ):
+        raise ValueError(f"{label} {raw!r} would leave the project folder")
+
+
 def session_dir_for(
     project_dir: Path,
     subdir: str,
@@ -80,9 +106,22 @@ def session_dir_for(
     :param session_id: Session id, or None for the default key.
     :param default_key: Folder name used when there is no session.
     :return: Absolute path (not created here).
+    :raises ValueError: When a configured segment would leave the project.
     """
-    key = _safe_segment(session_id or "", fallback=default_key)
-    return Path(project_dir) / subdir / key
+    _reject_escape(subdir, "session scope subdir")
+    _reject_escape(default_key, "session scope default key")
+    _reject_escape(session_id or "", "session id")
+    base = Path(project_dir).resolve()
+    safe_subdir = safe_segment(subdir, fallback="session")
+    key = safe_segment(session_id or "", fallback=default_key)
+    candidate = (base / safe_subdir / key).resolve()
+    try:
+        candidate.relative_to(base)
+    except ValueError as exc:
+        raise ValueError(
+            f"Session scope path escapes project directory: {candidate}"
+        ) from exc
+    return candidate
 
 
 def _rebind_tool(tool: Any, parameter: str, directory: Path) -> Any:
@@ -95,11 +134,15 @@ def _rebind_tool(tool: Any, parameter: str, directory: Path) -> Any:
     """
     from pydantic_ai.tools import Tool
 
-    function: Callable[..., Any] = getattr(tool, "function", None) or tool
+    raw_fn = getattr(tool, "function", None) or tool
+    if not isinstance(raw_fn, FunctionType):
+        raise TypeError(
+            f"Expected a function for tool binding, got {type(raw_fn).__name__}"
+        )
+    function: FunctionType = raw_fn
+
     signature = inspect.signature(function)
     if parameter not in signature.parameters:
-        # The manifest declared a parameter the tool does not take; the
-        # tool is still usable, just not session-scoped. Skip binding.
         raise KeyError(
             f"{getattr(tool, 'name', function.__name__)} has no "
             f"parameter {parameter!r}"
@@ -111,19 +154,17 @@ def _rebind_tool(tool: Any, parameter: str, directory: Path) -> Any:
     }
 
     def bound(*args: Any, **kwargs: Any) -> Any:
-        # The store is decided here; a caller passing the argument is
-        # ignored rather than honoured.
+        """Bound version of the original function with *parameter* set to *directory*.
+
+        :param args: Positional arguments for the original function.
+        :param kwargs: Keyword arguments for the original function.
+        """
         kwargs.pop(parameter, None)
         return function(*args, **{parameter: str(directory)}, **kwargs)
 
     bound.__name__ = function.__name__
     bound.__qualname__ = function.__qualname__
     bound.__doc__ = function.__doc__
-    # Plugin modules annotate with ``Annotated`` for parameter
-    # descriptions (often as string annotations under
-    # ``from __future__ import annotations``). pydantic-ai resolves type
-    # hints against the wrapper's globals, so copy the plugin's across to
-    # keep the generated schema identical to the unbound tool's.
     bound.__globals__.update({
         k: v
         for k, v in function.__globals__.items()
@@ -132,7 +173,7 @@ def _rebind_tool(tool: Any, parameter: str, directory: Path) -> Any:
     bound.__annotations__ = {
         k: v for k, v in function.__annotations__.items() if k != parameter
     }
-    bound.__signature__ = signature.replace(  # type: ignore[attr-defined]
+    bound.__signature__ = signature.replace(  # ty: ignore[missing-attribute]
         parameters=list(kept.values())
     )
     return Tool(bound, name=getattr(tool, "name", function.__name__))
@@ -152,6 +193,9 @@ def bind_session_scope(
     :param directory: Directory the bound tools must use.
     :return: New tool list; unbound tools keep their original identity.
     """
+    # The directory arrives confined to the project folder: the segments
+    # it was built from were refused if they could escape
+    # (see session_dir_for), so this creates a folder under the project.
     directory.mkdir(parents=True, exist_ok=True)
     out: list[Any] = []
     for tool in tools:

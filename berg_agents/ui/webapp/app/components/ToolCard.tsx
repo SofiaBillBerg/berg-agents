@@ -107,12 +107,12 @@ export const ToolCard = ({
       {open && (
         <div className="flex flex-col gap-1 px-2 pb-1.5">
           {input && (
-            <pre className="font-mono bg-surface-soft p-1.5 rounded text-[11px] overflow-auto max-h-40 whitespace-pre-wrap">
+            <pre className="font-mono bg-surface-soft p-1.5 rounded text-[11px] overflow-auto max-h-[50vh] whitespace-pre-wrap">
               {input}
             </pre>
           )}
           {output !== undefined && (
-            <pre className="font-mono bg-surface-soft p-1.5 rounded text-[11px] overflow-auto max-h-64 whitespace-pre-wrap">
+            <pre className="font-mono bg-surface-soft p-1.5 rounded text-[11px] overflow-auto max-h-[50vh] whitespace-pre-wrap">
               {outputText}
             </pre>
           )}

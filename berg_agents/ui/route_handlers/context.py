@@ -18,17 +18,52 @@
 """Context endpoints.
 
 Extracted from ``create_router`` — one concern per module. Covers the
-config-driven context catalog (memory/skills/MCP) and the shared
-Shared Context API that backs the in-app editor.
+config-driven context catalog (memory/skills/MCP) and the Shared Context API that backs the in-app editor.
 """
 
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
+import re
 from typing import Any
 
+from berg_agents.agent_utilities.agent_card import DEFAULT_AGENT
 from berg_agents.ui.sessions import SessionManager
 from fastapi import APIRouter, HTTPException
+
+#: ``---\nname: x\ndescription: y\n---`` frontmatter block.
+_FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*\n?", re.DOTALL)
+
+
+def _list_skill_frontmatter() -> list[dict[str, Any]]:
+    """Name + description per ``SKILL.md`` in the skill search paths.
+
+    A listing for the Context tab, not a loader: the harness's own Skills
+    capability discovers and offers the skills to the model. Earlier skill
+    directories shadow a later one of the same name.
+    """
+    from berg_agents.config.paths import skills_dirs
+    import yaml
+
+    found: dict[str, dict[str, Any]] = {}
+    for directory in skills_dirs():
+        if not directory.is_dir():
+            continue
+        for skill_dir in sorted(directory.iterdir()):
+            path = skill_dir / "SKILL.md"
+            if not path.is_file():
+                continue
+            match = _FRONTMATTER_RE.match(path.read_text(encoding="utf-8"))
+            meta: dict[str, Any] = {}
+            if match:
+                meta = yaml.safe_load(match.group(1)) or {}
+            name = str(meta.get("name") or skill_dir.name)
+            found[name] = {
+                "name": name,
+                "description": str(meta.get("description") or ""),
+                "path": str(path)}
+    return list(found.values())
 
 
 def register_context_routes(
@@ -54,7 +89,6 @@ def register_context_routes(
         """
         from pathlib import Path
 
-        from berg_agents.capabilities.skills import list_skills
         from berg_agents.config.settings import get_settings
         from berg_agents.tools.mcp_toolsets import list_servers
 
@@ -83,13 +117,11 @@ def register_context_routes(
                 {"path": str(m), "exists": _exists(m)}
                 for m in (settings.memory or [])
             ],
-            "skills": list_skills(
-                settings.skills, root_dir=sessions._harness_root_dir()
-            ),
+            "skills": _list_skill_frontmatter(),
             "mcp_servers": list_servers(),
             "active": {
                 "provider": sessions.active_provider,
-                "model": sessions.active_model}}
+                "model": sessions.agent_model(DEFAULT_AGENT)}}
 
     @router.get("/api/context/shared")
     async def shared_context_catalog() -> dict[str, Any]:
@@ -100,7 +132,7 @@ def register_context_routes(
         """
         from berg_agents.core.shared_context import SECTIONS, SharedContext
 
-        ctx = SharedContext.resolve(sessions._harness_root_dir())
+        ctx = SharedContext.resolve(Path(sessions._harness_root_dir()))
         return {
             "scopes": ctx.scopes(),
             "sections": [
@@ -130,7 +162,7 @@ def register_context_routes(
                 status_code=404,
                 detail=f"Unknown section '{section}'. Valid: {', '.join(SECTIONS)}.",
             )
-        ctx = SharedContext.resolve(sessions._harness_root_dir())
+        ctx = SharedContext.resolve(Path(sessions._harness_root_dir()))
         return {
             "section": section,
             "content": ctx.read(section),
@@ -145,7 +177,7 @@ def register_context_routes(
 
         Sections are validated against ``SECTIONS`` so only known context
         files are writable — no arbitrary paths (workspace files ride the
-        one shared file-access path, added with E2).
+        one shared file-access path).
 
         :param section: Section name.
         :param body: ``content`` (required), optional ``mode``
@@ -168,7 +200,7 @@ def register_context_routes(
         mode = str(body.get("mode") or "write")
         scope = str(body.get("scope") or "project")
         why = str(body.get("why") or "")
-        ctx = SharedContext.resolve(sessions._harness_root_dir())
+        ctx = SharedContext.resolve(Path(sessions._harness_root_dir()))
         if mode == "append":
             changed = ctx.append(
                 section, content, author="human:ui", why=why, scope=scope

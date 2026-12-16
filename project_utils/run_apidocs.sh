@@ -33,6 +33,9 @@ else
     echo "✗ Could not find .venv/bin/activate"
   fi
 fi
+# Remove apidocs and _site/apidocs directories to ensure a clean build - if they exist
+rm -rf apidocs _site/apidocs
+echo "Generating API docs using pydoctor..."
 uv run pydoctor -c pydoctor.ini
 echo "Deleting apidocs/index.html to avoid redirect issues..."
 rm -f apidocs/index.html
@@ -43,4 +46,5 @@ rm -rf _site/apidocs
 mkdir -p _site/apidocs
 cp -rL apidocs/* _site/apidocs/
 echo ""
+echo "API docs deployed to: _site/apidocs/"
 echo "============================================"

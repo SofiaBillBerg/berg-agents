@@ -12,15 +12,19 @@ reflect a release; ongoing in-tree work appears under **Unreleased**.
 Each entry is based on the active build path in `main`, plus internal
 plan notes; versions are repository-wide, not subsystem-specific.
 
-## [Unreleased] --- 2026-10-16
+## Unreleased --- 2026-10-16
 
 ### Plan status
 
 - Plugin system has reached a stable pilot state; Shared-ToDo is the
-  reference plugin.
+  reference **UI-surface** plugin --- it ships the Todos panel and
+  registers no capabilities.
   UI bridge, schema removals, generic dispatch, session
   convergence, memory/compaction, and todo subtasks were all landed and
   verified in the browser.
+- The plan store moved out of the plugin and into berg; the pilot now
+  demonstrates the split between a host-owned capability and a
+  plugin-shipped surface.
 
 ### Added
 
@@ -28,9 +32,17 @@ plan notes; versions are repository-wide, not subsystem-specific.
   config-driven settings, capabilities registry, chat integration,
   adapter bridging for skills (19) and MCP servers (7), and generic
   tool dispatch.
-- **Real plugin pilot**: `berg-plugin-shared-todo` with 10 tools and its
-  own UI bundle (full manifest reference in
+- **Real plugin pilot**: `berg-plugin-shared-todo` with its own UI
+  bundle (full manifest reference in
   ` plugins/SHARED-TODO.qmd`).
+  Its usage notes below reflect the state after the plan store moved.
+- **Plan store in berg** (`berg_agents/plans`): the shared todo list's
+  tools in `tools.py`, the per-session binding in `store.py`
+  (`plan_tools(root_dir, session_id)`), and endpoints
+  `GET /api/plans` plus `POST /api/plans/tools/{tool_name}` in
+  `berg_agents/ui/route_handlers/plans.py`.
+  Plans live at
+  `{config}/projects/<project-id>/todos/<session-key>/`.
 - **Plugin UI bridge**: manifests declare a `ui:` block; the backend
   resolves it to a `entry_url`/`entry_built` pair and the host mounts the
   plugin's built React component through `window.BergRuntime` (React,
@@ -38,8 +50,11 @@ plan notes; versions are repository-wide, not subsystem-specific.
   Cached by URL, `no-cache`
   on `/berg-plugins/*`, and reports load failures honestly.
 - **Generic dispatch** --- `POST /api/plugins/{id}/tools/{tool}` runs the
-  plugin tool and JSON-encodes non-string results; all shared-todo UI
-  traffic is now through this single path.
+  plugin tool and JSON-encodes non-string results; it stays the single
+  path for plugin tools, but the Todos panel no longer uses it: with the
+  plan store in berg, the panel calls
+  `POST /api/plans/tools/{tool}` directly and the plugin system is out of
+  the path entirely.
   Todo-specific routes and
   schemas were removed from the host.
 - **Skill/MCP adapter plugins** exposing settings/meta primarily through
@@ -69,17 +84,35 @@ plan notes; versions are repository-wide, not subsystem-specific.
   per-operation for thread affinity.
 - **Shared-todo UI**: `/berg-plugins/...` integration, resizable docked
   surface (divider, 280--viewport-420), `onCount` badge, auto-refresh on
-  `refreshKey`, subtask checkboxes as plain accessible buttons,
+  `refreshKey` (mount and surface switch --- a surface-only plugin lists
+  no transcript tools, so agent plan-tool calls no longer bump it),
+  subtask checkboxes as plain accessible buttons,
   add/delete/rename inline editing, filters, descriptions, `delete_todo`.
 - **Plugin user config**: `.berg-config` and `.berg-agents` remain
-  neighbours; `.berg-agents/.shared_todo/config.yaml` supplies manifest
-  settings (fixed from always-empty).
+  neighbours; per-plugin settings load from `{config}/.{slug}/config.yaml`
+  against the manifest schema (fixed from always-empty).
+  The surface-only shared-todo manifest declares no schema, so
+  `.berg-agents/.shared_todo/config.yaml` is inert leftover data.
 - **Docs**: MEMORY, SHARED-TODO pilot, PLUGIN-UI contract; CONFIGURATION
   path resolver notes, TOOLS, QUICKSTART, USAGE, FAQ, CHEATSHEET,
   CONTRIBUTING rebuild.
 
 ### Changed
 
+- **The plan store is berg's own**: the shared todo list's tools moved
+  out of `berg-plugin-shared-todo` into `berg_agents/plans`, and the
+  chat turn (`berg_agents/ui/route_handlers/chat.py`) plus delegated
+  runs (`berg_agents/coordination/runs.py`) call
+  `berg_agents.plans.plan_tools(root_dir, session_id)` directly instead
+  of the plugin registry.
+- **shared-todo is surface-only**: its manifest keeps identity and the
+  `ui:` block and declares no `capabilities`, no `settings_schema`, no
+  `session_scope` and no `toolset.roles`;
+  `SharedToDoPlugin.get_capabilities()` returns `[]`.
+  The plugin-system bypass that used to resolve the store for every agent
+  while ignoring the manifest's role list (`get_plan_store_tools`, and
+  `_plan_store_unbound`) is deleted, along with the per-path dedupe
+  workarounds.
 - Config directory rule consolidated in `berg_agents/config/paths.py`:
   `BERG_AGENTS_CONFIG_DIR` → existing `.berg-config` → `.berg-agents` →
   `~/.berg-agents`.
@@ -129,7 +162,7 @@ plan notes; versions are repository-wide, not subsystem-specific.
 - Whether skills and MCP belong in the plugin registry at all vs.
   first-class (open architecture question).
 
-## [0.2.0] - 2025-11-02
+## 0.2.0 - 2025-11-02
 
 ### Added
 
@@ -147,7 +180,7 @@ plan notes; versions are repository-wide, not subsystem-specific.
 - Missing module signatures in `API.qmd`.
 - Typo in `README.qmd`.
 
-## [0.1.0] - 2025-09-15
+## 0.1.0 - 2025-09-15
 
 ### Initial release
 

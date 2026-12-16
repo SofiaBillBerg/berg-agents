@@ -41,8 +41,8 @@
 
 import type { ChatMessage } from "@/harness";
 
-import React, { useEffect, useRef, useState } from "react";
-import { RiPauseCircleLine } from "@remixicon/react";
+import React, { useRef, useState } from "react";
+import { RiArchive2Line, RiPauseCircleLine } from "@remixicon/react";
 import { math } from "@streamdown/math";
 
 import { ToolCard } from "./ToolCard";
@@ -66,7 +66,20 @@ export interface ChatTranscriptProps {
   /** Whether the assistant turn is currently streaming (animates code blocks). */
   isAnimating?: boolean;
   /** Answer a delegated task's gated write from its own card. */
-  onResolveDelegatedApproval?: (callId: string, approved: boolean) => void;
+  onAnswerApproval?: (callId: string, approved: boolean) => void;
+  /** The session whose run tree carries the pending gates. */
+  sessionId?: string;
+  /**
+   * The derived model view for this session, when one is stored. The
+   * authoritative history is still recorded and rendered in full; this
+   * only says that the next request uses a shorter working view.
+   */
+  workingHistory?: {
+    present: boolean;
+    working_messages: number;
+    authoritative_messages: number;
+    compacted: boolean;
+  } | null;
   /** Optional tool results to display as collapsible cards */
   toolResults?: ToolResult[];
 }
@@ -95,26 +108,78 @@ export function ChatTranscript({
   hitlRequest,
   onExport,
   toolResults,
-  onResolveDelegatedApproval}: ChatTranscriptProps) {
+  onAnswerApproval,
+  sessionId,
+  workingHistory}: ChatTranscriptProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
 
-  // Follow the bottom while new content streams in. When auto-scroll is on the
-  // transcript always sticks to the latest message so the user can read the
-  // agent's reasoning and output as it lands without scrolling manually. When
-  // off the viewport stays where the user left it.
+  // Follow the live edge only while the reader is AT it.
+  //
+  // The old rule was "scroll when the message count changes", which fails
+  // both ways: an answer that grows inside one message never moved the
+  // viewport, so reading a streaming reply meant scrolling by hand; and a
+  // reader who scrolled up to read back was pulled to the bottom on the
+  // next chunk, losing the place they had found. Both are the reader
+  // being moved against their intent.
+  //
+  // So the truth is measured, not assumed: `atLiveEdge` records whether
+  // the viewport is at the bottom, every scroll updates it, and content
+  // growth only follows while it holds. Scrolling away releases the
+  // follow; "Jump to latest" re-engages it and moves.
   const [autoScroll, setAutoScroll] = useState(true);
-  const lastCount = useRef(transcript.length);
-  useEffect(() => {
+  const [atEdge, setAtEdge] = useState(true);
+  const lastHeight = useRef(0);
+
+  // Distance from the bottom that still counts as "at the live edge".
+  const LIVE_EDGE_SLACK = 48;
+
+  const scrollToBottom = React.useCallback(() => {
     const el = scrollRef.current;
-    if (!el || !autoScroll) return;
-    if (transcript.length !== lastCount.current) {
-      lastCount.current = transcript.length;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    setAtEdge(true);
+  }, []);
+
+  const handleScroll = React.useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    setAtEdge(
+      el.scrollHeight - el.scrollTop - el.clientHeight <= LIVE_EDGE_SLACK,
+    );
+  }, []);
+
+  React.useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !autoScroll || !atEdge) return;
+    // Follow growth, not just new rows: a streaming answer gets taller
+    // inside one message, and that is exactly when the reader needs the
+    // viewport held to the live edge.
+    if (el.scrollHeight !== lastHeight.current) {
+      lastHeight.current = el.scrollHeight;
       el.scrollTop = el.scrollHeight;
     }
-  }, [transcript, autoScroll]);
+  }, [transcript, autoScroll, atEdge]);
 
   return (
     <>
+      {workingHistory?.present && workingHistory.compacted ? (
+        <div
+          className="mb-2 flex shrink-0 items-center gap-2 rounded-md border border-border/60 bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground"
+          role="note"
+        >
+          <RiArchive2Line aria-hidden className="size-4 shrink-0" />
+          <span>
+            <span className="font-medium text-foreground">
+              Compacted for the model: {workingHistory.working_messages} of{" "}
+              {workingHistory.authoritative_messages} recorded messages in its
+              working view
+            </span>
+            {" · "}
+            an earlier stretch is carried as a summary; your full history is
+            still here and still searchable.
+          </span>
+        </div>
+      ) : null}
       <Card className="mb-2 flex min-h-0 flex-1 flex-col">
         <CardContent className="flex min-h-0 flex-1 flex-col p-1.5">
           {/* Auto-scroll toggle - stays with the transcript so the user can
@@ -131,18 +196,37 @@ export function ChatTranscript({
               {autoScroll ? "⏬ Autoscroll ON" : "⏸ Autoscroll OFF"}
             </button>
             <span className="text-[10px] text-muted-foreground">
-              {autoScroll ? "following new messages" : "viewport pinned"}
+              {autoScroll && atEdge
+                ? "following new messages"
+                : "viewport pinned"}
             </span>
+            {/* The way back to the live edge, which also re-engages
+                following: a reader who scrolled away to read back has an
+                explicit way back instead of being dragged. */}
+            <button
+              aria-label="Jump to the latest message"
+              className="ml-auto rounded-md border border-border bg-background px-2 py-0.5 text-xs disabled:opacity-40"
+              disabled={autoScroll && atEdge}
+              type="button"
+              onClick={() => {
+                setAutoScroll(true);
+                scrollToBottom();
+              }}
+            >
+              ⏬ Jump to latest
+            </button>
           </div>
           <div
             ref={scrollRef}
             className="conversation-container"
             id={CHAT_SCROLL_ID}
+            onScroll={handleScroll}
           >
             <MessageList
               history={transcript}
               isAnimating={isAnimating}
-              onResolveDelegatedApproval={onResolveDelegatedApproval}
+              sessionId={sessionId}
+              onAnswerApproval={onAnswerApproval}
             />
 
             {/* HITL Pending Notice */}

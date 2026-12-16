@@ -47,7 +47,6 @@ import {
   Dialog,
   DialogFooter,
   DialogHeader,
-  DialogOverlay,
   DialogTitle} from "@/components/ui/dialog";
 
 export function FailureDialog({
@@ -61,57 +60,91 @@ export function FailureDialog({
 }) {
   const copyDetail = () => {
     if (!failure) return;
+    const text = failure.detail;
+    // A selection is the fallback that always works: when the clipboard
+    // is unavailable the user can still select and copy, which is why
+    // the text is in a focusable, selectable block rather than an image.
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(text).catch(() => {
+        window.getSelection()?.removeAllRanges();
+      });
+      return;
+    }
     try {
-      void navigator.clipboard?.writeText(failure.detail);
+      const area = document.createElement("textarea");
+      area.value = text;
+      area.setAttribute("readonly", "");
+      area.style.position = "fixed";
+      area.style.opacity = "0";
+      document.body.appendChild(area);
+      area.select();
+      document.execCommand("copy");
+      document.body.removeChild(area);
     } catch {
-      // Clipboard unavailable (permissions/private mode) - the text is
-      // still on screen and the Details panel keeps a persistent copy.
+      // Nothing left to try: the text stays on screen and selectable.
     }
   };
 
   return (
-    <DialogOverlay
+    <Dialog
+      aria-label="Failure details"
       isOpen={failure != null}
+      // Not modal: see the shared Dialog's `trapFocus` prop. A modal
+      // notice put aria-hidden on the page, which turned the focused
+      // header button into a hidden focus target ("Blocked aria-hidden
+      // on an element because its descendant retained focus") and made
+      // the transcript - the thing the failure is ABOUT - unreachable
+      // until dismissal.
+      trapFocus={false}
       onOpenChange={(open) => {
         if (!open) onDismiss();
       }}
     >
-      <Dialog aria-label="Failure details">
-        <DialogHeader>
-          <DialogTitle
-            className={
-              failure?.kind === "recovery" ? "" : "text-(--berg-status-error)"
-            }
-          >
-            {failure?.kind === "recovery" ? "🛠 " : "❌ "}
-            {failure?.kind === "run"
-              ? "This turn failed"
-              : failure?.kind === "recovery"
-                ? "Recovered automatically"
-                : "Send failed"}
-          </DialogTitle>
-        </DialogHeader>
+      {/* ONE dialog: this used to nest a second Dialog inside the first,
+          which clipped the frame, cut the reason off mid-word, and let a
+          click on a button fall through to the outer dialog's close -
+          so Copy read as "dismiss" and the reason was unreachable.
+          The reason is a developer's message and can be long, so the
+          body scrolls inside a bounded height instead of being cut. */}
+      <DialogHeader>
+        <DialogTitle
+          className={
+            failure?.kind === "recovery" ? "" : "text-(--berg-status-error)"
+          }
+        >
+          {failure?.kind === "recovery" ? "🛠 " : "❌ "}
+          {failure?.kind === "run"
+            ? "This turn failed"
+            : failure?.kind === "recovery"
+              ? "Recovered automatically"
+              : "Send failed"}
+        </DialogTitle>
+      </DialogHeader>
 
-        <div className="space-y-2">
-          <p className="text-sm whitespace-pre-wrap">{failure?.detail}</p>
-          {failure?.hint && (
-            <p className="text-sm text-muted-foreground">{failure.hint}</p>
-          )}
-        </div>
+      {/* A server error names a model call, a file path or a request id -
+          all of which must survive being read, so pre-wrap and a
+          scrollable box rather than a clipped paragraph. */}
+      <div className="max-h-[40vh] overflow-y-auto rounded-md border border-border bg-muted/40 p-3">
+        <pre className="text-sm whitespace-pre-wrap break-words font-mono">
+          {failure?.detail}
+        </pre>
+      </div>
+      {failure?.hint && (
+        <p className="text-sm text-muted-foreground">{failure.hint}</p>
+      )}
 
-        <DialogFooter>
-          <Button variant="secondary" onPress={copyDetail}>
-            Copy error
+      <DialogFooter>
+        <Button variant="secondary" onPress={copyDetail}>
+          Copy error
+        </Button>
+        {failure?.kind === "send" && onRetry && (
+          <Button variant="secondary" onPress={onRetry}>
+            ↻ Retry last
           </Button>
-          {failure?.kind === "send" && onRetry && (
-            <Button variant="secondary" onPress={onRetry}>
-              ↻ Retry last
-            </Button>
-          )}
-          <Button onPress={onDismiss}>Got it</Button>
-        </DialogFooter>
-      </Dialog>
-    </DialogOverlay>
+        )}
+        <Button onPress={onDismiss}>Got it</Button>
+      </DialogFooter>
+    </Dialog>
   );
 }
 

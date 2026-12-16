@@ -7,8 +7,9 @@ format: html
 # Quick Start
 
 This guide gets BergAgents installed and running against a local model,
-the web UI, and the Shared-ToDo plugin, while naming every path and flag
-that is actually supported by the current code.
+the web UI, and the Todos panel (berg's own surface over its plan store),
+while naming every path and flag that is actually supported by the
+current code.
 
 ## 1. Prerequisites
 
@@ -62,8 +63,7 @@ allowed):
   },
   "defaultModel": "qwen3.5:9b",
   "harness": { "enable_learning": true, "enable_hitl": true },
-  "BERG_AGENT_SKILLS": "["./.agents/skills/"]",
-   "BERG_AGENT_PLUGINS": "["./.shared_todo/"]"
+  "BERG_AGENT_SKILLS": "["./.agents/skills/"]"
 }
 ```
 
@@ -112,22 +112,22 @@ NEXT_PUBLIC_API_BASE_URL=http://localhost:8001 npx next dev -p 3000
 Port precedence is usually 3001 if 3000 is taken.
 FastAPI allows CORS from any `localhost`/`127.0.0.1` port.
 
-## 5. Optional shared-todo bundle build
+## 5. Todos panel (no build step)
 
-The shared-todo is the reference/pilot plugin (see
-[Shared-ToDo pilot](plugins/SHARED-TODO.qmd)).
+The Todos panel is berg's own surface, compiled into the web app with the
+rest of it.
+There is nothing to install and no bundle to build: the panel
+is registered in `app/surfaces/native.tsx`, and the backend declares it in
+`GET /api/plans`.
+The store behind it --- the tools and the Markdown files
+--- is `berg_agents/plans`, reached at
+`POST /api/plans/tools/{tool_name}`.
+See [Todos panel](TODOS.qmd).
 
-```bash
-cd berg_plugins/shared-todo
-npm install   # or: bun install
-npm run build:ui
-cd ../..
-# Output should land at berg_plugins/shared-todo/ui/dist/todo-surface.js
-```
-
-The host reads that file over ` /berg-plugins/shared-todo/...` and treats
-React/ReactDOM/`@heroui/react` as externals resolved at runtime against
-`window.BergRuntime` - do not add a second React instance in the bundle.
+A **plugin** that ships its own UI is a separate case: it builds one
+bundle, the host serves it under `/berg-plugins/<plugin-dir>/…`, and
+React/ReactDOM are externals resolved at runtime against
+`window.BergRuntime` --- see [Plugin UI](plugins/PLUGIN-UI.qmd).
 
 ## 6. Run BergAgents
 
@@ -169,8 +169,12 @@ the created app for background use.
 - `http://localhost:8001/` loads the UI without hydration failures.
 - `http://localhost:8001/api/tools` (and web `/api/tools`) returns both
   low/high-risk tools as registered.
-- `GET http://localhost:8001/api/plugins` (in UI or curl) lists
-  `berg-plugin-shared-todo`, 10 tools, and `ui.entry_built: true`.
+- `GET http://localhost:8001/api/plugins` (in UI or curl) lists the
+  plugins this checkout has installed --- none by default.
+- `GET http://localhost:8001/api/plans` names the project's plan
+  directory and the panel's `surface` block;
+  `POST /api/plans/tools/list_todo_items` returns the snapshot the panel
+  renders.
 - The `📋 Todos` button appears in the toolbar; clicking toggles both
   directions.
 - `GET http://localhost:8001/_next/...` 404s only mean the production
@@ -211,6 +215,7 @@ the created app for background use.
 - [Configuration](CONFIGURATION.qmd) - provider-centric blocks & env vars
 - [Tools](TOOLS.qmd) - what the agent can touch and approval gates
 - [Memory & Compaction](MEMORY.qmd) - how MEMORY.md injection works
-- [Shared-ToDo pilot](plugins/SHARED-TODO.qmd) and [Plugin UI](plugins/PLUGIN-UI.qmd) - conformance reference
+- [Todos panel](TODOS.qmd) - the plan panel and its store
+- [Plugin UI](plugins/PLUGIN-UI.qmd) - the runtime plugin surface contract
 
 See [CONTRIBUTING](CONTRIBUTING.qmd) for coding + testing rules.

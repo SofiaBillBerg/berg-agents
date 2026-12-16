@@ -25,9 +25,7 @@ import asyncio
 
 # Resource Tracking
 import logging
-
 from typing import Any
-
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +34,7 @@ class PluginResources:
     """Track resources allocated by a plugin."""
 
     def __init__(self, plugin_id: str) -> None:
+        """Initialize resource tracker for a plugin."""
         self.plugin_id = plugin_id
         self.tasks: set[asyncio.Task] = set()
         self.connections: list[Any] = []

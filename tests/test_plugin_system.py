@@ -1,176 +1,182 @@
-#!/usr/bin/env python3
-
-
-#  Test script for Berg Agents Plugin System
+# Berg Agents is a sophisticated multi-agent system built with a modular, extensible architecture. The system follows a harness-based execution model with multiple specialized agents working together.
 #
+# Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
 #
-#  This program is free software: you can redistribute it and/or modify
-#  it under the terms of the GNU Affero General Public License as
-#  published by the Free Software Foundation, either version 3 of the
-#  License, or (at your option) any later version.
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as
+# published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with this program.  If not, see <https://gnu.org/licenses/agpl-3.0.html>.
 
-"""
-Test script for the plugin system.
+"""The plugin system discovers, loads and enables the plugins it is given.
 
-Tests:
-1. Plugin discovery
-2. Plugin loading
-3. Plugin enabling
-4. SharedTodo plugin functionality
+The fixture plugin is built inside ``tmp_path`` for every test, so the
+suite asserts the general contract - manifest, discovery, load, enable,
+capability registration - without depending on any plugin this checkout
+happens to ship.
 """
+
+from __future__ import annotations
 
 import asyncio
-import logging
-import sys
 
-from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from plugin_system import PluginManager
+
+#: The id the fixture plugin declares.
+FIXTURE_ID = "berg-plugin-fixture"
+
+#: The fixture manifest. Identity, one tool capability, auto-enable.
+_MANIFEST = """
+id: "berg-plugin-fixture"
+version: "0.0.1"
+name: "Fixture Plugin"
+description: "A minimal plugin for the plugin-system tests."
+entry_point: "fixture_pkg.fixture:FixturePlugin"
+capabilities:
+  - type: tool
+    id: "fixture"
+    name: "Fixture"
+    description: "Echo one string."
+    tools: ["echo"]
+lifecycle:
+  auto_enable: true
+"""
+
+#: The fixture's Python. One tool, no settings, no lifecycle work.
+_MODULE = '''
+"""The fixture plugin's entry point."""
+
+from pydantic_ai.tools import Tool
+
+from plugin_system.lifecycle.bergplugin import BergPlugin
+from plugin_system.plugin_context import PluginContext
+from plugin_system.plugin_contract import ToolCapability
 
 
-# Add parent directory to path for imports
-sys.path.insert(0, str(Path(__file__).parent))
+def echo(text: str) -> str:
+    """Return ``text`` unchanged.
+
+    :param text: The string to return.
+    :return: The same string.
+    """
+    return text
 
 
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-)
+class FixturePlugin(BergPlugin):
+    """One tool capability, so registration has something to prove."""
 
-logger = logging.getLogger(__name__)
+    async def on_load(self, context: PluginContext) -> None:
+        """Accept the load; this plugin has nothing to read.
 
-# setup test environment variables for the plugin system and mark for testing
+        :param context: Plugin context (unused).
+        """
+        _ = context
+
+    def get_capabilities(self) -> list:
+        """The plugin's one tool.
+
+        :return: A single ``ToolCapability`` wrapping ``echo``.
+        """
+        return [
+            ToolCapability(
+                type="tool",
+                tool=Tool(echo, name="echo"),
+                risk_level="low",
+            )
+        ]
+'''
 
 
 @pytest.fixture
-def test_env() -> dict[str, str]:
-    return {
-        "PLUGIN_PATH": str(Path(__file__).parent.parent / "berg_plugins"),
-        "TODO_PATH": "./test_todos/"}
+def plugin_root(tmp_path: Path) -> Path:
+    """A plugin directory holding the fixture plugin.
+
+    :param tmp_path: The test's own temporary directory.
+    :return: Directory to hand to discovery.
+    """
+    package = tmp_path / "plugins" / "fixture" / "fixture_pkg"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    (package / "fixture.py").write_text(_MODULE, encoding="utf-8")
+    (package.parent / "plugin.yaml").write_text(_MANIFEST, encoding="utf-8")
+    return tmp_path / "plugins"
 
 
-@dataclass
-class MockBergAgentsApp:
-    """Mock BergAgentsApp for testing."""
+def test_discovery_finds_a_plugin_declared_on_a_search_path(
+    plugin_root: Path,
+) -> None:
+    """Discovery reports the plugin whose manifest sits on the path.
 
-    def __init__(self) -> None:
-        """Mock app initialization."""
-        self.name = "test-app"
+    Asserted by id rather than by a count, so "found something, not this"
+    cannot pass.
+    """
+    from plugin_system.discovery.discovery_process import PluginDiscovery
 
-
-@dataclass
-class MockHarness:
-    """Mock Harness for testing."""
-
-    def __init__(self) -> None:
-        """Mock harness initialization."""
-        self.name = "test-harness"
+    discovered = asyncio.run(PluginDiscovery().discover_all([plugin_root]))
+    ids = {meta.id for meta in discovered}
+    assert FIXTURE_ID in ids, f"not discovered: {sorted(ids)}"
 
 
-async def main() -> None:
-    """Run plugin system tests."""
-    logger.info("=== Berg Agents Plugin System Test ===\n")
+def test_the_manifest_is_parsed_into_the_declared_identity(
+    plugin_root: Path,
+) -> None:
+    """The manifest is the source of the id and entry point discovery uses.
 
-    # Create mock app and harness
-    app = MockBergAgentsApp()
-    harness = MockHarness()
+    :param plugin_root: Directory holding the fixture plugin.
+    """
+    from plugin_system.discovery.discovery_process import load_manifest
 
-    # Create plugin manager
-    logger.info("1. Creating PluginManager...")
-    manager = PluginManager(app, harness)
+    metadata = load_manifest(plugin_root / "fixture" / "plugin.yaml")
+    assert metadata.id == FIXTURE_ID
+    assert metadata.entry_point == "fixture_pkg.fixture:FixturePlugin"
+    assert metadata.path == plugin_root / "fixture"
 
-    # Initialize
-    logger.info("2. Initializing plugin system...")
+
+def test_the_manager_loads_and_enables_the_plugin(plugin_root: Path) -> None:
+    """The manager reaches ENABLED, not merely discovery.
+
+    Discovery is not loading; a plugin that discovers and never enables
+    contributes no tools to a turn.
+    """
+    from plugin_system import PluginManager
+
+    class _App:
+        """The app surface the manager is constructed against."""
+
+        def __init__(self) -> None:
+            self.name = "test-app"
+
+    class _Harness:
+        """The harness surface the manager is constructed against."""
+
+        def __init__(self) -> None:
+            self.name = "test-harness"
+
+    manager = PluginManager(_App(), _Harness())
+    asyncio.run(_drive(manager, plugin_root))
+
+
+async def _drive(manager: Any, plugin_root: Path) -> None:
+    """Initialize, discover, load and enable, then assert the state.
+
+    :param manager: The manager under test.
+    :param plugin_root: Directory holding the fixture plugin.
+    :raises AssertionError: When the plugin does not reach ENABLED.
+    """
     await manager.initialize()
-
-    # Discover plugins
-    logger.info("3. Discovering plugins...")
-    plugin_path = Path(__file__).parent.parent / "berg_plugins"
-    logger.info(f"   Searching in: {plugin_path}")
-
-    discovered = await manager.discover_plugins([plugin_path])
-    logger.info(f"   ✓ Discovered {len(discovered)} plugins")
-
-    for metadata in discovered:
-        logger.info(
-            f"     - {metadata.name} ({metadata.id}) v{metadata.version}"
-        )
-
-    # List plugins
-    logger.info("\n4. Listing registered plugins...")
-    plugins = await manager.list_plugins()
-    for plugin in plugins:
-        logger.info(f"   - {plugin['name']}: {plugin['state']}")
-
-    # Load all plugins
-    logger.info("\n5. Loading plugins...")
+    await manager.discover_plugins([plugin_root])
     await manager.load_all()
-
-    # Enable all plugins
-    logger.info("\n6. Enabling plugins...")
     await manager.enable_all()
-
-    # Check final state
-    logger.info("\n7. Final plugin states:")
-    plugins = await manager.list_plugins()
-    for plugin in plugins:
-        logger.info(f"   - {plugin['name']}: {plugin['state']}")
-
-    # Test SharedTodo plugin functionality
-    logger.info("\n8. Testing SharedTodo plugin tools...")
-
-    # Get the plugin instance
-    todo_plugin = manager.get_plugin("berg-plugin-shared-todo")
-    if todo_plugin:
-        logger.info("   ✓ SharedTodo plugin loaded")
-
-        # Test tools
-        from shared_todo.tools import complete_todo, create_todo, list_todos
-
-        # Create a test todo
-        logger.info("\n   Creating test todo...")
-        result = create_todo(
-            title="Test Plugin System",
-            description="Verify that the plugin system works correctly",
-            todo_path="./test_todos/",
-        )
-        logger.info(f"   {result}")
-
-        # List todos
-        logger.info("\n   Listing todos...")
-        todos = list_todos(todo_path="./test_todos/")
-        logger.info(f"\n{todos}")
-
-        # Complete the todo
-        logger.info("   Completing todo...")
-        result = complete_todo("test_plugin_system", todo_path="./test_todos/")
-        logger.info(f"   {result}")
-
-        # List completed todos
-        logger.info("\n   Listing completed todos...")
-        todos = list_todos(status="done", todo_path="./test_todos/")
-        logger.info(f"\n{todos}")
-
-    else:
-        logger.error("   ✗ SharedTodo plugin not found")
-
-    # Shutdown
-    logger.info("\n9. Shutting down plugin system...")
-    await manager.shutdown()
-
-    logger.info("\n=== Test Complete ===")
-    logger.info("✓ All tests passed!")
-
-
-if __name__ == "__main__":
-    try:
-        asyncio.run(main())
-    except KeyboardInterrupt:
-        logger.info("\nTest interrupted by user")
-    except Exception as e:
-        logger.exception(f"\n✗ Test failed: {e}")
-        sys.exit(1)
+    states = {p["id"]: p["state"] for p in await manager.list_plugins()}
+    assert states.get(FIXTURE_ID) == "enabled", states

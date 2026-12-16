@@ -1,7 +1,7 @@
 flavor = "quarto"
 
 [format]
-line-width = 80
+line-width = 100
 wrap = "semantic"
 math-delimiter-style = "preserve"
 math = "reflow"
@@ -28,12 +28,12 @@ task-lists = true
 yaml-metadata-block = true
 
 [formatters]
-r = "air"
+r = "arity"
 python = "ruff"
 js = "prettier"
 ts = "prettier"
 [linters]
-r = "air"
+r = "arity"
 python = "ruff"
 sh = "shfmt"
 js = "eslint"

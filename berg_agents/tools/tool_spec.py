@@ -228,7 +228,7 @@ def infer_risk_class(name: str) -> RiskClass:
     """Infer a tool's risk class from its name.
 
     Tools whose names contain read-only hints map to ``"low"``; everything
-    else defaults to ``"medium"``.  :func:tool_adapter._infer_risk_class # TODO: This function reference a file that is deleted.
+    else defaults to ``"medium"``.  :func:tool_spec.infer_risk_class
     builds on this by adding MCP-server-based classification (sensitive
     servers map to ``"high"``, read-only servers to ``"low"``).
 
@@ -303,7 +303,7 @@ def _resolve_annotation(
 
     Modules that use ``from __future__ import annotations`` expose
     annotations as strings at runtime.  This helper consults
-    :func:`typing.get_type_hints` to turn them back into real types so
+    :func:`~typing.get_type_hints` to turn them back into real types so
     type-inference downstream (``_python_type_to_json``) sees ``int`` and
     not ``"int"``.
 
@@ -442,7 +442,7 @@ def make_tool_spec(
     doc = (func.__doc__ or "").strip()
     first_line = doc.split("\n", 1)[0].strip() if doc else ""
     return ToolSpec(
-        name=getattr(name or func.__name__, "strip", lambda: func.__name__)(),
+        name=getattr(name or func.__name__, "strip", lambda: func.__name__)(),  # ty: ignore[missing-attribute]
         description=description or first_line,
         params=tuple(params),
         execute=func,
@@ -615,14 +615,6 @@ def filter_specs_by_model(
 def render_tool_inventory(specs: Iterable[ToolSpec]) -> str:
     """Render a tool inventory whose parameter names are DERIVED, not written.
 
-    The reason this exists rather than a literal in a prompt: a hand-written
-    list goes stale the moment a tool is added, renamed, or changes a parameter,
-    and a stale list is worse than none - the model sends a key the tool rejects
-    and cannot make progress. That failure is what this replaced (2026-11-12: a
-    specialist burned its turn on `read_file(path=...)` against a tool that takes
-    `file_path`). Derived from the specs the tools are actually registered with,
-    so the prompt cannot disagree with the toolset.
-
     Optional parameters are marked ``?`` and required ones are not, because a
     model that omits an optional argument is fine and one that omits a required
     one is not - the difference is worth a character.
@@ -725,22 +717,26 @@ def _tool_specs_from_tools(tools: dict[str, Any]) -> list[ToolSpec]:
             ToolSpec(
                 name=name,
                 description=_clean_tool_description(tool_def.description or ""),
-                params=[
+                params=tuple(
                     ToolParam(
                         name=param_name,
-                        type=str(prop.get("type", "string"))
-                        if isinstance(prop, dict)
-                        else "string",
-                        description=str(prop.get("description", ""))
-                        if isinstance(prop, dict)
-                        else "",
+                        type=(
+                            str(prop.get("type", "string"))
+                            if isinstance(prop, dict)
+                            else "string"
+                        ),
+                        description=(
+                            str(prop.get("description", ""))
+                            if isinstance(prop, dict)
+                            else ""
+                        ),
                         required=param_name in required,
-                        enum=prop.get("enum")
-                        if isinstance(prop, dict)
-                        else None,
+                        enum=(
+                            prop.get("enum") if isinstance(prop, dict) else None
+                        ),
                     )
                     for param_name, prop in properties.items()
-                ],
+                ),
                 execute=None,
                 risk_class=infer_risk_class(name),
             )

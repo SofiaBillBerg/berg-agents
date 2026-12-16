@@ -1,0 +1,12 @@
+# yaml-language-server: $schema=agent_schema.json
+model: ''
+name: master-agent
+description: ''
+instructions: ''
+capabilities:
+  - AskUser
+  - RetryOnModelErrors
+  - Thinking:
+      effort: high
+  - Caching
+  - ToolSearch

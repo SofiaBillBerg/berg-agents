@@ -22,19 +22,16 @@
 # Configuration Manager
 import logging
 import os
-import re
-
 from pathlib import Path
+import re
 from typing import Any
-
-import yaml
-
-from jsonschema import ValidationError, validate
 
 from plugin_system.config.file_watcher import FileWatcher
 from plugin_system.exceptions import ConfigValidationError
 from plugin_system.lifecycle.lifecycle_hooks import PluginLifecycle
 
+from jsonschema import ValidationError, validate
+import yaml
 
 logger = logging.getLogger(__name__)
 
@@ -54,9 +51,9 @@ def _project_config_dir() -> Path:
 def plugin_slug(plugin_id: str) -> str:
     """Short config name for a plugin id.
 
-    ``berg-plugin-shared-todo`` -> ``shared_todo``, matching the
+    ``berg-plugin-my-plugin`` -> ``my_plugin``, matching the
     directory convention under ``.berg-agents/``
-    (``.berg-agents/.shared_todo/config.yaml``).
+    (``.berg-agents/.my_plugin/config.yaml``).
 
     :param plugin_id: Full plugin identifier.
     :return: Slug with underscores.

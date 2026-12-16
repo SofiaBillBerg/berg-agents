@@ -20,9 +20,8 @@
 """Plugin lifecycle management hooks."""
 
 import asyncio
-import logging
-
 from datetime import datetime
+import logging
 from typing import Any
 
 from plugin_system.discovery.plugin_entry import PluginEntry
@@ -37,7 +36,6 @@ from plugin_system.exceptions import (
 from plugin_system.lifecycle.lifecycle_states import PluginState
 from plugin_system.plugin_context import PluginContext
 from plugin_system.plugin_contract import PluginCapability
-
 
 logger = logging.getLogger(__name__)
 
@@ -132,15 +130,22 @@ class PluginLifecycle:
         await self._set_state(entry, PluginState.ENABLING)
 
         try:
+            instance = entry.instance
+            if instance is None:
+                raise PluginEnableError(
+                    f"Plugin instance not loaded: {plugin_id}"
+                )
+
             context = await self._create_context(entry)
 
             # Call on_enable hook
             await asyncio.wait_for(
-                entry.instance.on_enable(context), timeout=self.timeout
+                instance.on_enable(context), timeout=self.timeout
             )
 
             # Register capabilities
-            capabilities = entry.instance.get_capabilities()
+            capabilities = instance.get_capabilities()
+
             for cap in capabilities:
                 await self.registry.register_capability(plugin_id, cap)
                 await self._register_capability_with_system(entry, cap)
@@ -189,10 +194,11 @@ class PluginLifecycle:
                 await self._unregister_capability_from_system(entry, cap)
 
             # Call on_disable hook
-            await asyncio.wait_for(
-                entry.instance.on_disable(context), timeout=self.timeout
-            )
-
+            instance = entry.instance
+            if instance is not None:
+                await asyncio.wait_for(
+                    instance.on_disable(context), timeout=self.timeout
+                )
             # Transition to DISABLED
             await self._set_state(entry, PluginState.DISABLED)
             entry.enabled_at = None
@@ -303,11 +309,24 @@ class PluginLifecycle:
     async def _create_context(self, entry: PluginEntry) -> PluginContext:
         """Create plugin context."""
         from berg_agents import BergAgentsApp, Harness
+        from berg_agents.config.paths import plugins_dir, plugins_dirs
 
+        plugin_dir = (
+            entry.metadata.path
+            if entry.metadata.path is not None
+            else next(
+                (
+                    d / entry.metadata.id
+                    for d in plugins_dirs()
+                    if (d / entry.metadata.id).is_dir()
+                ),
+                plugins_dir() / entry.metadata.id,
+            )
+        )
         return PluginContext(
             plugin_id=entry.metadata.id,
             plugin_version=entry.metadata.version,
-            plugin_dir=entry.metadata.path,
+            plugin_dir=plugin_dir,
             app=BergAgentsApp(),  # Will be set by plugin manager
             harness=Harness(),
             config=self.config,

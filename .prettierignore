@@ -14,3 +14,4 @@
 **/.*
 **/transcripts
 **/berg_agent_outputs
+/docs/styles/custom.css
