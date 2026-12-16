@@ -27,6 +27,8 @@ from __future__ import annotations
 import logging
 from typing import Annotated, Any
 
+from plugin_system.session_scope import _safe_segment
+
 from berg_agents.agent_utilities import spec_export as se
 from berg_agents.agent_utilities.agent_card import DEFAULT_AGENT
 from berg_agents.core.harness import Harness
@@ -36,6 +38,14 @@ from berg_agents.ui.sessions import SessionManager
 from fastapi import APIRouter, HTTPException, Query, Response
 
 logger = logging.getLogger(__name__)
+
+
+def _sanitize_session_id(raw: str | None) -> str | None:
+    """Normalize a user-provided session id for downstream path binding."""
+    if raw is None:
+        return None
+    cleaned = _safe_segment(str(raw), fallback="")
+    return cleaned or None
 
 
 def register_agent_routes(
@@ -150,9 +160,13 @@ def register_agent_routes(
             assert session is not None, (
                 "session id is required to export an agent"
             )
+            sanitized_session = _sanitize_session_id(session)
+            assert sanitized_session is not None, (
+                "session id is required to export an agent"
+            )
             built = await _build_turn_agent(
                 sessions,
-                session_id=session,
+                session_id=sanitized_session,
                 agent=agent_name,
                 model_id=sessions.agent_model(agent_name),
             )

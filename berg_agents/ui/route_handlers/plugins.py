@@ -30,10 +30,20 @@ import json
 import logging
 from typing import Any
 
+from plugin_system.session_scope import _safe_segment
+
 from berg_agents.ui.sessions import SessionManager
 from fastapi import APIRouter, HTTPException
 
 logger = logging.getLogger(__name__)
+
+
+def _sanitize_session_id(raw: Any) -> str | None:
+    """Normalize a user-provided session id for downstream path binding."""
+    if raw is None:
+        return None
+    cleaned = _safe_segment(str(raw), fallback="")
+    return cleaned or None
 
 
 async def _run_plugin_tool(
@@ -168,7 +178,7 @@ def register_plugin_routes(
         # against that session's scoped store — the same one the chat
         # agent writes — instead of a process-global cwd or a manifest
         # default every session would share.
-        session_id = str((body or {}).get("sessionId") or "") or None
+        session_id = _sanitize_session_id((body or {}).get("sessionId"))
         try:
             result = await _run_plugin_tool(
                 plugin_id, tool_name, args, root_dir, session_id=session_id
