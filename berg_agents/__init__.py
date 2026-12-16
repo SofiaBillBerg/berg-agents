@@ -8,24 +8,18 @@ The main entry point is BergAgentsApp:
 
 Or via CLI:
     python -m berg_agents --web
-    python -m berg_agents --tui
 
 **Importing a submodule must not import the application.** This package root is
 deliberately lazy: importing ``berg_agents.<anything>`` used to run this file,
 which imported ``berg_agents.app`` and the whole harness on the way. That is fine
-for a user of the package and wrong for two consumers that import *inside* it:
-
-* the durable workflow runtime re-imports a workflow's module on every replay
-  inside a sandbox that forbids nondeterminism — and ``berg_agents.app`` pulls in
-  the harness, which calls ``uuid.uuid4()`` (``os.urandom()`` underneath) at
-  import time. The runtime refused the run with
-  ``SandboxRestrictionError: Cannot call os.urandom() inside a workflow``.
-* anything measuring or tracing import cost paid for the app before it asked.
+for a user of the package and wrong for a consumer that imports *inside* it and
+pays for the app before it asked — anything measuring or tracing import cost.
 
 So the public names stay exactly as they were, but resolve on first use through
 PEP 562 (``__getattr__``), and importing a submodule runs only this docstring.
 ``import berg_agents; berg_agents.BergAgentsApp`` behaves as before;
-``from berg_agents.workflow.turn import turn`` no longer drags the app in.
+``from berg_agents.ui.route_handlers.chat import register_chat_routes`` no longer
+drags the app in.
 """
 
 from __future__ import annotations

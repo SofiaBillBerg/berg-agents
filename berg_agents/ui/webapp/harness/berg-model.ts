@@ -11,13 +11,13 @@
  */
 
 /*
- * A model that survives a workflow step boundary, on whatever wire its
+ * A model that survives a serialization boundary, on whatever wire its
  * provider speaks.
  *
  * TWO things this file exists for, and the second is the one that was broken:
  *
- * 1. SERIALIZATION. A `WorkflowAgent` runs each model call as its own step, and
- *    anything handed across that boundary is serialized. The AI SDK's providers
+ * 1. SERIALIZATION. A model handed to the AI SDK across a step boundary is
+ *    serialized. The AI SDK's providers
  *    serialize their *config*, and `serializeModelOptions` keeps only JSON
  *    values — so `baseURL` and the request `url` builder (both functions, or
  *    behind one) are dropped, and a deserialized `openai-compatible` model
@@ -261,7 +261,7 @@ export class BergModel {
  * precisely the defect this replaces.
  *
  * @param spec - What `GET /api/providers/resolve` answered.
- * @returns A model that can cross a workflow step boundary intact.
+ * @returns A model whose endpoint survives serialization.
  */
 export function bergModel(spec: ModelSpec): BergModel {
   return new BergModel(spec);

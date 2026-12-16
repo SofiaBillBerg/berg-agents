@@ -35,7 +35,6 @@ import prettier from "eslint-config-prettier/flat";
 import eslintNextPlugin from "@next/eslint-plugin-next";
 export default defineConfig(
   globalIgnores([
-    "app/.well-known/workflow/**",
     ".next/**",
     "out/**",
     "build/**",

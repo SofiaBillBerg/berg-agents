@@ -17,7 +17,7 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://gnu.org/licenses/agpl-3.0.html>.
 
-"""Entry point: python -m berg_agents --web / --tui."""
+"""Entry point: python -m berg_agents --web."""
 
 from __future__ import annotations
 
@@ -78,12 +78,6 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument(
         "--web", action="store_true", help="Run web server (default)"
     )
-    parser.add_argument(
-        "--tui",
-        "--cli",
-        action="store_true",
-        help="Run TUI instead of web server",
-    )
     parser.add_argument("--host", default="0.0.0.0", help="Host to bind to")
     parser.add_argument(
         "--port", type=int, default=8001, help="Port to listen on"
@@ -120,14 +114,8 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
 
 
 def main() -> None:
-    """Run web (default) or TUI based on args."""
+    """Serve the web app."""
     opts = _parse_args(sys.argv[1:])
-    if opts.tui:
-        from berg_agents.ui.cli_ui import run_tui
-
-        run_tui()
-        return
-
     BergAgentsApp.create().serve(
         host=opts.host,
         port=opts.port,

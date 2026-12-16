@@ -66,7 +66,7 @@ def create_router(
     :param sessions: Session store (needed for model override in chat).
     :param providers: Configured provider/model pairs.
     :param web_port: The port the app will serve on, threaded from ``--port``.
-        Only the workflow queue needs it, so berg's port stays a launch
+        Only the A2A surface needs it, so berg's port stays a launch
         argument and never becomes a second source of truth.
     :return: Configured APIRouter.
     """

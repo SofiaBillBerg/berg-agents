@@ -282,6 +282,9 @@ stop-berg-agents: ## Find process that might be related to the Berg-Agents web-u
 	fi
 
 # ======= Formatters and documentation targets =======
+run-check: ## Run the quick bash script to check the Berg-Agents package
+	@echo "Running the bash script to check the Berg-Agents package"
+	@bash project_utils/run_check.sh
 
 run-diagrams: ## Run the bash script to generate diagrams for the Berg-Agents package
 	@echo "Running the bash script to generate diagrams for the Berg-Agents package"
@@ -299,7 +302,11 @@ render-readme: ## Run the bash script to render the README.md file for the Berg-
 	@echo "Running the bash script to render the README.md file for the Berg-Agents package"
 	@bash project_utils/render_readme.sh
 
-panasch-lint: ## Ru n panache formatter
+run-build-docs: ## Run the bash script to build docs for the Berg-Agents package including generating diagrams, API docs, and rendering the README.md file
+	@echo "Running the bash script to build docs for the Berg-Agents package"
+	@bash project_utils/build_docs.sh
+
+panasch-lint: ## Run panache formatter
 	@panache lint . --config .panache.toml --fix
 
 panache-format: ## Run panache formatter

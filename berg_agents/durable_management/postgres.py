@@ -29,9 +29,7 @@ def dsn() -> str:
 
     Default points at the ``agents`` database the workspace owns.
     """
-    return os.getenv(
-        "BERG_PGTASK_DSN", "postgres://world:world@127.0.0.1:5434/agents"
-    )
+    return os.getenv("BERG_DSN", "postgres://world:world@127.0.0.1:5434/agents")
 
 
 def pool() -> Any:

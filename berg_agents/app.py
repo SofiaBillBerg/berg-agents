@@ -31,7 +31,6 @@ Usage:
 
     # CLI
     # $ python -m berg_agents --web
-    # $ python -m berg_agents --tui
 """
 
 from __future__ import annotations

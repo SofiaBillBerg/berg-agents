@@ -81,8 +81,8 @@ def register_context_routes(
 
         Memory files (``settings.memory``), skills (parsed frontmatter
         only, no bodies), and MCP servers (names + enabled flags -
-        live tool names need a running session). Mirrors the TUI
-        ``/memory`` ``/skills`` ``/mcps`` listings for the web UI.
+        live tool names need a running session), for the web UI's
+        context listings.
 
         :return: Dict with ``memory``, ``skills``, ``mcp_servers``,
             and the active provider/model.

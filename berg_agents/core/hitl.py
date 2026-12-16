@@ -86,7 +86,7 @@ class HitlRequest:
     :var tool_args: The arguments the model chose.  This is the shallow-copied mapping from the LLM response - the loop does not mutate it.
     :var risk_class: Inherited from :class:`ToolSpec.risk_class` (``"low" | "medium" | "high"``).
     :var allowed_decisions: Subset of :data:`HitlAction` values the resolver may pick.  Defaults to all three.
-    :var reason: Human-readable explanation the loop has computed (e.g. ``"edits a tracked file"``).  The TUI surfaces this.
+    :var reason: Human-readable explanation the loop has computed (e.g. ``"edits a tracked file"``).  The approval card surfaces this.
     """
 
     tool_call_id: str

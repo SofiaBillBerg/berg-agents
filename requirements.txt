@@ -313,6 +313,7 @@ attrs==26.1.0 \
     # via
     #   aiohttp
     #   jsonschema
+    #   jupyter-cache
     #   pydoctor
     #   pytype
     #   referencing
@@ -792,6 +793,7 @@ click==8.5.1 \
     #   ddgs
     #   httpx2
     #   huggingface-hub
+    #   jupyter-cache
     #   litellm
     #   rich-toolkit
     #   uvicorn
@@ -1865,7 +1867,9 @@ importlab==0.8.1 \
 importlib-metadata==8.9.0 \
     --hash=sha256:58850626cef4bd2df100378b0f2aea9724a7b92f10770d547725b047078f99ee \
     --hash=sha256:e0f761b6ea91ced3b0844c14c9d955224d538105921f8e6754c00f6ca79fba7f
-    # via litellm
+    # via
+    #   jupyter-cache
+    #   litellm
 incremental==24.11.0 \
     --hash=sha256:87d3480dbb083c1d736222511a8cf380012a8176c2456d01ef483242abbbcf8c \
     --hash=sha256:a34450716b1c4341fe6676a0598e88a39e04189f4dce5dc96f656e040baa10b3
@@ -2063,6 +2067,9 @@ jsonschema-specifications==2025.9.1 \
     --hash=sha256:98802fee3a11ee76ecaca44429fda8a41bff98b00a0f2838151b113f210cc6fe \
     --hash=sha256:b540987f239e745613c7a9176f3edb72b832a4ac465cf02712288397832b5e8d
     # via jsonschema
+jupyter-cache==1.0.1 \
+    --hash=sha256:16e808eb19e3fb67a223db906e131ea6e01f03aa27f49a7214ce6a5fec186fb9 \
+    --hash=sha256:9c3cafd825ba7da8b5830485343091143dff903e4d8c69db9349b728b140abf6
 jupyter-client==8.10.0 \
     --hash=sha256:5f73f24f22fa25192cfff6b23c051932a2473a797b05734aff495b392103e14e \
     --hash=sha256:9f7116294dca55f1785be880057d44544db9b1567718d92cb33c58886afb9497
@@ -2795,11 +2802,14 @@ narwhals==2.31.0 \
 nbclient==0.11.0 \
     --hash=sha256:04a134a5b087f2c5887f228aca155db50169b8cd9334dee6942c8e927e56081a \
     --hash=sha256:ef7fa0d59d6e1d41103933d8a445a18d5de860ca6b613b87b8574accdb3c2895
-    # via quarto
+    # via
+    #   jupyter-cache
+    #   quarto
 nbformat==5.11.1 \
     --hash=sha256:32d4521c68c6e7d5b29c76defaeed9f42ea733142b9b19f88277ce10390b9c4d \
     --hash=sha256:cc6698fa75f4fab8755ead786317815f13a6fee3b53311c0abb1a8b51d52f7ec
     # via
+    #   jupyter-cache
     #   nbclient
     #   quarto
 nest-asyncio2==1.7.4 \
@@ -4112,6 +4122,7 @@ pyyaml==6.0.4 \
     #   datasets
     #   gradio
     #   huggingface-hub
+    #   jupyter-cache
     #   kernels
     #   libcst
     #   litellm
@@ -4873,6 +4884,7 @@ sqlalchemy==2.1.10 \
     # via
     #   a2a-sdk
     #   alembic
+    #   jupyter-cache
 sse-starlette==3.7.2 \
     --hash=sha256:31885cef90bbc1aec78dbad5d2661491a469b97999bd08ca7f2c4e27d55887c6 \
     --hash=sha256:f5a4e7cce37f2ed317662dfd67c839b1f8091650ae95b69ca9fcb024e2df5557
@@ -4911,7 +4923,9 @@ sympy==1.14.0 \
 tabulate==0.10.0 \
     --hash=sha256:e2cfde8f79420f6deeffdeda9aaec3b6bc5abce947655d17ac662b126e48a60d \
     --hash=sha256:f0b0622e567335c8fabaaa659f1b33bcb6ddfe2e496071b743aa113f8774f2d3
-    # via pytype
+    # via
+    #   jupyter-cache
+    #   pytype
 tenacity==9.1.4 \
     --hash=sha256:6095a360c919085f28c6527de529e76a06ad89b23659fa881ae0649b867a9d55 \
     --hash=sha256:adb31d4c263f2bd041081ab33b498309a57c77f9acf2db65aadf0898179cf93a

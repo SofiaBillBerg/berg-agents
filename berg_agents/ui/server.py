@@ -319,8 +319,8 @@ def create_app(
     :param providers: Provider/model pairs; resolved from settings when None.
     :param active_provider: Active provider override.
     :param web_port: The port this app will serve on, from ``--port``. Forwarded
-        to the workflow routes so the runtime's queue client points back at the
-        port berg is actually on.
+        to the A2A surface so a peer's callback URL points back at the port
+        berg is actually on.
     :return: Configured FastAPI application.
     """
     settings = get_settings()
@@ -443,8 +443,8 @@ def create_app(
             base_url=f"http://127.0.0.1:{web_port}",
         )
     except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a protocol must not stop the app
-        # Failure-isolated like the plugin warmup above: the web UI, chat and
-        # workflow host keep serving even if the A2A surface cannot start.
+        # Failure-isolated like the plugin warmup above: the web UI and chat
+        # keep serving even if the A2A surface cannot start.
         logger.warning("A2A agent surface not mounted: %s", exc)
 
     @app.get("/api/health")
@@ -461,10 +461,10 @@ def create_app(
     # DEPRECATED (2026-11-12) — retained intentionally, not yet removed.
     #
     # This block mounted the static export of the webapp on the API's own
-    # origin. It is now inert: `next.config.mjs` removed `output: "export"` so
-    # a real Next server can host the Workflow runtime (`withWorkflow`), and
-    # `dist/` is a server build with no `index.html` — so the condition below is
-    # false and this branch falls through to its warning.
+    # origin. It is now inert: `next.config.mjs` removed `output: "export"`
+    # because the UI runs as a real Next server, and `dist/` is a server build
+    # with no `index.html` — so the condition below is false and this branch
+    # falls through to its log line.
     #
     # keep it until the migration is complete
     # and verified, then decide whether to archive or delete. Do not remove this
@@ -506,12 +506,12 @@ def create_app(
     else:
         # The steady state, not a failure. The UI is served by its own Next
         # server (default http://localhost:3100) because `output: "export"`
-        # is gone from next.config.mjs — the Workflow runtime needs server
-        # routes and a static export cannot host them. So dist/ has no
-        # index.html, the condition above is false by design, and this branch
-        # runs on every start. Logged at info: a warning here reads like a
-        # broken install when nothing is wrong. Nothing to fix; this mount is
-        # only the fallback shape if the UI returns to FastAPI.
+        # is gone from next.config.mjs — a real Next server hosts its own
+        # routes and a static export cannot. So dist/ has no index.html,
+        # the condition above is false by design, and this branch runs on
+        # every start. Logged at info: a warning here reads like a broken
+        # install when nothing is wrong. Nothing to fix; this mount is only
+        # the fallback shape if the UI returns to FastAPI.
         logger.info(
             "The web UI is served by its own Next server (default "
             "http://localhost:3100), not by this API. berg's static-UI mount "

@@ -199,8 +199,8 @@ class BergAgentExecutor(AgentExecutor):
     The one implementation seam the protocol asks for: ``execute`` receives the
     peer's message and an event queue, and berg answers by running the agent it
     already knows how to run. There is deliberately no second scheduler here —
-    durable sessions, gating and cancellation belong to berg's own workflow
-    host, which is where every other agent's turn already lives.
+    durable sessions, gating and cancellation belong to berg's own turn engine,
+    which is where every other agent's turn already lives.
 
     :param name: Registry name of the agent this executor serves.
     :param harness: The registry the agent is fetched from per request, so a
@@ -263,7 +263,7 @@ class BergAgentExecutor(AgentExecutor):
     ) -> None:
         """Report the task as canceled.
 
-        Berg's real cancellation lives in the workflow host (a canceled step, a
+        Berg's real cancellation lives in its own turn engine (a canceled run, a
         withdrawn gate); this reports the protocol-level outcome so a peer that
         cancels is answered honestly rather than left watching a task that will
         never finish.
