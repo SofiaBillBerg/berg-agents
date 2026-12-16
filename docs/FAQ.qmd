@@ -43,9 +43,11 @@ is the model's own declared `providers.<name>.models.<id>.limit.context`, then
 
 ### What is the compaction threshold and how do I change it?
 
-The trigger is a fraction — 0.8 — of the resolved window, on `CompactionThreshold`. Per-model it is
-`limit.context`; otherwise `context_window.fallback` in `bergagents.jsonc`. The fraction itself and
-`CompactOnRequest`'s `min_tokens` / `max_per_run` are not configurable today.
+The trigger is a fraction — `context_window.fraction`, 0.8 by default — of the resolved window, on
+`CompactionThreshold`. Per-model the window is `limit.context`; otherwise `context_window.fallback`
+in `bergagents.jsonc`. The retained tail keeps `context_window.keep_fraction` of the escalation
+target (0.5 by default, floored at 256 tokens). `CompactOnRequest`'s `min_tokens` / `max_per_run`
+are not configurable today.
 
 ## Models, providers and prices
 

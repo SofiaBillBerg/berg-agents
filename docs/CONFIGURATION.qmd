@@ -90,8 +90,8 @@ The blocks below (`permissions`, `context_window`, `caching`, `defer_toolsets`,
 
 ### Inert settings
 
-`stream_enabled`, `auth_token` and the two `summarization_*` fields are declared on `Settings` and read
-by nothing. Setting them changes nothing. They are a known code defect, not a feature.
+`stream_enabled` and `auth_token` are declared on `Settings` and read by nothing. Setting them
+changes nothing. They are a known code defect, not a feature.
 
 ## 4. The `providers` block (preferred)
 
@@ -186,12 +186,18 @@ ruleset itself, because that guard refuses every ask outright.
 
 ```jsonc
 {
-  "context_window": { "fallback": 100000 }
+  "context_window": {
+    "fallback": 100000,
+    "fraction": 0.8,
+    "keep_fraction": 0.5
+  }
 }
 ```
 
 The fallback used when a model's own window cannot be resolved — a local endpoint the pricing
-registry does not know. It drives the header gauge and the `CompactionThreshold` fraction. A model
+registry does not know. It drives the header gauge and the `CompactionThreshold` fraction;
+`fraction` sets that trigger (0.8 by default) and `keep_fraction` the retained tail's share of the
+target (0.5, floored at 256 tokens). A model
 that declares `limit.context` always wins for its own requests. With neither, the harness's own
 conservative default (200 000) applies and the gauge reports `resolved: false`.
 

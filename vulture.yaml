@@ -23,8 +23,6 @@ ignore_names:
   - "presets"
   - "skills"
   - "memory"
-  - "summarization_trigger"
-  - "summarization_keep"
   - "todos_enabled"
 
   # --- dataclass field annotations ---

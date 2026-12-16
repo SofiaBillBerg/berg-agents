@@ -79,11 +79,14 @@ If a model call inside the escalation raises (the summary request is still too l
 `FallbackModel` is exhausted), the deterministic no-LLM `SlidingWindowCompaction` trims to the
 newest turns instead of killing the request.
 
-**What decides when**: `CompactionThreshold` (`fraction=0.8`) linked to the one strategy. The
+**What decides when**: `CompactionThreshold` — the fraction is `context_window.fraction`, 0.8 by
+default — linked to the one strategy. The
 window it resolves against is, in order: the model's own declared window
 (`providers.<name>.models.<id>.limit.context`), then `context_window.fallback` from
 `bergagents.jsonc`, then the harness's own conservative default (200 000) — in which case the gauge
-reports `resolved: false` and says the number is a guess.
+reports `resolved: false` and says the number is a guess. The retained tail keeps
+`context_window.keep_fraction` of the escalation target (0.5 by default): a smaller keep reclaims
+more and holds less of the recent turns.
 
 `CompactOnRequest` is registered **after** the automatic strategy, so a model-requested compaction
 and the automatic trigger cannot disagree about what compaction means. `ReportContextUsage` emits

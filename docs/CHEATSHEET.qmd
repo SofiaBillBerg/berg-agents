@@ -92,6 +92,8 @@ running.
 - `permissions` — `mode` (`full` | `auto` | `read-only`) plus `allow_commands` / `ask_commands` /
   `deny_commands`
 - `context_window.fallback` — window used when a model declares none
+- `context_window.fraction` — share of the window compaction escalates at (0.8 default)
+- `context_window.keep_fraction` — retained tail's share of the escalation target (0.5 default)
 - `defer_toolsets`, `defer_capabilities.web_tools` — bundle deferral
 - `caching.retention` — `'5m'`, `'1h'`, …
 - `checkpoints` — `enabled`, `frequency`, `max_checkpoints`

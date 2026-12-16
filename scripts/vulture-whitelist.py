@@ -13,8 +13,6 @@ ignore_names = [
     "capabilities",
     "skills",
     "memory",
-    "summarization_trigger",
-    "summarization_keep",
     "todos_enabled",
     "default_model",
     "mcp_servers",

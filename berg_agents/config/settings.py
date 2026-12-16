@@ -565,25 +565,6 @@ class Settings(BaseSettings):
     #: Maps to ``BERG_AGENT_MEMORY`` (JSON array of strings).
     memory: list[str] | None = None
 
-    #: --- BergAgents summarization (context offloading) ---------------------
-    #: Explicit summarization threshold(s) for the harness's
-    #: :class:``.  Accepts a
-    #: JSON array in one of the forms::
-    #:
-    #:   ["fraction", 0.85]                          # 85% of context window
-    #:   ["messages", 50]                            # 50 messages
-    #:   [["fraction", 0.8], ["messages", 100]]      # OR list (whichever first)
-    #:   [{"tokens": 4000, "messages": 10}]          # AND clause
-    #:
-    #: When set, a configured middleware replaces the harness's built-in one.
-    #: Maps to ``BERG_AGENT_SUMMARIZATION_TRIGGER``.
-    summarization_trigger: list[Any] | None = None
-
-    #: Context retention policy after summarization, e.g. ``["messages", 20]``
-    #: or ``["fraction", 0.3]``.  Only used together with
-    #: *summarization_trigger*.  Maps to ``BERG_AGENT_SUMMARIZATION_KEEP``.
-    summarization_keep: list[Any] | None = None
-
     #: --- Runaway guard ------------------------------------------------------
     #: How many tool calls the agent may execute in a row without the user
     #: intervening before it is asked to check in. At this number a fixed
