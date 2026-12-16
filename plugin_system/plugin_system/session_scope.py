@@ -80,8 +80,17 @@ def session_dir_for(
     :param default_key: Folder name used when there is no session.
     :return: Absolute path (not created here).
     """
+    base = Path(project_dir).resolve()
+    safe_subdir = _safe_segment(subdir, fallback="session")
     key = _safe_segment(session_id or "", fallback=default_key)
-    return Path(project_dir) / subdir / key
+    candidate = (base / safe_subdir / key).resolve()
+    try:
+        candidate.relative_to(base)
+    except ValueError as exc:
+        raise ValueError(
+            f"Session scope path escapes project directory: {candidate}"
+        ) from exc
+    return candidate
 
 
 def _rebind_tool(tool: Any, parameter: str, directory: Path) -> Any:
