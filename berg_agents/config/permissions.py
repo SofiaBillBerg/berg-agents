@@ -44,7 +44,10 @@ approval card (see agents/console_gate.py).
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from pydantic_ai_backends.permissions import PermissionAction
 
 logger = logging.getLogger(__name__)
 
@@ -109,7 +112,21 @@ def _escape_glob(entry: str) -> str:
     return "".join(f"[{ch}]" if ch in "*?[" else ch for ch in entry)
 
 
-def _command_rule(entry: str, action: str) -> Any:
+def _existing_rules(section: Any) -> list[Any]:
+    """A ruleset section's rules, or none when the section is absent.
+
+    The library's sections are optional: a provider may build a ruleset
+    without declaring any rule for an operation. Reading one that is not
+    there is a permission hole, not an error - nothing is declared for
+    that operation, so nothing is inherited from it.
+
+    :param section: An ``OperationPermissions`` or None.
+    :return: The section's rules, empty when there is no section.
+    """
+    return list(section.rules) if section is not None else []
+
+
+def _command_rule(entry: str, action: PermissionAction) -> Any:
     """One compiled command rule: the entry matched anywhere in the command.
 
     :param entry: The configured entry, verbatim.
@@ -207,9 +224,13 @@ def compile_ruleset(
         _command_rule(e, "allow")
         for e in _list(resolved_block, "allow_commands")
     ]
-    execute_rules = [*deny, *PERMISSIVE_RULESET.execute.rules, *ask, *allow]
-    write_rules = list(PERMISSIVE_RULESET.write.rules)
-    edit_rules = list(PERMISSIVE_RULESET.edit.rules)
+    execute_rules = [
+        *deny,
+        *_existing_rules(PERMISSIVE_RULESET.execute),
+        *ask,
+        *allow]
+    write_rules = _existing_rules(PERMISSIVE_RULESET.write)
+    edit_rules = _existing_rules(PERMISSIVE_RULESET.edit)
     if resolved_mode == "auto":
         ask_all = PermissionRule(
             pattern="**",

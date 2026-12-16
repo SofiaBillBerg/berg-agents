@@ -401,24 +401,26 @@ def _seam_args(
     """
     import pathlib
 
+    from pydantic_ai_backends.capability import TOOL_OPERATIONS
     from pydantic_ai_backends.permissions import PermissionDeniedError
 
     root = pathlib.Path(root_dir).expanduser().resolve()
 
+    # The operation this tool addresses, so a refused path names the
+    # operation that refused it rather than a made-up one.
+    operation: Any = TOOL_OPERATIONS.get(tool, "read")
+
     def absolute(value: Any) -> str:
         """One caller-supplied path, pinned inside the workspace root.
 
-        The seam is driven from a browser, so every path in the request is
-        untrusted input and an escape here reads or writes outside the
-        workspace. The forms that escape are rejected BEFORE a ``Path`` is
-        built from the input — an absolute path (which would make
-        ``Path(root) / raw`` discard the root), a Windows drive or UNC
-        root, or a path whose normalized parts climb out.
+        Requests reach this seam from a browser, so every path is
+        untrusted: an escape here reads or writes outside the workspace.
 
-        The join is resolved with ``Path.joinpath`` + ``resolve()`` and
-        checked against the root as a string, which is what catches a
-        symlink inside the root pointing outside it: ``resolve()`` follows
-        the link, and the resolved string does not start with the root.
+        Escaping forms are rejected before a ``Path`` is built from the
+        input — an absolute path (which would make ``root / raw`` discard
+        the root), a Windows drive or UNC root, or parts that climb out.
+        The join is then resolved, which follows a symlink planted inside
+        the root, and the result is checked against the root.
 
         :param value: The caller's path, any type.
         :return: The absolute path, inside the root.
@@ -435,11 +437,11 @@ def _seam_args(
             or raw.startswith(("\\\\", "//"))
             or ".." in pathlib.PurePosixPath(raw.replace("\\", "/")).parts
         ):
-            raise PermissionDeniedError("path", raw)
+            raise PermissionDeniedError(operation, raw)
 
         joined = (root / raw).resolve()
         if root not in joined.parents and joined != root:
-            raise PermissionDeniedError("path", raw)
+            raise PermissionDeniedError(operation, raw)
         return str(joined)
 
     if tool == "read_file":
@@ -510,6 +512,7 @@ async def _run_seam_tool(tool: str, args: dict[str, Any], root_dir: str) -> str:
     """
     import types
 
+    from pydantic_ai_backends.capability import TOOL_OPERATIONS
     from pydantic_ai_backends.permissions import PermissionDeniedError
 
     toolset = _console_toolset()
@@ -522,7 +525,8 @@ async def _run_seam_tool(tool: str, args: dict[str, Any], root_dir: str) -> str:
     verdict = _seam_verdict(tool, cli_args)
     if verdict == "deny":
         raise PermissionDeniedError(
-            tool, str(cli_args.get("command") or cli_args.get("path") or "")
+            TOOL_OPERATIONS.get(tool, "execute"),
+            str(cli_args.get("command") or cli_args.get("path") or ""),
         )
     if verdict == "ask":
         raise PermissionError(

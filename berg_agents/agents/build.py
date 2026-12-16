@@ -589,6 +589,10 @@ def _deep_agent_for_one_path(
     # union is stated here for every agent it rides.
     from pydantic_ai.messages import DeferredToolRequests
 
+    # Declared once, above the branches: the union carries types and the
+    # deferred-request sentinel together, so the list is not narrowed to
+    # whatever the first branch happened to build.
+    types: list[Any]
     output_type = agent_kwargs.get("output_type")
     if isinstance(output_type, list):
         types = list(output_type)

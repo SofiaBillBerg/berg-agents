@@ -31,6 +31,7 @@ from pydantic_ai_backends.capability import (
     TOOL_OPERATIONS,
     ConsoleCapability,
 )
+from pydantic_ai_backends.permissions import PermissionOperation
 
 logger = logging.getLogger(__name__)
 
@@ -54,7 +55,9 @@ def _shell_allowed() -> bool:
         "off"}
 
 
-def _operation_target(call: Any, args: Any) -> tuple[str, str] | None:
+def _operation_target(
+    call: Any, args: Any
+) -> tuple[PermissionOperation, str] | None:
     """The permission operation and target a console call addresses.
 
     :param call: The tool call about to execute.

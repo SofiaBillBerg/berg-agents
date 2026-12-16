@@ -730,7 +730,7 @@ class SessionStore:
 
     async def stop_parked(
         self, conversation_id: str, detail: str
-    ) -> dict[str, str] | None:
+    ) -> dict[str, str | int] | None:
         """Clear a durable park and record the stop on the record.
 
         A run stopped after its process died leaves its deferred calls on
@@ -758,7 +758,10 @@ class SessionStore:
         :return: The recorded stop marker, or ``None`` when nothing is
             parked (or the stop could not be recorded).
         """
-        stop_marker = {"detail": detail, "at": datetime.now(UTC).isoformat()}
+        # "peers" is a count, so the marker's values are not all strings.
+        stop_marker: dict[str, str | int] = {
+            "detail": detail,
+            "at": datetime.now(UTC).isoformat()}
         marker = None
         for attempt in range(_SAVE_ATTEMPTS):
             record = await self._store.read_record(conversation_id)

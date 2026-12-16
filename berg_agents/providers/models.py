@@ -42,6 +42,7 @@ from pathlib import Path
 from typing import Any
 
 from berg_agents.providers.registry import resolve_model
+from pydantic_ai.models import Model
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.openai import OpenAIProvider
 
@@ -190,7 +191,7 @@ def resolve_model_request_settings(
 
 def resolve_agent_model(
     model_id: str | None = None, cfg: dict[str, Any] | None = None
-) -> tuple[OpenAIChatModel, dict[str, Any]]:
+) -> tuple[Model, dict[str, Any]]:
     """Resolve a model and its per-model request options together.
 
     Every agent builder used to call the two resolvers back to back, and
@@ -216,7 +217,7 @@ def resolve_agent_model(
 
 def resolve_model_instance(
     model_id: str | None = None, cfg: dict[str, Any] | None = None
-) -> OpenAIChatModel:
+) -> Model:
     """Build an explicit OpenAI-compatible model from configuration files.
 
     Uses the same resolution as :func:`resolve_model_string`
@@ -245,8 +246,9 @@ def resolve_model_instance(
             override. Defaults to the app settings when
             ``None``.
 
-    :return: An ``OpenAIChatModel`` bound to the resolved
-        endpoint, suitable for ``Agent(...)`` directly.
+    :return: A ``Model`` bound to the resolved endpoint - an
+        ``OpenAIChatModel``, or an ``AnthropicModel`` when the provider
+        block says so - suitable for ``Agent(...)`` directly.
 
     :raises TypeError: If *model_id* is neither ``None``
             nor a string, or *cfg* is neither ``None``
@@ -369,7 +371,7 @@ def resolve_model_instance(
             provider=AnthropicProvider(
                 base_url=root, api_key=api_key, http_client=http_client
             ),
-        )  # ty: ignore[invalid-explicit-return]
+        )
         from berg_agents.providers.pricing import attach
 
         attach(model, resolved)

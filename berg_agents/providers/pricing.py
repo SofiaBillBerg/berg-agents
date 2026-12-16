@@ -142,13 +142,17 @@ class BergCostTracking(CostTracking):
             # Configured identity first; a provider name the price data
             # does not know can still be matched by its configured URL,
             # and finally by the model id alone. Nothing is invented.
-            for lookup in (
+            # Each attempt carries exactly one of calc_price's two
+            # mutually-exclusive selector keywords, so the bag stays
+            # unpacked rather than spelled out per call.
+            attempts: tuple[dict[str, Any], ...] = (
                 {"provider_id": identity.provider},
                 {"provider_api_url": identity.base_url}
                 if identity.base_url
                 else {},
                 {},
-            ):
+            )
+            for lookup in attempts:
                 try:
                     result = calc_price(
                         usage,
