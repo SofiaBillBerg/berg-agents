@@ -38,7 +38,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 import inspect
 import logging
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import FunctionType
 from typing import Any
 
@@ -48,7 +48,7 @@ logger = logging.getLogger(__name__)
 _MAX_SEGMENT = 96
 
 
-def _safe_segment(value: str, *, fallback: str) -> str:
+def safe_segment(value: str, *, fallback: str) -> str:
     """Make one path segment safe to place under the project folder.
 
     A segment that escapes its parent would move a plugin's store outside
@@ -65,6 +65,33 @@ def _safe_segment(value: str, *, fallback: str) -> str:
     return cleaned[:_MAX_SEGMENT] or fallback
 
 
+def _reject_escape(raw: str, label: str) -> None:
+    """Refuse one raw segment that would leave the project folder.
+
+    Runs on the raw value, before anything is built from it: an absolute
+    path (which would drop the project folder from the join), a Windows
+    drive or UNC root, or a ``..`` part. Sanitizing and re-checking the
+    joined result happen too, but by then the value is already a path.
+
+    :param raw: The segment as configured, or as it arrived.
+    :param label: What the segment is, for the refusal message.
+    :raises ValueError: When the segment would leave the folder.
+    """
+    p_posix = PurePosixPath(raw)
+    p_windows = PureWindowsPath(raw)
+    if (
+        p_posix.is_absolute()
+        or p_windows.is_absolute()
+        or p_windows.drive
+        or p_windows.root
+        or raw.startswith(("\\\\", "//"))
+        # Backslashes are a separator on Windows and a filename character
+        # on POSIX, so both spellings are normalized before the check.
+        or ".." in PurePosixPath(raw.replace("\\", "/")).parts
+    ):
+        raise ValueError(f"{label} {raw!r} would leave the project folder")
+
+
 def session_dir_for(
     project_dir: Path,
     subdir: str,
@@ -79,10 +106,14 @@ def session_dir_for(
     :param session_id: Session id, or None for the default key.
     :param default_key: Folder name used when there is no session.
     :return: Absolute path (not created here).
+    :raises ValueError: When a configured segment would leave the project.
     """
+    _reject_escape(subdir, "session scope subdir")
+    _reject_escape(default_key, "session scope default key")
+    _reject_escape(session_id or "", "session id")
     base = Path(project_dir).resolve()
-    safe_subdir = _safe_segment(subdir, fallback="session")
-    key = _safe_segment(session_id or "", fallback=default_key)
+    safe_subdir = safe_segment(subdir, fallback="session")
+    key = safe_segment(session_id or "", fallback=default_key)
     candidate = (base / safe_subdir / key).resolve()
     try:
         candidate.relative_to(base)
@@ -142,7 +173,9 @@ def _rebind_tool(tool: Any, parameter: str, directory: Path) -> Any:
     bound.__annotations__ = {
         k: v for k, v in function.__annotations__.items() if k != parameter
     }
-    bound.__signature__ = signature.replace(parameters=list(kept.values()))
+    bound.__signature__ = signature.replace(  # ty: ignore[missing-attribute]
+        parameters=list(kept.values())
+    )
     return Tool(bound, name=getattr(tool, "name", function.__name__))
 
 
@@ -160,11 +193,10 @@ def bind_session_scope(
     :param directory: Directory the bound tools must use.
     :return: New tool list; unbound tools keep their original identity.
     """
-    # The scope directory comes from the installed plugin's own manifest
-    # (a config value the operator installed), never from a request, so
-    # this is not request-controlled input — the analyzer cannot see the
-    # provenance and flags the call anyway.
-    directory.mkdir(parents=True, exist_ok=True)  # codeql[py/path-injection]
+    # The directory arrives confined to the project folder: the segments
+    # it was built from were refused if they could escape
+    # (see session_dir_for), so this creates a folder under the project.
+    directory.mkdir(parents=True, exist_ok=True)
     out: list[Any] = []
     for tool in tools:
         try:

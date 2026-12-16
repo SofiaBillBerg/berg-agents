@@ -27,7 +27,7 @@ from __future__ import annotations
 import logging
 from typing import Annotated, Any
 
-from plugin_system.session_scope import _safe_segment
+from plugin_system.session_scope import safe_segment
 
 from berg_agents.agent_utilities import spec_export as se
 from berg_agents.agent_utilities.agent_card import DEFAULT_AGENT
@@ -44,7 +44,7 @@ def _sanitize_session_id(raw: str | None) -> str | None:
     """Normalize a user-provided session id for downstream path binding."""
     if raw is None:
         return None
-    cleaned = _safe_segment(str(raw), fallback="")
+    cleaned = safe_segment(str(raw), fallback="")
     return cleaned or None
 
 
