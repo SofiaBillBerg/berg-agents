@@ -67,8 +67,7 @@ postgres-start: postgres-init ## Start berg's PostgreSQL (skipped if already lis
 	fi
 	@# Idempotent: safe on every run, and required before the engine's first
 	@# task. The durable engine connects as ``world`` to the ``agents``
-	@# database (``pgtask_host.host_dsn``); the retired workflow world's own
-	@# ``world`` database is no longer created or bootstrapped.
+	@# database, which is berg's own Postgres on :5434.
 	@# `-tAc "select 1"` matters: psql without -c opens an interactive session,
 	@# and its prompt is discarded below, so on a terminal it blocks forever
 	@# waiting for input — the run target then looks like it stops right after
@@ -178,8 +177,7 @@ run-berg-agents-web: ## Start the WHOLE app: PostgreSQL + Python backend + Next 
 	@# it every orchestration run enqueues into a queue nothing drains — the turn
 	@# appears to start and then goes permanently silent.
 	@$(MAKE) postgres-start
-	@BERG_BACKEND_URL=$(BERG_BACKEND_URL) WORKFLOW_TARGET_WORLD="@workflow/world-postgres" \
-		WORKFLOW_POSTGRES_URL="postgres://world:world@localhost:$(BERG_PG_PORT)/world" \
+	@BERG_BACKEND_URL=$(BERG_BACKEND_URL) \
 		$(MAKE) -j 2 run-backend run-ui
 
 # The two halves, run in parallel by the target above. Kept as separate targets

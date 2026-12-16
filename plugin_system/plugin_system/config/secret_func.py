@@ -99,8 +99,5 @@ class SecretStore:
 
     async def retrieve_secret(self, plugin_id: str, key: str) -> str | None:
         """Retrieve and decrypt a secret."""
-        # Retrieve from secure location
-        encrypted: None = None  # TODO: Implement retrieval logic
-        if encrypted:
-            return self.decrypt(encrypted)
-        return None
+        # TODO: Implement retrieval from the secure location.
+        raise NotImplementedError("secret retrieval is not implemented")

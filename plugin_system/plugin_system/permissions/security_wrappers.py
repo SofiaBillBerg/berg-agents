@@ -94,7 +94,7 @@ class SecureNetwork:
         self.checker = checker
 
     async def request(
-        self, method: str, url: str, **kwargs: dict[str, Any]
+        self, method: str, url: str, **kwargs: Any
     ) -> httpx.Response:
         """HTTP request with permission check."""
         if not await self.checker.check(
