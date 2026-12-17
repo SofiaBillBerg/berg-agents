@@ -29,7 +29,6 @@ chat agent keeps attaching their toolsets through the existing
 
 from __future__ import annotations
 
-import logging
 from typing import Any
 
 from plugin_system.discovery.plugin_metadata import PluginMetadata
@@ -39,8 +38,7 @@ from plugin_system.plugin_context import PluginContext
 from plugin_system.plugin_contract import MCPCapability, PluginCapability
 
 from berg_agents.config.paths import resolve_config_dir
-
-logger = logging.getLogger(__name__)
+from loguru import logger
 
 #: Entry point shared by every MCP plugin (the server key travels via
 #: per-plugin settings, see register_mcp_plugins).
@@ -83,7 +81,7 @@ class MCPPluginAdapter(BergPlugin):
         server_name = (context.settings or {}).get("server_name", "")
         if not server_name:
             logger.warning(
-                "MCP plugin %s has no server_name setting", context.plugin_id
+                "MCP plugin {} has no server_name setting", context.plugin_id
             )
             return
         # NOTE: Reuses the chat MCP config reader so transport rules
@@ -94,7 +92,7 @@ class MCPPluginAdapter(BergPlugin):
         entry = _load_config().get(server_name)
         if not isinstance(entry, dict):
             logger.warning(
-                "MCP server %r not in .berg-agents, skipping", server_name
+                "MCP server {!r} not in .berg-agents, skipping", server_name
             )
             return
         self.server_name = server_name
@@ -102,7 +100,7 @@ class MCPPluginAdapter(BergPlugin):
         self.enabled = entry.get("enabled", True) is not False
         self.sensitive = is_sensitive_server(server_name)
         logger.info(
-            "MCP plugin loaded: %s (%s, sensitive=%s)",
+            "MCP plugin loaded: {} ({}, sensitive={})",
             server_name,
             self.server_type,
             self.sensitive,
@@ -126,7 +124,7 @@ class MCPPluginAdapter(BergPlugin):
                 "type": self.server_type,
                 "sensitive": self.sensitive},
         )
-        logger.info("MCP plugin enabled: %s", self.server_name)
+        logger.info("MCP plugin enabled: {}", self.server_name)
 
     async def on_error(self, context: PluginContext, error: Exception) -> None:
         """Record the failure against this server, then re-raise nothing.
@@ -148,7 +146,7 @@ class MCPPluginAdapter(BergPlugin):
                 "type": self.server_type,
                 "error": f"{type(error).__name__}: {error}"},
         )
-        logger.error("MCP plugin %s failed: %s", self.server_name, error)
+        logger.error("MCP plugin {} failed: {}", self.server_name, error)
 
     async def on_config_change(
         self, context: PluginContext, new_config: dict[str, Any]
@@ -169,7 +167,7 @@ class MCPPluginAdapter(BergPlugin):
         server_name = (new_config or {}).get("server_name", "")
         if not server_name:
             logger.warning(
-                "MCP plugin %s lost its server_name on config change",
+                "MCP plugin {} lost its server_name on config change",
                 context.plugin_id,
             )
             return
@@ -179,28 +177,29 @@ class MCPPluginAdapter(BergPlugin):
         entry = _load_config().get(server_name)
         if not isinstance(entry, dict):
             logger.warning(
-                "MCP server %r no longer in .berg-agents, skipping", server_name
+                "MCP server {!r} no longer in .berg-agents, skipping",
+                server_name,
             )
             return
         self.server_name = server_name
         self.server_type = str(entry.get("type", "")).strip().lower()
         self.enabled = entry.get("enabled", True) is not False
         self.sensitive = is_sensitive_server(server_name)
-        logger.info("MCP plugin reloaded: %s", server_name)
+        logger.info("MCP plugin reloaded: {}", server_name)
 
     async def on_disable(self, context: PluginContext) -> None:
         """Disable the plugin (toolset sessions close via their owner).
 
         :param context: Plugin context.
         """
-        logger.info("MCP plugin disabled: %s", self.server_name)
+        logger.info("MCP plugin disabled: {}", self.server_name)
 
     async def on_unload(self, context: PluginContext) -> None:
         """Unload the plugin.
 
         :param context: Plugin context.
         """
-        logger.info("MCP plugin unloaded: %s", self.server_name)
+        logger.info("MCP plugin unloaded: {}", self.server_name)
 
     def get_capabilities(self) -> list[PluginCapability]:
         """Return the MCP server descriptor (empty when unloaded).
@@ -296,7 +295,7 @@ async def register_mcp_plugins(manager: Any) -> list[str]:
         try:
             await manager.registry.register(metadata)
         except PluginError as exc:
-            logger.warning("MCP plugin registration skipped: %s", exc)
+            logger.warning("MCP plugin registration skipped: {}", exc)
             continue
         # NOTE: persisted. The server key must survive a restart: an
         # in-memory cache dies with the process, so every adapter
@@ -306,7 +305,7 @@ async def register_mcp_plugins(manager: Any) -> list[str]:
             metadata.id, {"server_name": server_name}, persist=True
         )
         registered.append(metadata.id)
-        logger.info("MCP plugin registered: %s", metadata.id)
+        logger.info("MCP plugin registered: {}", metadata.id)
     return registered
 
 
@@ -336,7 +335,7 @@ async def sync_mcp_config_states(manager: Any) -> None:
             try:
                 await manager.disable_plugin(plugin_id)
                 logger.info(
-                    "MCP plugin disabled by configuration: %s", server_name
+                    "MCP plugin disabled by configuration: {}", server_name
                 )
             except Exception as exc:
-                logger.warning("MCP configuration sync failed: %s", exc)
+                logger.warning("MCP configuration sync failed: {}", exc)

@@ -20,7 +20,6 @@
 
 from collections import defaultdict
 from dataclasses import dataclass, field
-import logging
 
 from plugin_system.dependency.dependency_management import (
     DependencyGraph,
@@ -38,8 +37,7 @@ from plugin_system.exceptions import (
 )
 from plugin_system.lifecycle.lifecycle_states import PluginState
 
-logger = logging.getLogger(__name__)
-
+from loguru import logger
 
 # Conflict Resolution
 

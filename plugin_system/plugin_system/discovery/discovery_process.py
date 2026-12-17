@@ -22,7 +22,6 @@
 
 import asyncio
 from importlib.metadata import entry_points
-import logging
 from pathlib import Path
 import sys
 from typing import Any
@@ -31,10 +30,8 @@ from plugin_system.discovery.plugin_metadata import PluginMetadata
 from plugin_system.discovery.plugin_sources import PluginSource
 
 from berg_agents.config.paths import plugins_dirs
+from loguru import logger
 import yaml
-
-logger = logging.getLogger(__name__)
-
 
 # **Discovery mechanism:**
 
@@ -98,7 +95,7 @@ def _manifest_for_class(plugin_class: Any) -> Path | None:
         try:
             dist = distribution(name)
         except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - try the next name
-            logger.debug("Distribution %s unreadable: %s", name, exc)
+            logger.debug("Distribution {} unreadable: {}", name, exc)
             continue
         for shipped in dist.files or ():
             if shipped.name == "plugin.yaml":
@@ -182,7 +179,7 @@ class PluginDiscovery:
         discovered: list[PluginMetadata] = []
         for result in results:
             if isinstance(result, BaseException):
-                logger.exception("Discovery failed: %s", result)
+                logger.exception("Discovery failed: {}", result)
             else:
                 discovered.extend(result)
 

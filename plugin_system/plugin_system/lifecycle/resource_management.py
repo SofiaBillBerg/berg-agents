@@ -22,12 +22,10 @@
 # Resource Management
 
 import asyncio
-
-# Resource Tracking
-import logging
 from typing import Any
 
-logger = logging.getLogger(__name__)
+# Resource Tracking
+from loguru import logger
 
 
 class PluginResources:

@@ -20,7 +20,6 @@
 """Configuration manager for the plugin system."""
 
 # Configuration Manager
-import logging
 import os
 from pathlib import Path
 import re
@@ -31,9 +30,8 @@ from plugin_system.exceptions import ConfigValidationError
 from plugin_system.lifecycle.lifecycle_hooks import PluginLifecycle
 
 from jsonschema import ValidationError, validate
+from loguru import logger
 import yaml
-
-logger = logging.getLogger(__name__)
 
 
 def _project_config_dir() -> Path:

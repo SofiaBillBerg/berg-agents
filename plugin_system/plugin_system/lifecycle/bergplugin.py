@@ -22,16 +22,15 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-import logging
 from typing import TYPE_CHECKING, Any
 
 from plugin_system.plugin_context import PluginContext
 from plugin_system.plugin_contract import PluginCapability
 
+from loguru import logger
+
 if TYPE_CHECKING:
     from plugin_system.events.event_bus import EventBus
-
-logger = logging.getLogger(__name__)
 
 
 class BergPlugin(ABC):
@@ -75,21 +74,21 @@ class BergPlugin(ABC):
 
         :param context: The plugin context.
         """
-        logger.debug("Plugin %s enabled", self._plugin_id)
+        logger.debug("Plugin {} enabled", self._plugin_id)
 
     async def on_disable(self, context: PluginContext) -> None:
         """Called when the plugin is disabled. Optional.
 
         :param context: The plugin context.
         """
-        logger.debug("Plugin %s disabled", self._plugin_id)
+        logger.debug("Plugin {} disabled", self._plugin_id)
 
     async def on_unload(self, context: PluginContext) -> None:
         """Called when the plugin is unloaded. Optional.
 
         :param context: The plugin context.
         """
-        logger.debug("Plugin %s unloaded", self._plugin_id)
+        logger.debug("Plugin {} unloaded", self._plugin_id)
 
     async def on_error(self, context: PluginContext, error: Exception) -> None:
         """Called when the plugin raises. Optional, and logged by default.
@@ -101,7 +100,7 @@ class BergPlugin(ABC):
         :param error: The failure the manager caught.
         """
         logger.error(
-            "Plugin %s encountered an error: %s", self._plugin_id, error
+            "Plugin {} encountered an error: {}", self._plugin_id, error
         )
 
     async def on_config_change(
@@ -115,7 +114,7 @@ class BergPlugin(ABC):
         :param context: The plugin context.
         :param new_config: The plugin's new settings.
         """
-        logger.debug("Plugin %s configuration changed", self._plugin_id)
+        logger.debug("Plugin {} configuration changed", self._plugin_id)
 
     async def health_check(self, context: PluginContext) -> Any:  # ruff: ignore[unused-self]
         """Check plugin health.

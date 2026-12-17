@@ -20,16 +20,12 @@
 """Plugin contract for the plugin system."""
 
 from dataclasses import dataclass
-import logging
 from typing import Any
 
 from berg_agents.capabilities.base import RiskClass
 from berg_agents.core.interface import TaskComplexity
 from pydantic_ai.agent.abstract import AbstractAgent
 from pydantic_ai.tools import Tool
-
-logger = logging.getLogger(__name__)
-
 
 # 6. Capability Types
 

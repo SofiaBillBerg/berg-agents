@@ -37,12 +37,11 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 import inspect
-import logging
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import FunctionType
 from typing import Any
 
-logger = logging.getLogger(__name__)
+from loguru import logger
 
 #: Longest single path segment we will create (session ids get long).
 _MAX_SEGMENT = 96
@@ -205,7 +204,7 @@ def bind_session_scope(
             out.append(tool)
         except Exception as exc:  # Defensive: never fail a whole turn.
             logger.warning(
-                "Could not bind %s to %s: %s",
+                "Could not bind {} to {}: {}",
                 getattr(tool, "name", tool),
                 directory,
                 exc,

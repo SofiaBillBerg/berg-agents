@@ -24,10 +24,9 @@
 import asyncio
 from collections.abc import Awaitable, Callable
 import contextlib
-import logging
 from pathlib import Path
 
-logger = logging.getLogger(__name__)
+from loguru import logger
 
 
 class FileWatcher:

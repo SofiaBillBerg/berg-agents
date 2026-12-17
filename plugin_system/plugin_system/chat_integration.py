@@ -28,14 +28,13 @@ the chat endpoint — it only logs and yields no tools.
 from __future__ import annotations
 
 import asyncio
-import logging
 from pathlib import Path
 from typing import TYPE_CHECKING as __TYPE_CHECKING
 from typing import Any
 
 from plugin_system.lifecycle.lifecycle_states import PluginState
 
-logger = logging.getLogger(__name__)
+from loguru import logger
 
 if __TYPE_CHECKING:
     from plugin_system.plugin_manager import PluginManager
@@ -119,7 +118,7 @@ async def ensure_plugin_system_ready() -> None:
 
                 await register_mcp_plugins(manager)
             except Exception as exc:
-                logger.warning("MCP adapter registration skipped: %s", exc)
+                logger.warning("MCP adapter registration skipped: {}", exc)
             await manager.load_all()
             await manager.enable_all()
             # NOTE: Config kill-switch — `enabled: false` servers rest
@@ -131,12 +130,12 @@ async def ensure_plugin_system_ready() -> None:
 
                 await sync_mcp_config_states(manager)
             except Exception as exc:
-                logger.warning("MCP .berg-agents sync skipped: %s", exc)
+                logger.warning("MCP .berg-agents sync skipped: {}", exc)
             _CACHE["manager"] = manager
             logger.info("Plugin system warmed")
         except Exception as exc:
             # NOTE: Chat must work with zero plugins — log and move on.
-            logger.warning("Plugin system unavailable for chat: %s", exc)
+            logger.warning("Plugin system unavailable for chat: {}", exc)
 
 
 async def get_plugin_tools_for(
@@ -236,7 +235,7 @@ def _plugin_entries() -> list[Any]:
     try:
         return manager.registry.list_plugins()
     except Exception as exc:
-        logger.warning("Plugin registry unreadable: %s", exc)
+        logger.warning("Plugin registry unreadable: {}", exc)
         return []
 
 
@@ -330,7 +329,7 @@ async def set_plugin_enabled(plugin_id: str, enabled: bool) -> str | None:
         else:
             await manager.disable_plugin(plugin_id)
     except Exception as exc:
-        logger.warning("Plugin %s toggle failed: %s", plugin_id, exc)
+        logger.warning("Plugin {} toggle failed: {}", plugin_id, exc)
     entry = manager.registry.get(plugin_id)
     return str(entry.state) if entry else None
 
