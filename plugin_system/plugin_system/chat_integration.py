@@ -27,15 +27,13 @@ the chat endpoint — it only logs and yields no tools.
 from __future__ import annotations
 
 import asyncio
-
 from pathlib import Path
 from typing import TYPE_CHECKING as __TYPE_CHECKING
 from typing import Any
 
-from loguru import logger
-
 from plugin_system.lifecycle.lifecycle_states import PluginState
 
+from loguru import logger
 
 if __TYPE_CHECKING:
     from plugin_system.plugin_manager import PluginManager
@@ -141,85 +139,19 @@ async def ensure_plugin_system_ready() -> None:
 
 async def get_plugin_tools_for(
     agent_role: str = DEFAULT_AGENT_ROLE,
-    *,
-    root_dir: str | Path | None = None,
-    session_id: str | None = None,
 ) -> list[Any]:
-    """Tools an agent role may use, bound to this session's storage.
+    """Tools an agent role may use, ready to attach.
 
     This is the one entry point every agent uses — the chat agent, and
-    the planner/implementer subagents it delegates to. Two rules decide
-    what comes back:
-
-    * the plugin's manifest must grant *agent_role* (see
-      ``toolset.roles``); undeclared plugins are chat-only;
-    * a plugin that declares ``session_scope`` has that argument bound to
-      ``~/.berg-agents/projects/<project-id>/<subdir>/<session-key>/``
-      and removed from the schema, so a model cannot redirect the store
-      and two sessions keep different plans.
+    the planner/implementer subagents it delegates to. One rule decides
+    what comes back: the plugin's manifest must grant *agent_role* (see
+    ``toolset.roles``); undeclared plugins are chat-only.
 
     :param agent_role: Who is asking (``chat``, ``planner``, ...).
-    :param root_dir: Project root; resolves the project folder.
-    :param session_id: Session id, so state is per conversation.
-    :return: Ready-to-use tools (possibly empty).
+    :return: Pydantic-ai ``Tool`` objects this role may use.
     """
     await ensure_plugin_system_ready()
-
-    tools = collect_plugin_tools(agent_role)
-    if not tools:
-        return []
-
-    manager = _CACHE["manager"]
-    if manager is None:
-        return tools
-
-    # Bind per-scope: group the role's tools by the plugin that owns
-    # them, because the scope (parameter + directory) is per plugin.
-    scopes: dict[str, Any] = {}
-    for entry in _plugin_entries():
-        scope = getattr(entry.metadata, "session_scope", None)
-        if scope is not None:
-            scopes[entry.metadata.id] = scope
-
-    if not scopes or root_dir is None:
-        # Nothing to bind, or no project root to bind against — the
-        # tools stay usable with their own defaults.
-        return tools
-
-    from berg_agents.durable_management.projects import (
-        project_dir,
-        resolve_project,
-    )
-    from plugin_system.session_scope import bind_session_scope, session_dir_for
-
-    project = resolve_project(root_dir)
-    out: list[Any] = []
-    for entry in _plugin_entries():
-        if entry.state != PluginState.ENABLED:
-            continue
-        if not _role_permitted(entry, agent_role):
-            continue
-        owned = [
-            getattr(cap, "tool", None)
-            for cap in manager.registry.get_capabilities(
-                plugin_id=entry.metadata.id, capability_type="tool"
-            )
-            if getattr(cap, "tool", None) is not None
-        ]
-        scope = scopes.get(entry.metadata.id)
-        if scope is None:
-            out.extend(owned)
-            continue
-        base = project_dir(project.id)
-        directory = session_dir_for(
-            base, scope.subdir, session_id, default_key=scope.default_key
-        )
-        out.extend(
-            bind_session_scope(
-                owned, parameter=scope.parameter, directory=directory, base=base
-            )
-        )
-    return out
+    return collect_plugin_tools(agent_role)
 
 
 def _plugin_entries() -> list[Any]:

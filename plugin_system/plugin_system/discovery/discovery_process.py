@@ -20,20 +20,17 @@
 # Discovery Algorithm
 
 import asyncio
-import sys
-
 from importlib.metadata import entry_points
 from pathlib import Path
+import sys
 from typing import Any
 
-import yaml
-
-from loguru import logger
-
-from berg_agents.config.paths import plugins_dirs
 from plugin_system.discovery.plugin_metadata import PluginMetadata
 from plugin_system.discovery.plugin_sources import PluginSource
 
+from berg_agents.config.paths import plugins_dirs
+from loguru import logger
+import yaml
 
 # **Discovery mechanism:**
 
@@ -45,7 +42,7 @@ def extract_metadata(plugin_class: Any) -> PluginMetadata:
     by walking up from the module that exports the class — the same
     manifest and schema the directory path reads, so an installed plugin
     and a checked-out one describe themselves identically (id, version,
-    capabilities, ``toolset.roles``, ``session_scope``, ``ui``). berg names
+    capabilities, ``toolset.roles``, ``ui``). berg names
     no plugin location: the plugin finds its own manifest through its own
     code, which is what keeps the dependency pointing plugin -> berg.
 

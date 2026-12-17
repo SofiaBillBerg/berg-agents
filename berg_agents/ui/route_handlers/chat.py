@@ -1904,9 +1904,7 @@ async def _build_turn_agent(
     # resolved directly rather than through the plugin registry that used
     # to have to be bypassed for it. Everything else a turn carries still
     # comes from enabled plugins.
-    plugin_tools = await get_plugin_tools_for(
-        "chat", root_dir=root_dir, session_id=session_id
-    )
+    plugin_tools = await get_plugin_tools_for("chat")
     # ONE path to build an agent: the registry card, whatever the selection.
     # The default chat agent used to be built by calling its builder
     # directly, which was a second construction path the card's own

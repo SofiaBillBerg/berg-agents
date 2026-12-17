@@ -30,7 +30,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from plugin_system.session_scope import safe_segment
+from plugin_system.segments import safe_segment
 
 from berg_agents.ui.sessions import SessionManager
 from fastapi import APIRouter, HTTPException
@@ -60,12 +60,9 @@ async def _run_plugin_tool(
     path plugin UIs use — the host knows only tool names, never the
     plugin's domain.
 
-    A plugin that declares ``session_scope`` has that argument bound per
-    session by :func:`~plugin_system.get_plugin_tools_for`, so the call is
-    made through the role's *bound* tools: the UI reads and writes the
-    same store the chat agent does. Calling the raw registered function
-    instead would use the manifest default and silently show the user a
-    different list than the model is working on.
+    A plugin's tools are the same objects the agent gets, so the UI reads
+    and writes the store the model works on - there is no second binding
+    a UI could drift from.
 
     :param plugin_id: Plugin identifier.
     :param tool_name: Tool name as declared by the plugin.
@@ -107,9 +104,7 @@ async def _run_plugin_tool(
 
     roles = tuple(getattr(entry.metadata, "toolset_roles", ()) or ("chat",))
     for role in roles:
-        for tool in await get_plugin_tools_for(
-            role, root_dir=root_dir, session_id=session_id
-        ):
+        for tool in await get_plugin_tools_for(role):
             if _matches(tool):
                 return getattr(tool, "function", tool)(**args)
 

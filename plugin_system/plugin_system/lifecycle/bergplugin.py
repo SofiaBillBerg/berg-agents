@@ -23,11 +23,10 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any
 
-from loguru import logger
-
 from plugin_system.plugin_context import PluginContext
 from plugin_system.plugin_contract import PluginCapability
 
+from loguru import logger
 
 if TYPE_CHECKING:
     from plugin_system.events.event_bus import EventBus

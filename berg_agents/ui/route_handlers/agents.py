@@ -27,7 +27,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any
 
-from plugin_system.session_scope import safe_segment
+from plugin_system.segments import safe_segment
 
 from berg_agents.agent_utilities import spec_export as se
 from berg_agents.agent_utilities.agent_card import DEFAULT_AGENT

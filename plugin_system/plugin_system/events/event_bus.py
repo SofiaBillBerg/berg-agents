@@ -19,9 +19,8 @@
 """Event bus for plugin communication."""
 
 import asyncio
-import contextlib
-
 from collections.abc import Awaitable, Callable
+import contextlib
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any

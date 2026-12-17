@@ -168,7 +168,7 @@ Full contract: [Plugin UI](PLUGIN-UI.qmd).
 
 A plugin MAY be surface-only: it ships a surface and contributes no code. Its manifest keeps
 identity, metadata, requirements, the `ui:` block above, and lifecycle, and declares nothing else:
-no `capabilities`, no `settings_schema`, no `session_scope`, no `toolset`. `on_load` does nothing
+no `capabilities`, no `settings_schema`, no `toolset`. `on_load` does nothing
 and `get_capabilities()` returns `[]`, so the host still discovers and mounts it by id while the
 capability registry learns nothing from it.
 

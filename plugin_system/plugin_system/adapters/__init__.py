@@ -30,7 +30,6 @@ from plugin_system.adapters.mcp_adapter import (
     register_mcp_plugins,
 )
 
-
 __all__ = [
     "MCPPluginAdapter",
     "build_mcp_metadata",
