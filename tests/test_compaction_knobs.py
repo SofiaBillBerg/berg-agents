@@ -46,6 +46,7 @@ from pathlib import Path
 
 import pytest
 
+
 #: A minimal config: one wide model that declares its window, the global
 #: fallback for everything else, and the two knobs under test.
 _KNOBS_CONFIG = """

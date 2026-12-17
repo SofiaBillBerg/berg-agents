@@ -33,6 +33,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+
 from pydantic_ai.exceptions import ApprovalRequired
 
 from berg_agents.capabilities.authoring_gate import (

@@ -32,8 +32,8 @@ from collections.abc import Iterator
 from types import SimpleNamespace
 
 import pytest
-from loguru import logger as loguru_logger
 
+from loguru import logger as loguru_logger
 from pydantic_ai.usage import RequestUsage, RunUsage
 
 from berg_agents.providers.models import resolve_model_instance

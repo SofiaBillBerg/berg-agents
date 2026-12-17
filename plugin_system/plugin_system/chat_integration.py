@@ -27,13 +27,15 @@ the chat endpoint — it only logs and yields no tools.
 from __future__ import annotations
 
 import asyncio
+
 from pathlib import Path
 from typing import TYPE_CHECKING as __TYPE_CHECKING
 from typing import Any
 
+from loguru import logger
+
 from plugin_system.lifecycle.lifecycle_states import PluginState
 
-from loguru import logger
 
 if __TYPE_CHECKING:
     from plugin_system.plugin_manager import PluginManager
@@ -184,12 +186,11 @@ async def get_plugin_tools_for(
         # tools stay usable with their own defaults.
         return tools
 
-    from plugin_system.session_scope import bind_session_scope, session_dir_for
-
     from berg_agents.durable_management.projects import (
         project_dir,
         resolve_project,
     )
+    from plugin_system.session_scope import bind_session_scope, session_dir_for
 
     project = resolve_project(root_dir)
     out: list[Any] = []

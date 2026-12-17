@@ -33,8 +33,8 @@ import json
 
 import pytest
 
-from pydantic_core import ValidationError
 from pydantic_ai.tools import ToolApproved
+from pydantic_core import ValidationError
 
 # ruff: ignore[import-private-name] - the body normaliser is the unit under test
 from berg_agents.ui.route_handlers.chat import (

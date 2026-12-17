@@ -20,10 +20,10 @@
 import asyncio
 import contextlib
 
+from loguru import logger
+
 from plugin_system.lifecycle.lifecycle_hooks import PluginLifecycle
 from plugin_system.lifecycle.lifecycle_states import PluginState
-
-from loguru import logger
 
 
 class HealthMonitor:

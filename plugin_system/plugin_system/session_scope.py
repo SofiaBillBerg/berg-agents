@@ -36,13 +36,15 @@ plugin system and berg_agents, never the reverse.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
 import inspect
+
+from collections.abc import Iterable
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import FunctionType
 from typing import Any
 
 from loguru import logger
+
 
 #: Longest single path segment we will create (session ids get long).
 _MAX_SEGMENT = 96

@@ -32,6 +32,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+
 from plugin_system.session_scope import bind_session_scope
 
 

@@ -22,10 +22,11 @@
 
 from __future__ import annotations
 
+import re
+
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import total_ordering
-import re
 
 
 @total_ordering
