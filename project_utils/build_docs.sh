@@ -17,7 +17,23 @@
 #
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://gnu.org/licenses/agpl-3.0.html>.
-set -euo pipefail
+# set -euo pipefail
+set +e
+set -o pipefail
+echo "Activating virtual environment..."
+if [[ $OSTYPE == "msys" || $OSTYPE == "win32" || $OSTYPE == "cygwin" ]]; then
+  if [ -f ".venv/Scripts/activate" ]; then
+    source .venv/Scripts/activate
+  else
+    echo "✗ Could not find .venv/Scripts/activate"
+  fi
+else
+  if [ -f ".venv/bin/activate" ]; then
+    source .venv/bin/activate
+  else
+    echo "✗ Could not find .venv/bin/activate"
+  fi
+fi
 if ! command -v quarto >/dev/null 2>&1; then
   echo "Quarto not found in PATH. Install Quarto." >&2
 else
@@ -25,13 +41,13 @@ else
   echo "Building diagrams..."
   project_utils/run_diagrams.sh
   echo "============================================"
-  echo "Building API docs..."
-  project_utils/run_apidocs.sh
-  echo "============================================"
   echo "Building Quarto site to _site..."
   quarto render
   echo "Quarto site built to _site"
 #  quarto render docs/index.qmd --to gfm --output README.md
 #  bash project_utils/render_readme.sh
 #  echo "README.md generated"
+  echo "============================================"
+  echo "Building API docs..."
+  project_utils/run_apidocs.sh
 fi

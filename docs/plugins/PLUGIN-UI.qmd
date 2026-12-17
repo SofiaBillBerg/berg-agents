@@ -145,7 +145,7 @@ The bundle is written to the package directory named in `ui.entry`
 The host installs `window.BergRuntime` on mount (see
 `berg_agents/ui/webapp/app/runtime/berg-runtime.ts`), before any plugin surface is imported:
 
-```{ts}
+```ts
 //| eval: false
 //| label: "runtime"
 
