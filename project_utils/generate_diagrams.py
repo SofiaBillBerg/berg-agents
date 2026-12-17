@@ -4,7 +4,6 @@
 # Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
 #
 # This program is free software: you can redistribute it and/or modify
-#
 # it under the terms of the GNU Affero General Public License as
 # published by the Free Software Foundation, either version 3 of the
 # License, or (at your option) any later version.
@@ -26,11 +25,13 @@ as well as a high-level overview of each package.
 """
 
 import ast
+import os
+
 from ast import AST
 from collections import defaultdict
-import os
 from pathlib import Path
 from typing import Any, TypedDict
+
 
 MERMAID_THEME_FLOWCHART = """
     %% Plasma Pastel Theme Configuration %%

@@ -1,4 +1,5 @@
-# Berg Agents is a sophisticated multi-agent system built with modular, extensible architecture. The system follows a harness-based execution model with multiple specialized agents working together.
+# Berg Agents is a sophisticated multi-agent system built with a modular, extensible architecture.
+# The system follows a harness-based execution model with multiple specialized agents working together.
 #
 # Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
 #
@@ -17,10 +18,11 @@
 
 """Durable transcript autosave — append-only JSONL on disk.
 
-The SQLite session store is the live, queryable copy. This module adds
-the **human-readable, append-only** copy: one JSONL file per session, so
-a transcript survives the database, is greppable, and can be diffed or
-read with no tooling at all.
+The Postgres conversation store
+(:mod:`berg_agents.durable_management.conversation_store`) is the live,
+queryable copy. This module adds the **human-readable, append-only**
+copy: one JSONL file per session, so a transcript survives the database,
+is greppable, and can be diffed or read with no tooling at all.
 
 Layout (project-scoped, so one project's sessions group together and a
 user can browse by project without knowing any session id):
@@ -50,17 +52,14 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 import json
-import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from berg_agents.config.paths import transcripts_dir
+from loguru import logger
 
 if TYPE_CHECKING:
     from berg_agents.durable_management.projects import ProjectRef
-
-
-logger = logging.getLogger(__name__)
 
 
 #: Sub-folder inside a project folder.
@@ -79,7 +78,7 @@ def _append_line(path: Path, record: dict[str, Any]) -> bool:
         return True
     except Exception as exc:
         logger.warning(
-            "Transcript append skipped (%s): %s", path.name, exc, exc_info=True
+            "Transcript append skipped ({}): {}", path.name, exc, exc_info=True
         )
         return False
 
@@ -92,7 +91,7 @@ def _read_lines(path: Path) -> list[dict[str, Any]]:
     try:
         text = path.read_text(encoding="utf-8")
     except Exception as exc:
-        logger.warning("Transcript read failed (%s): %s", path.name, exc)
+        logger.warning("Transcript read failed ({}): {}", path.name, exc)
         return records
     for lineno, line in enumerate(text.splitlines(), start=1):
         if not line.strip():
@@ -102,7 +101,7 @@ def _read_lines(path: Path) -> list[dict[str, Any]]:
         except Exception as exc:
             # One bad line must not lose the rest of the transcript.
             logger.warning(
-                "Transcript line %d unreadable in %s: %s",
+                "Transcript line {} unreadable in {}: {}",
                 lineno,
                 path.name,
                 exc,
@@ -171,7 +170,7 @@ def _dump_messages(messages: Any) -> list[tuple[str | None, dict[str, Any]]]:
         if len(dumped) == len(items):
             return list(zip(kinds, dumped, strict=True))
     except Exception as exc:
-        logger.warning("Transcript batch dump failed, per-message: %s", exc)
+        logger.warning("Transcript batch dump failed, per-message: {}", exc)
     # Per-message fallback: one undumpable message must not drop the rest.
     out: list[tuple[str | None, dict[str, Any]]] = []
     for item in items:
@@ -180,7 +179,7 @@ def _dump_messages(messages: Any) -> list[tuple[str | None, dict[str, Any]]]:
             out.append((str(getattr(item, "kind", None)), one[0]))
         except Exception as exc:
             logger.warning(
-                "Transcript message skipped (%s): %s", type(item).__name__, exc
+                "Transcript message skipped ({}): {}", type(item).__name__, exc
             )
     return out
 
@@ -359,7 +358,7 @@ def restore_messages(transcript: dict[str, Any]) -> list[Any]:
 
         return list(ModelMessagesTypeAdapter.validate_python(recorded))
     except Exception as exc:
-        logger.warning("Transcript restore failed: %s", exc)
+        logger.warning("Transcript restore failed: {}", exc)
         return []
 
 
@@ -398,7 +397,7 @@ def delete_transcript(session_id: str, project: ProjectRef) -> bool:
             path.unlink()
             return True
     except Exception as exc:
-        logger.warning("Transcript delete skipped (%s): %s", path.name, exc)
+        logger.warning("Transcript delete skipped ({}): {}", path.name, exc)
     return False
 
 

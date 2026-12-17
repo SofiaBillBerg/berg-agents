@@ -17,14 +17,12 @@ session the same way from the chat path.
 
 from __future__ import annotations
 
-import logging
 from pathlib import Path
 from typing import Any
 
+from loguru import logger
 from pydantic_ai import RunContext
 from pydantic_ai.capabilities import AbstractCapability
-
-logger = logging.getLogger(__name__)
 
 
 def _conversation_id(ctx: RunContext[Any]) -> str:
@@ -58,7 +56,7 @@ async def snapshot_backfill(store: Any, summary: Any) -> list[Any] | None:
         messages = await latest_snapshot_messages(summary.id)
     except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a snapshot read must not break the session
         logger.info(
-            "snapshot backfill read skipped for %s: %s", summary.id, exc
+            "snapshot backfill read skipped for {}: {}", summary.id, exc
         )
         return None
     if not messages:
@@ -67,7 +65,7 @@ async def snapshot_backfill(store: Any, summary: Any) -> list[Any] | None:
         await store.save(summary=summary, messages=messages)
     except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - the read below still serves the caller
         logger.warning(
-            "snapshot backfill not written for %s: %s", summary.id, exc
+            "snapshot backfill not written for {}: {}", summary.id, exc
         )
     return list(messages)
 
@@ -119,7 +117,7 @@ def final_message_text(messages: list[Any]) -> str:
             if parts:
                 return "\n".join(parts)
     except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - the text is a convenience, never load-bearing
-        logger.info("peer final text unreadable: %s", exc)
+        logger.info("peer final text unreadable: {}", exc)
     return ""
 
 
@@ -198,7 +196,7 @@ async def _record_run_end(store: Any, child: str, result: Any) -> None:
                 )
             except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - convenience field only
                 logger.info(
-                    "peer last output not recorded for %s: %s", child, exc
+                    "peer last output not recorded for {}: {}", child, exc
                 )
 
 
@@ -246,7 +244,7 @@ class PeerSessionRecord(AbstractCapability[Any]):
             )
         except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - never break a delegation
             logger.info(
-                "peer session pre-create skipped for %s: %s", child, exc
+                "peer session pre-create skipped for {}: {}", child, exc
             )
         if self._spec is not None:
             # The spec rides the record so a restart can rebuild this exact
@@ -258,7 +256,7 @@ class PeerSessionRecord(AbstractCapability[Any]):
                 store = conversation_store.get_store(self._root)
                 await store.merge_metadata(child, {"spec": self._spec})
             except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - never break a delegation
-                logger.info("peer spec not recorded for %s: %s", child, exc)
+                logger.info("peer spec not recorded for {}: {}", child, exc)
 
     async def after_run(self, ctx: RunContext[Any], *, result: Any) -> Any:
         """Persist the peer's messages under its own conversation id."""
@@ -268,7 +266,7 @@ class PeerSessionRecord(AbstractCapability[Any]):
         try:
             messages = list(result.all_messages())
         except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a peer records nothing on an unreadable result
-            logger.info("peer messages unreadable for %s: %s", child, exc)
+            logger.info("peer messages unreadable for {}: {}", child, exc)
             return result
         if not messages:
             return result
@@ -281,7 +279,7 @@ class PeerSessionRecord(AbstractCapability[Any]):
                 child, resolve_project(root), messages
             )
         except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - the record is the authority
-            logger.warning("peer transcript not written for %s: %s", child, exc)
+            logger.warning("peer transcript not written for {}: {}", child, exc)
         try:
             from berg_agents.durable_management import conversation_store
 
@@ -296,7 +294,7 @@ class PeerSessionRecord(AbstractCapability[Any]):
             await self._record_agent(store, child)
             await _record_run_end(store, child, result)
         except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a peer outlives its recorder
-            logger.warning("peer session not recorded for %s: %s", child, exc)
+            logger.warning("peer session not recorded for {}: {}", child, exc)
         return result
 
     async def _record_agent(self, store: Any, child: str) -> None:
@@ -316,7 +314,7 @@ class PeerSessionRecord(AbstractCapability[Any]):
                 source=saved.summary, agent=name, agent_models=None
             )
         except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - advisory
-            logger.info("peer agent not recorded for %s: %s", child, exc)
+            logger.info("peer agent not recorded for {}: {}", child, exc)
 
 
 def peer_session_recording(
@@ -350,5 +348,5 @@ def peer_session_recording(
             )
         ]
     except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a peer outlives its recorder
-        logger.info("peer session recorder unavailable: %s", exc)
+        logger.info("peer session recorder unavailable: {}", exc)
         return []

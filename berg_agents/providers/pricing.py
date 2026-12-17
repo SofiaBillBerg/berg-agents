@@ -24,12 +24,10 @@ from it. Nothing here builds or changes a model connection.
 from __future__ import annotations
 
 from dataclasses import dataclass
-import logging
 from typing import Any
 
+from loguru import logger
 from pydantic_ai_shields import CostTracking
-
-logger = logging.getLogger(__name__)
 
 #: Attribute carrying resolved config identity on a model instance.
 IDENTITY_ATTR = "_berg_model_identity"
@@ -168,7 +166,7 @@ class BergCostTracking(CostTracking):
 
                 raise PricingError(identity.label)
             logger.warning(
-                "CostTracking: failed to resolve price for configured model '%s'",
+                "CostTracking: failed to resolve price for configured model '{}'",
                 identity.label,
             )
             return None
@@ -178,7 +176,7 @@ class BergCostTracking(CostTracking):
 
                 raise PricingError(identity.label) from None
             logger.warning(
-                "CostTracking: failed to resolve price for configured model '%s'",
+                "CostTracking: failed to resolve price for configured model '{}'",
                 identity.label,
             )
             return None

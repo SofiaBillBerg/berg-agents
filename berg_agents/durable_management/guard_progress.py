@@ -1,4 +1,5 @@
-# Berg Agents is a sophisticated multi-agent system built with a modular, extensible architecture. The system follows a harness-based execution model with multiple specialized agents working together.
+# Berg Agents is a sophisticated multi-agent system built with a modular, extensible architecture.
+# The system follows a harness-based execution model with multiple specialized agents working together.
 #
 # Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
 #
@@ -30,12 +31,9 @@ count that arrives late decides the wrong thing.
 
 from __future__ import annotations
 
-import logging
 from typing import Any
 
 from berg_agents.durable_management import postgres
-
-logger = logging.getLogger(__name__)
 
 #: The one guard table.
 TABLE = "durable_guard_progress"

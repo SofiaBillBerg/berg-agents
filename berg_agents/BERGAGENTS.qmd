@@ -3,53 +3,65 @@ title: "berg_agents"
 format: html
 ---
 
-**Last updated:** 2026-10-16
+**Last updated:** 2026-12-16
 
 # BergAgents
 
 A local, LLM-driven code assistant with a **framework-agnostic core** and provider-centric configuration.
-Berg Agents is a sophisticated multi-agent system built on Pydantic AI with a modular, extensible architecture.
-The system follows a harness-based execution model with multiple specialized agents working together.
+Berg Agents is a sophisticated multi-agent system built on Pydantic AI with a modular, extensible
+architecture. Peers are full agents in sessions of their own, so every delegated run is visible,
+auditable and steerable rather than a black box.
 
-The system is designed to work against any OpenAI-compatible provider, surfaced through an interactive TUI and a
-Next.js + FastAPI web UI that share the same commands and task lifecycle.
+The system is designed to work against any OpenAI-compatible provider, surfaced through a Next.js +
+FastAPI web UI: Next serves the browser on :3100 and proxies `/api/*` to the Python API on :8001.
+There is one surface and one approval card.
 
 ## Engine
 
-- **Harness** (`berg_agents/core/harness/orchestrator.py`): guardian → planner → implementation → curator, plus a
-  routing gate
-  recording task → model → outcome.
-  Results are `completed`, `needs_human_review`, or `failed` dicts.
-- **Loop** (`berg_agents/core/loop.py`): framework-free LLM↔tool cycle yielding typed events, with HITL pause/resume,
-  cancel, and `max_steps`.
-  Adapters expose `chat(messages, *, tools, temperature)`.
-- **Tools** (`tools/tool_spec.py`, `agents/factory.py`): native `ToolSpec` registry - `read_file` (low risk),
-  `edit_file` / `write_file` (high risk) - wrapped as audited capabilities; MCP servers add `mcp_<server>__<tool>`
-  tools.
+- **One agent build path** (`berg_agents/agents/build.py`): `build_agent` → `_assemble` →
+  `_deep_agent_for_one_path` → pydantic-deep's `create_deep_agent`, driven by an `AgentProfile`.
+  Every roster agent and every user-installed spec file builds through it.
+- **Roster** (`berg_agents/core/harness/harness.py`): `general` (the default), `planner`,
+  `guardian`, `implementation`, `curator`, `router_agent`, `orchestrator`. The orchestrator is an
+  advisor — it plans with the user and coordinates the others as separately-owned runs.
+- **Turn spine** (`berg_agents/core/turn.py`): `run_turn`, `record_turn_outcome`, `TurnResult`.
+- **Tools**: the workspace tools are the backend library's `ConsoleCapability`, wrapped by
+  `berg_agents/agents/console_gate.py` — `ls`, `read_file`, `write_file`, `edit_file`,
+  `glob`, `grep`, `execute`. MCP servers add `mcp_<server>__<tool>` tools.
+- **One permission engine** (`berg_agents/config/permissions.py`): the `permissions` block compiles
+  to one ruleset; deny refuses and hides, ask parks on the approval card, allow runs.
 - **Providers** (`berg_agents/providers/registry.py`): the provider resolves FROM the model id.
   No hardcoded providers, no global provider flag.
+
+## Define your own agent
+
+Export any agent as an editable YAML spec — the **Export this agent as a spec** button in the chat
+header, or `python -m scripts.agent_spec <agent> <out.yaml>` — edit it, and drop the file in
+`{config}/agents/`. It appears in the roster and the selector, and `build_agent` builds it exactly as
+it builds a built-in. Walkthrough: [Adding a Custom Agent](../docs/tutorials/quickstart_agents.qmd).
 
 ## Run
 
 ```bash
-python -m berg_agents --tui            # interactive terminal
-python -m berg_agents --web --port 8001  # web UI
+make run-berg-agents-web    # postgres :5434 + backend :8001 + Next UI :3100
+# → open http://localhost:3100
 ```
 
 ```python
 from berg_agents.app import BergAgentsApp
 
 app = BergAgentsApp.create()
-app.execute("Fix the flaky sync test", task_type="standard")
+app.serve(host="0.0.0.0", port=8001)   # the API alone; Next still serves the UI
 ```
 
 ## Configure
 
-`{config}/bergagents.jsonc` (`BERG_AGENTS_CONFIG_DIR` → `.berg-config` → `.berg-agents` → `~/.berg-agents`) -
-`providers`, `harness`, `model_routing` (models per complexity), `hitl_rules`
-(auto_execute / notify_after / ask_before / human_leads), `plugins`, per-agent complexity.
-Secrets in `.env` via `${env:VAR}`; `BERG_AGENT_*` env vars override everything.
-Full reference in [Configuration](../docs/CONFIGURATION.qmd).
+`{config}/bergagents.jsonc` (`BERG_AGENTS_CONFIG_DIR` → an existing `{project}/.berg-agents` →
+`{project}/.berg-config` → `~/.berg-agents`) — `providers`, `permissions`, `context_window`,
+`harness`, `model_routing` (models per complexity), `hitl_rules` (auto_execute / notify_after /
+ask_before / human_leads), `agents`, `plugins`. Secrets in `.env` via `${env:VAR}`; `BERG_AGENT_*`
+env vars override everything. Full reference in
+[Configuration](../docs/CONFIGURATION.qmd).
 
 ## Test
 
@@ -60,13 +72,11 @@ pytest  # offline: mocks only, ALLOW_MODEL_REQUESTS=False
 ## Documentation
 
 - [Quick Start](../docs/QUICKSTART.qmd) - install and first run
-- [Usage](../docs/USAGE.qmd) - TUI, Python API, web, endpoints
-- [Configuration](../docs/CONFIGURATION.qmd) - providers, routing, HITL
+- [Usage](../docs/USAGE.qmd) - web workflows, API, approvals
+- [Configuration](../docs/CONFIGURATION.qmd) - providers, permissions, routing
 - [Tools](../docs/TOOLS.qmd) - built-ins, capabilities, MCP
 - [API](../docs/API.qmd) - module map
-- [Memory](../docs/MEMORY.qmd) - persistent memory, compaction, recall
+- [Memory](../docs/MEMORY.qmd) - persistent memory, compaction, working history
 - [Plugin UI](../docs/plugins/PLUGIN-UI.qmd) - runtime plugin UI bridge
 - [Todos](../docs/TODOS.qmd) - the plan panel and its store
 - [Manifest](../docs/plugins/MANIFEST.qmd) - plugin manifest reference
-- [Contributing](../docs/CONTRIBUTING.qmd) - architecture rules
-- [FAQ](../docs/FAQ.qmd) - troubleshooting

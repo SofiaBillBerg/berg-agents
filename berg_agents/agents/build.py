@@ -15,7 +15,6 @@ from __future__ import annotations
 from collections.abc import Sequence
 import dataclasses
 from datetime import UTC
-import logging
 import os
 from pathlib import Path
 from typing import Any
@@ -37,6 +36,7 @@ from berg_agents.agents.planner import (
     _PLANNER_INSTRUCTIONS as PLANNER_INSTRUCTIONS,
 )
 from berg_agents.agents.planner import PLANNER_COMPLEXITY, PlannerDeps
+from loguru import logger
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai_harness import AnnounceCurrentTime, ReportStaleFiles
 
@@ -45,9 +45,6 @@ from pydantic_ai_harness import AnnounceCurrentTime, ReportStaleFiles
 #: a user's own agent can be the default too - which is why this is a value
 #: rather than a branch.
 DEFAULT_AGENT = "general"
-
-
-logger = logging.getLogger(__name__)
 
 
 #: Attempts one model request gets, the first included. A provider hiccup
@@ -257,32 +254,6 @@ def _defer_web_tools() -> bool:
     return _defer_flag("web_tools")
 
 
-def _defer_plan_tools() -> bool:
-    """Whether the plan bundle loads on demand.
-
-    Always available by default. The plan store is what makes berg berg,
-    and a model that has to discover it first tends not to: the turn
-    then reads as an agent that never planned, which is the whole failure
-    this must not create. Deferring is opt-in for someone who wants the
-    tokens back and can live with the discovery round-trip.
-
-    :return: True only when the config asks for it.
-    """
-    return _defer_flag("plan_tools")
-
-
-def _defer_shared_context() -> bool:
-    """Whether the shared-context bundle loads on demand.
-
-    Same reasoning as the plan bundle: the two tools that keep the
-    shared sections current ride every request unless config says
-    otherwise.
-
-    :return: True only when the config asks for it.
-    """
-    return _defer_flag("shared_context")
-
-
 def _defer_toolsets() -> bool:
     """Whether berg's toolset bundles load on demand.
 
@@ -293,14 +264,14 @@ def _defer_toolsets() -> bool:
     line the model LOADS in a single call, so the cost is paid only by a
     turn that actually needs it.
 
-    A user can put the tools back on every request::
+    A user can turn deferral on for both bundles::
 
-        "defer_toolsets": false
+        "defer_toolsets": true
 
-    ``defer_toolsets`` absent means on, because the default is the
-    cheaper one and an opt-out is a choice rather than an omission.
+    ``defer_toolsets`` absent means OFF: the tools ride every request,
+    because they are the core of what makes berg berg.
 
-    :return: True unless the config switches deferral off.
+    :return: True only when the config switches deferral on.
     """
     try:
         from berg_agents.config.settings import get_settings
@@ -310,13 +281,12 @@ def _defer_toolsets() -> bool:
         return True
     if block is None:
         # Default OFF: the plan and shared-context tools are ALWAYS
-        # available, which is what makes berg berg and what Sofia's
-        # directive asks for. Measured with deferring on, the turn
-        # still completes - the model reached for the visible
-        # `plan_task`, and after one failed call adapted and created
-        # the todo, with the panel rendering it. So this is a cost
-        # trade, not a correctness one, and the default is the one that
-        # keeps the core tools in front of the model.
+        # available, which is what makes berg berg. Measured with
+        # deferring on, the turn still completes - the model reached for
+        # the visible `plan_task`, and after one failed call adapted and
+        # created the todo, with the panel rendering it. So this is a
+        # cost trade, not a correctness one, and the default is the one
+        # that keeps the core tools in front of the model.
         return False
     return bool(block)
 
@@ -365,24 +335,6 @@ def _select_conversation_model(context: Any) -> Any:
     # flattened every agent onto one model, so a peer could never reach
     # the advanced model its complexity tier is configured for.
     return context.model
-
-
-def _delegation_gate_enabled() -> bool:
-    """Whether a delegated task asks the user before it starts.
-
-    Kill-switch for deployments where the user has already accepted
-    delegation and a card per task is noise: set
-    ``BERG_DELEGATION_GATE=off``. Absent or any other value means on,
-    because a delegated implementer's writes are ungated and "off" is the
-    setting that needs a reason.
-
-    :return: True when delegations pause for approval.
-    """
-    return os.getenv("BERG_DELEGATION_GATE", "").strip().lower() not in {
-        "off",
-        "0",
-        "false",
-        "no"}
 
 
 def authored_capabilities_dir() -> Path:
@@ -893,6 +845,7 @@ def _assemble(
     from pathlib import Path
 
     from berg_agents.capabilities.ask_user_repair import AskUserRepair
+    from berg_agents.capabilities.authoring_gate import authoring_gate
     from berg_agents.capabilities.context_capabilities import (
         build_context_capabilities,
     )
@@ -925,7 +878,6 @@ def _assemble(
     from pydantic_ai_harness import LabelCrossModelHistory
     from pydantic_ai_harness.ask_user import AskUser
     from pydantic_ai_harness.capability_creation import CapabilityCreation
-    from pydantic_ai_harness.guardrails import GuardrailResult, ToolGuardrail
     from pydantic_ai_harness.skills import Skills
 
     # One call resolves the model AND its per-model request options:
@@ -1055,7 +1007,7 @@ def _assemble(
     except Exception as exc:  # NOTE: never let prompt text break agent build.
         # Logged, not swallowed in silence: a silent failure here leaves the
         # model with no ask_user contract and no sign of why.
-        logger.warning("ask_user contract unavailable: %s", exc)
+        logger.warning("ask_user contract unavailable: {}", exc)
 
     # A spec agent is assembled by pydantic-ai's own from_spec, so its
     # declared capabilities (WebSearch, Thinking, an MCP server, ...) are
@@ -1254,8 +1206,8 @@ def _assemble(
     #      machine, not in a sandbox the model could escape);
     #   2. CapabilityCreation itself, whose tools let the model write,
     #      list and disable capabilities for the NEXT run;
-    #   3. a guardrail that sends every authoring and disabling call
-    #      through the user approval batch - model-written Python runs
+    #   3. the authoring gate, which parks every authoring and disabling
+    #      call on the user's approval card - model-written Python runs
     #      in this process, so nothing executes unseen.
     # The authored directory lives in the GLOBAL config dir on purpose:
     # it must sit outside the workspace, or the model could edit the
@@ -1286,14 +1238,7 @@ def _assemble(
                     directory=authored_capabilities_dir(),
                     id="chat-capability_creation",
                 ),
-                ToolGuardrail(
-                    guard=lambda _call: GuardrailResult.approve(),
-                    tools=[
-                        "author_capability",
-                        "list_authored_capabilities",
-                        "disable_authored_capability"],
-                    id="chat-tool_guardrail",
-                )]
+                authoring_gate()]
             if profile.capability_authoring
             else []
         )])
@@ -1388,14 +1333,6 @@ def _assemble(
         )
     )
 
-    # A delegated implementer's writes are ungated, so the gate is on the
-    # delegation itself - the one the staged implement_task carried.
-    # agent_kwargs["capabilities"].append(  # TODO: will be use the real delegation/subagent/coordination capability when written
-    #     DelegationApprovalGate(
-    #         enabled=_delegation_gate_enabled(),
-    #         id="chat-delegation_approval_gate",
-    #     )
-    # )
     # The model this conversation runs under, answered per request step
     # rather than fixed at build time: a conversation records its choice,
     # and the picker can change it mid-conversation, so the next request
@@ -1537,7 +1474,7 @@ def _spec_for(agent: str | None) -> Any | None:
             if spec_agent.name == agent:
                 return spec_agent.spec
     except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - naming only
-        logger.debug("spec lookup for %s failed: %s", agent, exc)
+        logger.debug("spec lookup for {} failed: {}", agent, exc)
     return None
 
 
@@ -1610,7 +1547,7 @@ def _spec_capability_types() -> Sequence[type[AbstractCapability[Any]]]:
             module = __import__(import_path, fromlist=[name])
             found.append(getattr(module, name))
         except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - optional dep
-            logger.info("spec capability %s unavailable: %s", name, exc)
+            logger.info("spec capability {} unavailable: {}", name, exc)
     _SPEC_CAPABILITY_TYPES = sorted(found, key=lambda cls: cls.__name__)
     _SPEC_CAPABILITY_TYPES_READY = True
     return _SPEC_CAPABILITY_TYPES
@@ -1810,20 +1747,6 @@ def _build_guardian(model_id: str | None, **kwargs: Any) -> Any:
     return _assemble(_GUARDIAN, model_id, **_shared(**kwargs))
 
 
-def _attach_orchestrator_tools(agent: Any) -> None:
-    """The coordination tools the orchestrator answers through.
-
-    They arrive as built ``Tool`` objects rather than as closures, because
-    their descriptions and approval flags are declared where the tools are
-    defined - so this adds them to the agent's function toolset directly.
-    """
-    # from berg_agents.agents.orchestrator import orchestrator_tools
-
-    # for tool in orchestrator_tools():
-    #    agent._function_toolset.add_tool(tool)
-    # TODO: will be use the real delegation/subagent/coordination capability when written
-
-
 def _build_orchestrator(model_id: str | None, **kwargs: Any) -> Any:
     """Coordinates the others as their own separately-owned runs.
 
@@ -1845,16 +1768,12 @@ _ORCHESTRATOR = AgentProfile(
     mcp_toolsets=False,
     tool_guardrail=False,
     instructions=ORCHESTRATOR_INSTRUCTIONS,
-    #  tool_factory=_attach_orchestrator_tools,
     delegation=True,
     capability_authoring=True,
 )
 
 #: The implementer: EXECUTES a stored plan. It writes, so its files are not
-#: read-only and its shell is unconditional. Sofia turned the rest of the
-#: capability set on for it - skills, ask-user, tool search, authoring, the
-#: web tools - which is right: an agent that executes work needs the tools
-#: the work calls for.
+#: read-only and its shell is unconditional.
 #:
 #: `delegation` is the one flag that cannot be true HERE, and the reason is
 #: structural rather than a judgement about the agent:

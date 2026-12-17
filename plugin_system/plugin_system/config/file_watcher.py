@@ -4,7 +4,6 @@
 # Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
 #
 # This program is free software: you can redistribute it and/or modify
-#
 # it under the terms of the GNU Affero General Public License as
 # published by the Free Software Foundation, either version 3 of the
 # License, or (at your option) any later version.
@@ -24,10 +23,9 @@
 import asyncio
 from collections.abc import Awaitable, Callable
 import contextlib
-import logging
 from pathlib import Path
 
-logger = logging.getLogger(__name__)
+from loguru import logger
 
 
 class FileWatcher:

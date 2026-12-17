@@ -13,10 +13,6 @@ ignore_names = [
     "capabilities",
     "skills",
     "memory",
-    "memory_backend",
-    "memory_autosave",
-    "summarization_trigger",
-    "summarization_keep",
     "todos_enabled",
     "default_model",
     "mcp_servers",
@@ -28,7 +24,6 @@ ignore_names = [
     "verbose",
     "auth_token",
     "log_level",
-    "backend",
     "model_config",
     "file_secret_settings",
     # pydantic-settings hooks (dynamic dispatch)

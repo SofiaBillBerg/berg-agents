@@ -38,15 +38,17 @@ from collections.abc import Iterable
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
+
 import pytest
+
 from pydantic_ai.conversation_store import ConversationEntry, ConversationRecord
-from pydantic_ai.usage import RunUsage
 from pydantic_ai.messages import (
     ModelRequest,
     ModelResponse,
     TextPart,
     UserPromptPart,
 )
+from pydantic_ai.usage import RunUsage
 
 from berg_agents.durable_management import conversation_store, transcripts
 from berg_agents.durable_management.conversation_store import (
@@ -266,7 +268,7 @@ async def test_failed_turn_after_compaction_keeps_originals(
     await run._persist_failure(
         "boom",
         list(run._full_history or []),
-        exc,  # type: ignore[arg-type]
+        exc,  # ty: ignore[invalid-argument-type]
         prompt="the user asked",
     )
 

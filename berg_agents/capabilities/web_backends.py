@@ -4,7 +4,6 @@
 # Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
 #
 # This program is free software: you can redistribute it and/or modify
-#
 # it under the terms of the GNU Affero General Public License as
 # published by the Free Software Foundation, either version 3 of the
 # License, or (at your option) any later version.
@@ -40,11 +39,10 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-import logging
 import os
 from typing import Any
 
-logger = logging.getLogger(__name__)
+from loguru import logger
 
 _TIMEOUT_S = 20.0
 _MAX_CONTENT_CHARS = 8000
@@ -149,7 +147,7 @@ def _ordered_backends(
     for name in names:
         backend = BACKENDS.get(name.strip().lower())
         if backend is None:
-            logger.warning("Unknown web backend %r, skipping", name)
+            logger.warning("Unknown web backend {!r}, skipping", name)
             continue
         if (getattr(backend, kind) or None) is None:
             continue
@@ -184,7 +182,7 @@ def make_web_search(order: list[str] | None = None) -> Callable[..., str]:
                 result = backend.search(query, clamped)
             except Exception as exc:
                 logger.warning(
-                    "Web backend %s search failed: %s", backend.name, exc
+                    "Web backend {} search failed: {}", backend.name, exc
                 )
                 continue
             if result:
@@ -227,7 +225,7 @@ def make_web_fetch(order: list[str] | None = None) -> Callable[..., str]:
                 result = backend.fetch(url)
             except Exception as exc:
                 logger.warning(
-                    "Web backend %s fetch failed: %s", backend.name, exc
+                    "Web backend {} fetch failed: {}", backend.name, exc
                 )
                 continue
             if result:

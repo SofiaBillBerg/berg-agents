@@ -4,7 +4,6 @@
 # Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
 #
 # This program is free software: you can redistribute it and/or modify
-#
 # it under the terms of the GNU Affero General Public License as
 # published by the Free Software Foundation, either version 3 of the
 # License, or (at your option) any later version.
@@ -47,14 +46,12 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
-import logging
 import re
 from typing import Any
 
 from berg_agents.agent_utilities.deps import AgentDeps
 from berg_agents.core.interface import TaskComplexity
-
-logger = logging.getLogger(__name__)
+from loguru import logger
 
 #: Per-call timeout (seconds) for synchronous model inference.
 #: The registry default (``6000000``ms in bergagents.jsonc) is

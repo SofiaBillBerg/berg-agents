@@ -1,4 +1,5 @@
-# Berg Agents is a sophisticated multi-agent system built with a modular, extensible architecture. The system follows a harness-based execution model with multiple specialized agents working together.
+# Berg Agents is a sophisticated multi-agent system built with a modular, extensible architecture.
+# The system follows a harness-based execution model with multiple specialized agents working together.
 #
 # Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
 #
@@ -27,14 +28,12 @@ That is the whole safety property.
 from __future__ import annotations
 
 import inspect
-import logging
 from pathlib import Path
 from types import FunctionType
 from typing import Any
 
 from berg_agents.config.paths import resolve_data_dir
-
-logger = logging.getLogger(__name__)
+from loguru import logger
 
 #: The subdirectory the project's plan lives in, under the project folder.
 SUBDIR = "todos"
@@ -110,7 +109,7 @@ def bind(tools: list[Any], directory: Path) -> list[Any]:
         signature = inspect.signature(function)
         if PARAMETER not in signature.parameters:
             logger.warning(
-                "plan tool %s has no %r to bind; it stays unscoped",
+                "plan tool {} has no {!r} to bind; it stays unscoped",
                 getattr(tool, "name", getattr(function, "__name__", tool)),
                 PARAMETER,
             )

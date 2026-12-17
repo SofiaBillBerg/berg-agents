@@ -4,7 +4,6 @@
 # Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
 #
 # This program is free software: you can redistribute it and/or modify
-#
 # it under the terms of the GNU Affero General Public License as
 # published by the Free Software Foundation, either version 3 of the
 # License, or (at your option) any later version.
@@ -23,6 +22,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import total_ordering
 import re
@@ -110,7 +110,7 @@ class VersionConstraint:
         """Parse constraint string."""
         return cls(constraint_str)
 
-    def _parse(self, constraint: str):
+    def _parse(self, constraint: str) -> list[Callable[[Version], bool]]:
         """Parse constraint into matcher functions."""
         constraint = constraint.strip()
 

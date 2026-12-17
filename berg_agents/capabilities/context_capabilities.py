@@ -21,11 +21,7 @@
 
 """Memory, compaction, and conversation recall for the chat agent.
 
-``build_chat_agent`` originally attached only toolsets, web tools, and
-deferred skills: no persistent memory, no context-window management, and
-no way to recall what a compaction (or an earlier run) dropped.
-
-Four harness capabilities close that gap, all provider-agnostic (core
+Four harness capabilities for compaction, all provider-agnostic (core
 pydantic-ai's own memory tool is Anthropic-native and would not attach
 to Ollama/OpenAI-compatible endpoints):
 
@@ -62,14 +58,14 @@ resolves the same way wherever the agent happens to be working.
 
 from __future__ import annotations
 
-import logging
 from pathlib import Path
 from typing import Any, NamedTuple
 
-logger = logging.getLogger(__name__)
+from loguru import logger
 
-#: pydantic-ai-harness's own fallback when the model's real window
-#: cannot be resolved and config does not override it.
+#: The harness's own default window, held as a last resort: read from
+#: the harness at call time (see :func:`_harness_default_window`), and
+#: this copy is reached only when that read fails.
 _HARNESS_DEFAULT_WINDOW = 200_000
 
 #: Config key holding the context-window fallback. The configured
@@ -84,13 +80,35 @@ def _configured_fallback() -> int:
 
     Config owns the number: ``context_window.fallback`` from
     ``.berg-agents/bergagents.jsonc``. When it is absent the harness's
-    own conservative default applies, and the gauge reports
-    ``resolved: false`` — the number is a guess and says so.
+    own default applies, read from the harness so the two cannot drift.
     """
     configured = _fallback_context_window()
-    # No config? Let pydantic-ai-harness apply its own documented
-    # default rather than a number invented here in code.
-    return configured or _HARNESS_DEFAULT_WINDOW
+    # No config? The harness's own documented default, read at call time
+    # rather than copied into this file where it would drift.
+    return configured or _harness_default_window()
+
+
+def _harness_default_window() -> int:
+    """The harness's own default window, read rather than copied.
+
+    The number berg passes as ``fallback_context_window`` must agree
+    with the one the harness would apply itself, or a harness upgrade
+    moves one and not the other - silently. The module holding the
+    constant is private, so the read is guarded: a layout change there
+    falls back to the copy above, the one place a stale number can
+    still survive.
+    """
+    try:
+        # ruff: ignore[import-private-name] - the harness exports no
+        # public constant for its own default
+        from pydantic_ai_harness.compaction._context_window import (
+            DEFAULT_CONTEXT_WINDOW,
+        )
+
+        return int(DEFAULT_CONTEXT_WINDOW)
+    except Exception as exc:
+        logger.debug("harness default window unreadable: %s", exc)
+        return _HARNESS_DEFAULT_WINDOW
 
 
 def _fallback_context_window() -> int | None:
@@ -114,8 +132,53 @@ def _fallback_context_window() -> int | None:
                 if value > 0:
                     return value
     except Exception as exc:  # Defensive: compaction must never break.
-        logger.debug("context_window config unreadable: %s", exc)
+        logger.debug("context_window config unreadable: {}", exc)
     return None
+
+
+#: The two compaction knobs in the ``context_window`` block: the fraction
+#: of the window compaction escalates at, and the share of that target the
+#: retained tail keeps. Both have code defaults, so a config that names
+#: neither behaves exactly as before.
+_FRACTION_KEY = "fraction"
+_KEEP_FRACTION_KEY = "keep_fraction"
+
+
+def _context_window_fraction(key: str, default: float) -> float:
+    """One fraction from the ``context_window`` block, or its default.
+
+    User-configurable, so a malformed value must never break compaction:
+    anything outside (0, 1), or a value config cannot parse, is logged and
+    the default applies.
+
+    :param key: ``fraction`` or ``keep_fraction``.
+    :param default: The code default when config does not set the key.
+    :return: The configured fraction, or the default.
+    """
+    try:
+        from berg_agents.config.settings import get_settings
+
+        block = get_settings().model_dump().get(_CONTEXT_WINDOW_KEY)
+        raw = block.get(key) if isinstance(block, dict) else None
+    except Exception as exc:  # Defensive: compaction must never break.
+        logger.debug("context_window config unreadable: {}", exc)
+        return default
+    if isinstance(raw, str):
+        try:
+            raw = float(raw.strip())
+        except ValueError:
+            logger.warning("context_window.{} is not a number: {!r}", key, raw)
+            return default
+    if (
+        isinstance(raw, bool)
+        or not isinstance(raw, (int, float))
+        or not 0 < raw < 1
+    ):
+        logger.warning(
+            "context_window.{} must be between 0 and 1: {!r}", key, raw
+        )
+        return default
+    return float(raw)
 
 
 #: Where a model's own context window is declared in its provider block:
@@ -204,7 +267,7 @@ def _model_limit(model_id: str | None) -> ModelLimit | None:
 
         entry = _lookup_model(_models_by_id(get_settings()), model_id)
     except Exception as exc:  # Defensive: compaction must never break.
-        logger.debug("model limit unreadable for %s: %s", model_id, exc)
+        logger.debug("model limit unreadable for {}: {}", model_id, exc)
         return None
     if not isinstance(entry, dict):
         return None
@@ -297,42 +360,6 @@ def _models_by_id(settings: Any) -> dict[str, Any]:
     return found
 
 
-def _declared_window_for(model_id: str) -> int | None:
-    """Look the model's declared window up in the providers block.
-
-    Split out of :func:`_model_context_window` so that function stays a
-    small guarded read: the guards belong at the edge, the lookup in its
-    own body, and a raise inside the lookup is handled identically to a
-    raise anywhere else in the chain.
-
-    :param model_id: The model to look up.
-    :return: The declared window in tokens, or None when none is declared.
-    """
-    try:
-        from berg_agents.config.settings import get_settings
-
-        models = _models_by_id(get_settings())
-    except Exception as exc:  # Defensive: compaction must never break.
-        logger.debug(
-            "model context window unreadable for %s: %s", model_id, exc
-        )
-        return None
-    entry = _lookup_model(models, model_id)
-    if not isinstance(entry, dict):
-        return None
-    limit = entry.get(_LIMIT_KEY)
-    if not isinstance(limit, dict):
-        return None
-    raw = limit.get(_CONTEXT_LIMIT_KEY)
-    if isinstance(raw, int) and raw > 0:
-        return raw
-    # A numeric string keeps config forgiving.
-    if isinstance(raw, str) and raw.strip().isdigit():
-        value = int(raw.strip())
-        return value if value > 0 else None
-    return None
-
-
 class ContextWindow(NamedTuple):
     """The two window numbers, NAMED, because two bare ints lie.
 
@@ -383,8 +410,11 @@ def _window_for(model_id: str | None) -> ContextWindow:
     )
 
 
-#: Fraction of the context window at which escalation kicks in.
+#: Code defaults for the two compaction knobs. ``context_window.fraction``
+#: and ``context_window.keep_fraction`` override them; an unusable
+#: configured value falls back to these.
 _TARGET_FRACTION = 0.8
+_KEEP_FRACTION = 0.5
 
 #: A model-requested compaction is refused below this many tokens: it
 #: would reclaim too little to be worth a summary call. Kept per config
@@ -422,7 +452,7 @@ def _decision_config() -> dict[str, Any]:
                 if isinstance(value, str) and value.strip():
                     cfg[key] = value.strip()
     except Exception as exc:  # Defensive: compaction must never break.
-        logger.debug("decision_model config unreadable: %s", exc)
+        logger.debug("decision_model config unreadable: {}", exc)
     return cfg
 
 
@@ -446,7 +476,7 @@ def _decision_api_origin(raw_url: str) -> str:
     return f"{parts.scheme}://{parts.netloc}"
 
 
-def _relevance_tier(window: ContextWindow) -> list[Any]:
+def _relevance_tier(window: ContextWindow, fraction: float) -> list[Any]:
     """The ``RelevanceCompaction`` tier, or [] when no judge is configured.
 
     Judged compaction sits between the cheap no-LLM tiers and the
@@ -455,6 +485,8 @@ def _relevance_tier(window: ContextWindow) -> list[Any]:
     Needs a decision model, so it is simply absent when none is
     configured rather than failing the whole compaction chain.
 
+    :param fraction: The configured compaction fraction; the judge tier
+        targets half of it.
     :return: A one-element list of the tier, or an empty list.
     """
     decision_model = build_decision_model()
@@ -473,12 +505,12 @@ def _relevance_tier(window: ContextWindow) -> list[Any]:
                 # Reduce rather than summarize when the judge is the only
                 # entropy-free tool available; the SummarizingCompaction
                 # tier above still runs afterward if more is needed.
-                target_fraction=_TARGET_FRACTION / 2,
+                target_fraction=fraction / 2,
             )
         ]
     except Exception as exc:
         logger.warning(
-            "RelevanceCompaction tier unavailable: %s", exc, exc_info=True
+            "RelevanceCompaction tier unavailable: {}", exc, exc_info=True
         )
         return []
 
@@ -498,7 +530,7 @@ def build_decision_model() -> Any | None:
     raw_url = (os.environ.get(cfg["base_url_env"]) or "").strip()
     if not raw_url:
         logger.debug(
-            "No decision model configured (%s unset); the relevance "
+            "No decision model configured ({} unset); the relevance "
             "tier is skipped.",
             cfg["base_url_env"],
         )
@@ -514,7 +546,7 @@ def build_decision_model() -> Any | None:
         return SystemOneModel(cfg["name"], provider=provider)
     except Exception as exc:
         logger.warning(
-            "Decision model unavailable (%s=%s): %s",
+            "Decision model unavailable ({}={}): {}",
             cfg["base_url_env"],
             cfg["name"],
             exc,
@@ -629,6 +661,8 @@ def build_compaction_capabilities(model_id: str | None = None) -> list[Any]:
         compaction-first.
     """
     window = _window_for(model_id)
+    fraction = _context_window_fraction(_FRACTION_KEY, _TARGET_FRACTION)
+    keep_fraction = _context_window_fraction(_KEEP_FRACTION_KEY, _KEEP_FRACTION)
     capabilities: list[Any] = []
     try:
         from pydantic_ai.capabilities import CompactionThreshold
@@ -658,12 +692,13 @@ def build_compaction_capabilities(model_id: str | None = None) -> list[Any]:
         # The retained tail is derived from the same target the tiers
         # escalate against, not a fixed message count: a fixed floor
         # larger than the target can never be compacted below it and the
-        # strategies decline forever. Half the target leaves room for
-        # the summary itself; never zero so short histories keep context.
+        # strategies decline forever. The configured share of the target
+        # leaves room for the summary itself; never zero so short
+        # histories keep context.
         target = max(
-            1, int((window.model_window or window.fallback) * _TARGET_FRACTION)
+            1, int((window.model_window or window.fallback) * fraction)
         )
-        keep_tokens = max(256, target // 2)
+        keep_tokens = max(256, int(target * keep_fraction))
         compaction = FallbackCompaction(
             id="chat-fallback_compaction",
             fallback_chain=[
@@ -672,7 +707,7 @@ def build_compaction_capabilities(model_id: str | None = None) -> list[Any]:
                         DeduplicateFileReads(file_key=_workspace_file_key),
                         ClearToolResults(keep_pairs=3),
                         ClampOversizedMessages(max_part_tokens=40_000),
-                        *(_relevance_tier(window) or []),
+                        *(_relevance_tier(window, fraction) or []),
                         SummarizingCompaction(
                             # Inherits the running agent's model; reached
                             # only when cheaper tiers fall short.
@@ -683,7 +718,7 @@ def build_compaction_capabilities(model_id: str | None = None) -> list[Any]:
                     # window, so one setting is right for a 128K model
                     # and a 1M one alike. The fallback covers local
                     # endpoints the pricing registry does not know.
-                    target_fraction=_TARGET_FRACTION,
+                    target_fraction=fraction,
                     context_window=window.model_window,
                     fallback_context_window=window.fallback,
                 ),
@@ -695,7 +730,7 @@ def build_compaction_capabilities(model_id: str | None = None) -> list[Any]:
                 SlidingWindowCompaction(keep_tokens=keep_tokens, receipts=True)],
         )
         threshold = CompactionThreshold(
-            fraction=_TARGET_FRACTION,
+            fraction=fraction,
             context_window=window.model_window or window.fallback,
             capability=compaction,
             id="chat-compaction_threshold",
@@ -745,7 +780,7 @@ def build_compaction_capabilities(model_id: str | None = None) -> list[Any]:
                 id="chat-warn_near_limits",
             )])
     except Exception as exc:
-        logger.warning("Compaction capabilities unavailable: %s", exc)
+        logger.warning("Compaction capabilities unavailable: {}", exc)
     return capabilities
 
 
@@ -793,7 +828,7 @@ def build_memory_capability(root_dir: Path) -> Any:
         # No second store: the notebook is Markdown under the config dir,
         # and a sqlite fallback would put memory somewhere the user cannot
         # read or edit. Say so and run without memory instead.
-        logger.warning("File-backed memory unavailable: %s", exc)
+        logger.warning("File-backed memory unavailable: {}", exc)
         return None
 
 
@@ -899,7 +934,7 @@ def build_persistence_capabilities(root_dir: Path) -> list[Any]:
             )
         )
     except Exception as exc:
-        logger.warning("Persistence capabilities unavailable: %s", exc)
+        logger.warning("Persistence capabilities unavailable: {}", exc)
     return capabilities
 
 
@@ -928,7 +963,7 @@ def build_context_capabilities(
         capabilities.append(memory)
     capabilities.extend(build_persistence_capabilities(root_dir))
     logger.info(
-        "Context capabilities ready: %s",
+        "Context capabilities ready: {}",
         [type(capability).__name__ for capability in capabilities],
     )
     return capabilities

@@ -1,19 +1,26 @@
-# Berg Agents is a sophisticated multi-agent system built with a modular, extensible architecture. The system follows a harness-based execution model with multiple specialized agents working together.
+# Berg Agents is a sophisticated multi-agent system built with a modular, extensible architecture.
+# The system follows a harness-based execution model with multiple specialized agents working together.
 #
 # Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
 #
-# This program is free software: you can redistribute it and/or modify it under the terms of the GNU Affero General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version.
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as
+# published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
 #
-# This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
 #
-# You should have received a copy of the GNU Affero General Public License along with this program. If not, see <https://gnu.org/licenses/agpl-3.0.html>.
+# You should have received a copy of the GNU Affero General Public License
+# along with this program.  If not, see <https://gnu.org/licenses/agpl-3.0.html>.
 
 """Berg's agents, served to other agents and to editors over A2A."""
 
 from __future__ import annotations
 
 import asyncio
-import logging
 from typing import Any
 
 from a2a.helpers import new_task_from_user_message
@@ -34,8 +41,7 @@ from a2a.types import (
     Part,
 )
 from fastapi import FastAPI
-
-logger = logging.getLogger(__name__)
+from loguru import logger
 
 
 def _text_of_part(part: Any) -> str | None:
@@ -199,8 +205,8 @@ class BergAgentExecutor(AgentExecutor):
     The one implementation seam the protocol asks for: ``execute`` receives the
     peer's message and an event queue, and berg answers by running the agent it
     already knows how to run. There is deliberately no second scheduler here —
-    durable sessions, gating and cancellation belong to berg's own workflow
-    host, which is where every other agent's turn already lives.
+    durable sessions, gating and cancellation belong to berg's own turn engine,
+    which is where every other agent's turn already lives.
 
     :param name: Registry name of the agent this executor serves.
     :param harness: The registry the agent is fetched from per request, so a
@@ -248,7 +254,7 @@ class BergAgentExecutor(AgentExecutor):
             #    while EventConsumer / ResultAggregator drains the queue.
             answer = await asyncio.to_thread(self._run, prompt)
         except Exception as exc:
-            logger.warning("[a2a] agent %s failed: %s", self.name, exc)
+            logger.warning("[a2a] agent {} failed: {}", self.name, exc)
             await updater.failed(
                 _message([Part(text=f"{self.name} could not run: {exc}")])
             )
@@ -263,7 +269,7 @@ class BergAgentExecutor(AgentExecutor):
     ) -> None:
         """Report the task as canceled.
 
-        Berg's real cancellation lives in the workflow host (a canceled step, a
+        Berg's real cancellation lives in its own turn engine (a canceled run, a
         withdrawn gate); this reports the protocol-level outcome so a peer that
         cancels is answered honestly rather than left watching a task that will
         never finish.
@@ -349,4 +355,4 @@ def serve_berg_agents(app: FastAPI, *, harness: Any, base_url: str) -> None:
                 handler, rpc_url=f"/a2a/{name}"
             ),
         )
-        logger.info("[a2a] serving agent %s at /a2a/%s", name, name)
+        logger.info("[a2a] serving agent {} at /a2a/{}", name, name)

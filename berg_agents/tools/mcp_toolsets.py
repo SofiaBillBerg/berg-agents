@@ -43,15 +43,13 @@ breaking chat.
 from __future__ import annotations
 
 import json
-import logging
 import os
 from pathlib import Path
 import re
 from typing import Any, Self
 
+from loguru import logger
 from pydantic_ai.toolsets.wrapper import WrapperToolset
-
-logger = logging.getLogger(__name__)
 
 _ENV_RE = re.compile(r"\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)\}")
 
@@ -88,7 +86,7 @@ def _load_config() -> dict[str, Any]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
-        logger.warning("MCP configuration unreadable (%s): %s", path, exc)
+        logger.warning("MCP configuration unreadable ({}): {}", path, exc)
         return {}
     servers = data.get("mcpServers") if isinstance(data, dict) else None
     return servers if isinstance(servers, dict) else {}
@@ -125,7 +123,7 @@ class _ResilientToolset(WrapperToolset[None]):
         try:
             await super().__aenter__()
         except Exception as exc:
-            logger.warning("MCP server connect failed, hiding server: %s", exc)
+            logger.warning("MCP server connect failed, hiding server: {}", exc)
         return self
 
     async def __aexit__(self, *exc_info: object) -> bool | None:
@@ -141,14 +139,14 @@ class _ResilientToolset(WrapperToolset[None]):
             # so the inner toolset reports its own entry-count mismatch.
             # Harmless, once per dead server per run — and never worth
             # failing a run that is already leaving.
-            logger.debug("MCP server close failed: %s", exc)
+            logger.debug("MCP server close failed: {}", exc)
             return False
 
     async def get_tools(self, ctx: Any) -> dict[str, Any]:
         try:
             return await super().get_tools(ctx)
         except Exception as exc:
-            logger.warning("MCP listing failed, hiding server: %s", exc)
+            logger.warning("MCP listing failed, hiding server: {}", exc)
             return {}
 
     async def call_tool(
@@ -157,7 +155,7 @@ class _ResilientToolset(WrapperToolset[None]):
         try:
             return await super().call_tool(name, tool_args, ctx, tool)
         except Exception as exc:
-            logger.warning("MCP call %s failed: %s", name, exc)
+            logger.warning("MCP call {} failed: {}", name, exc)
             return f"Tool {name} is currently unavailable: {exc}"
 
 
@@ -205,7 +203,7 @@ def _transport_for(name: str, entry: Any) -> Any:
             env=env if isinstance(env, dict) else None,
             keep_alive=True,
         )
-    logger.warning("MCP server %r has no usable transport, skipping", name)
+    logger.warning("MCP server {!r} has no usable transport, skipping", name)
     return None
 
 
@@ -242,7 +240,7 @@ def _build_one_toolset(name: str, entry: Any) -> Any:
         # where the transport was just built.
         return _ResilientToolset(toolset)
     except Exception as exc:
-        logger.warning("MCP server %r unavailable, skipping: %s", name, exc)
+        logger.warning("MCP server {!r} unavailable, skipping: {}", name, exc)
         return None
 
 
@@ -373,7 +371,7 @@ def build_mcp_toolsets(
         if built is None:
             continue
         toolsets[name] = built
-        logger.info("MCP toolset ready: %s", name)
+        logger.info("MCP toolset ready: {}", name)
     _STATE[_CACHE_KEY] = toolsets
     _STATE[_NAMES_KEY] = sorted(toolsets)
     return list(toolsets.values())

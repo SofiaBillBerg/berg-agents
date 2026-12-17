@@ -4,7 +4,6 @@
 # Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
 #
 # This program is free software: you can redistribute it and/or modify
-#
 # it under the terms of the GNU Affero General Public License as
 # published by the Free Software Foundation, either version 3 of the
 # License, or (at your option) any later version.
@@ -33,7 +32,6 @@ This class manages the complete plugin lifecycle:
 
 import asyncio
 import importlib
-import logging
 from pathlib import Path
 import sys
 from typing import Any
@@ -59,7 +57,7 @@ from plugin_system.lifecycle.bergplugin import BergPlugin
 from plugin_system.lifecycle.lifecycle_states import PluginState
 from plugin_system.plugin_context import PluginContext
 
-logger = logging.getLogger(__name__)
+from loguru import logger
 
 
 def _schema_defaults(schema: Any) -> dict[str, Any]:
@@ -459,13 +457,13 @@ class PluginManager:
         # broken plugin base class.
         if failed:
             logger.warning(
-                "Plugins loaded with %d failure(s): %s (of %d discovered)",
+                "Plugins loaded with {} failure(s): {} (of {} discovered)",
                 len(failed),
                 ", ".join(failed),
                 len(load_order),
             )
         else:
-            logger.info("Plugins loaded: %d, no failures", len(load_order))
+            logger.info("Plugins loaded: {}, no failures", len(load_order))
 
         logger.info("Plugin loading complete")
 
@@ -684,7 +682,7 @@ class PluginManager:
             )
         except ConfigValidationError as exc:
             logger.warning(
-                "Config for %s invalid (%s); using manifest defaults",
+                "Config for {} invalid ({}); using manifest defaults",
                 plugin_id,
                 exc,
             )
@@ -716,7 +714,7 @@ class PluginManager:
             config=self._config,
             plugin_manager=self,
             event_bus=self.event_bus,
-            logger=logging.getLogger(f"plugin.{entry.metadata.id}"),
+            logger=logger.bind(name=f"plugin.{entry.metadata.id}"),
             settings=settings,
         )
 

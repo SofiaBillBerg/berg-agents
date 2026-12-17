@@ -4,7 +4,6 @@
 # Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
 #
 # This program is free software: you can redistribute it and/or modify
-#
 # it under the terms of the GNU Affero General Public License as
 # published by the Free Software Foundation, either version 3 of the
 # License, or (at your option) any later version.
@@ -64,11 +63,6 @@ class PluginMetadata:
     # UI surface (optional): declared by the plugin's manifest, so a
     # plugin ships its own component and the host only renders it.
     ui: dict[str, Any] | None = None
-
-    # Per-session storage (optional): when set, the named tool argument
-    # is bound to a session directory by the plugin system, and removed
-    # from the model-visible schema. See plugin_system.session_scope.
-    session_scope: Any = None
 
     # Which agent roles may use this plugin's tools. Empty means
     # chat-only, which is what every plugin meant before roles existed.

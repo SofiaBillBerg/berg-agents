@@ -24,14 +24,12 @@ back what a run said.
 
 from __future__ import annotations
 
-import logging
 from pathlib import Path
 from typing import Any
 
+from loguru import logger
 from subagents_pydantic_ai import AgentMessage
 from subagents_pydantic_ai.message_bus import InMemoryMessageBus
-
-logger = logging.getLogger(__name__)
 
 
 def _encode(message: Any) -> dict[str, Any]:
@@ -116,7 +114,7 @@ class BergMessageBus(InMemoryMessageBus):
             await coordination.ensure()
             await coordination.record(self.project_id, _encode(message))
         except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception]
-            logger.info("bus record skipped: %s", exc)
+            logger.info("bus record skipped: {}", exc)
 
     # -- reads --------------------------------------------------------------
 

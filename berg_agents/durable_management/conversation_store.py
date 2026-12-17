@@ -4,7 +4,6 @@
 # Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
 #
 # This program is free software: you can redistribute it and/or modify
-#
 # it under the terms of the GNU Affero General Public License as
 # published by the Free Software Foundation, either version 3 of the
 # License, or (at your option) any later version.
@@ -35,7 +34,6 @@ import asyncio
 import dataclasses
 from datetime import UTC, datetime
 import json
-import logging
 from pathlib import Path
 import re
 from typing import Any
@@ -45,14 +43,13 @@ from berg_agents.agent_utilities.agent_card import DEFAULT_AGENT
 from berg_agents.config.paths import project_name as paths_project_name
 from berg_agents.config.paths import resolve_config_dir
 from berg_agents.durable_management import postgres
+from loguru import logger
 from pydantic_ai.conversation_store import (
     ConversationConflict,
     ConversationEntry,
     ConversationRecord,
 )
 from pydantic_ai_harness.conversation_store import PostgresConversationStore
-
-logger = logging.getLogger(__name__)
 
 #: How many times ``record_turn`` tries to land its write before treating
 #: the loss as a failure. The first attempt is the optimistic one; the
@@ -112,7 +109,7 @@ def set_active_session(root_dir: str | Path, session_id: str | None) -> None:
         target.write_text(session_id or "", encoding="utf-8")
     except OSError as exc:
         logger.warning(
-            "Active session pointer unwritable: %s", exc, exc_info=True
+            "Active session pointer unwritable: {}", exc, exc_info=True
         )
 
 
@@ -381,7 +378,7 @@ class SessionStore:
                 Exception
             ) as exc:  # one unreadable history must not fail the search
                 logger.warning(
-                    "History scan skipped %s: %s", record.conversation_id, exc
+                    "History scan skipped {}: {}", record.conversation_id, exc
                 )
                 continue
             if any(needle in _message_text(entry.message) for entry in entries):
@@ -668,7 +665,7 @@ class SessionStore:
             )
         except ConversationConflict:
             logger.warning(
-                "Conversation state save conflicted: %s", conversation_id
+                "Conversation state save conflicted: {}", conversation_id
             )
 
     async def save_working_history(
@@ -706,7 +703,7 @@ class SessionStore:
             )
         except ConversationConflict:
             logger.warning(
-                "Working history save conflicted: %s", conversation_id
+                "Working history save conflicted: {}", conversation_id
             )
             return False
         return True
@@ -802,7 +799,7 @@ class SessionStore:
                 )
             except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - the park is already clear; only the marker is lost
                 logger.warning(
-                    "stop marker for %s not written: %s", conversation_id, exc
+                    "stop marker for {} not written: {}", conversation_id, exc
                 )
             break
         # Peers of a parked parent park on their own calls; a stop means
@@ -819,18 +816,18 @@ class SessionStore:
                     await self.merge_metadata(child_id, {"stop": child_marker})
                 except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - one peer must not block the rest
                     logger.warning(
-                        "peer stop marker skipped for %s: %s", child_id, exc
+                        "peer stop marker skipped for {}: {}", child_id, exc
                     )
                 try:
                     if await self.clear_parked(child_id):
                         peers_cleared += 1
                 except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - one peer must not block the rest
                     logger.warning(
-                        "peer park clear skipped for %s: %s", child_id, exc
+                        "peer park clear skipped for {}: {}", child_id, exc
                     )
         except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - advisory scan; the parent's own clear stands
             logger.warning(
-                "peer park scan skipped for %s: %s", conversation_id, exc
+                "peer park scan skipped for {}: {}", conversation_id, exc
             )
         if marker is None:
             if peers_cleared:
@@ -898,7 +895,7 @@ class SessionStore:
             record = await self._store.read_record(conversation_id)
         except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a status read must not 500
             logger.warning(
-                "record view skipped for %s: %s", conversation_id, exc
+                "record view skipped for {}: {}", conversation_id, exc
             )
             return None
         if record is None:
@@ -963,7 +960,7 @@ class SessionStore:
         try:
             records = await self._store.read_records(limit=limit)
         except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - the sweep is advisory
-            logger.warning("parked session scan skipped: %s", exc)
+            logger.warning("parked session scan skipped: {}", exc)
             return []
         parked: list[str] = []
         for record in records:
@@ -991,7 +988,7 @@ class SessionStore:
             record = await self._store.read_record(conversation_id)
         except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a status read must not 500
             logger.warning(
-                "stop marker read skipped for %s: %s", conversation_id, exc
+                "stop marker read skipped for {}: {}", conversation_id, exc
             )
             return None
         metadata = getattr(record, "metadata", None) if record else None
@@ -1320,7 +1317,7 @@ async def refine_session_title(
             source=summary, title=summary.title, subtitle=new_subtitle
         )
     except Exception as exc:
-        logger.warning("Session title refine skipped: %s", exc, exc_info=True)
+        logger.warning("Session title refine skipped: {}", exc, exc_info=True)
         return None
     return new_subtitle
 
@@ -1371,7 +1368,7 @@ async def ensure_session(
     # Seeded with no messages: the record exists from here on, and the
     # first completed turn appends its tail to it.
     await store.save(summary=summary, messages=[])
-    logger.info("Session created: %s (%s)", session_id, summary.title)
+    logger.info("Session created: {} ({})", session_id, summary.title)
     return summary
 
 
@@ -1397,7 +1394,7 @@ async def child_runs(session_id: str) -> list[dict[str, str]]:
                     conversation_id=current
                 )
             except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - lineage is advisory
-                logger.info("child run scan skipped for %s: %s", current, exc)
+                logger.info("child run scan skipped for {}: {}", current, exc)
                 continue
             for run in own or []:
                 run_id = str(getattr(run, "run_id", "") or "")
@@ -1409,7 +1406,7 @@ async def child_runs(session_id: str) -> list[dict[str, str]]:
                     )
                 except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - lineage is advisory
                     logger.info(
-                        "child run scan skipped for %s: %s", run_id, exc
+                        "child run scan skipped for {}: {}", run_id, exc
                     )
                     continue
                 for child_run in delegated or []:
@@ -1469,7 +1466,7 @@ async def record_turn(store: Any, session_id: str, messages: Any) -> Any | None:
         # A session that no longer exists cannot be written to, and that
         # is a deletion rather than a loss: it is the one case where
         # there is nothing to report.
-        logger.warning("Session vanished, skipping save: %s", session_id)
+        logger.warning("Session vanished, skipping save: {}", session_id)
         return None
 
     # Serialize THIS process's writes to this session. Everything here
@@ -1500,7 +1497,7 @@ async def record_turn(store: Any, session_id: str, messages: Any) -> Any | None:
                 # mid-flight, and retrying into it just conflicts again.
                 await asyncio.sleep(_SAVE_BACKOFF_SECONDS * (attempt + 1))
                 logger.warning(
-                    "Session write conflict (attempt %d/%d): %s",
+                    "Session write conflict (attempt {}/{}): {}",
                     attempt + 1,
                     attempts,
                     session_id,
@@ -1508,7 +1505,7 @@ async def record_turn(store: Any, session_id: str, messages: Any) -> Any | None:
                 try:
                     saved = await store.get(conversation_id=session_id)
                 except LookupError:
-                    logger.warning("Session vanished mid-save: %s", session_id)
+                    logger.warning("Session vanished mid-save: {}", session_id)
                     return None
     # Unreachable in the common case; the only way here is a conflict on
     # every attempt.
@@ -1561,7 +1558,7 @@ async def compact_session(
     compacted = await compact_now(strategy, messages, model=model, focus=focus)
     tokens_after = _estimate_tokens(list(compacted), model)
     logger.info(
-        "Session %s compaction estimate %d → %d messages (~%s → ~%s tokens); "
+        "Session {} compaction estimate {} → {} messages (~{} → ~{} tokens); "
         "history left untouched",
         session_id,
         len(messages),

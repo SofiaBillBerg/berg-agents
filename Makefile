@@ -67,8 +67,7 @@ postgres-start: postgres-init ## Start berg's PostgreSQL (skipped if already lis
 	fi
 	@# Idempotent: safe on every run, and required before the engine's first
 	@# task. The durable engine connects as ``world`` to the ``agents``
-	@# database (``pgtask_host.host_dsn``); the retired workflow world's own
-	@# ``world`` database is no longer created or bootstrapped.
+	@# database, which is berg's own Postgres on :5434.
 	@# `-tAc "select 1"` matters: psql without -c opens an interactive session,
 	@# and its prompt is discarded below, so on a terminal it blocks forever
 	@# waiting for input — the run target then looks like it stops right after
@@ -178,8 +177,7 @@ run-berg-agents-web: ## Start the WHOLE app: PostgreSQL + Python backend + Next 
 	@# it every orchestration run enqueues into a queue nothing drains — the turn
 	@# appears to start and then goes permanently silent.
 	@$(MAKE) postgres-start
-	@BERG_BACKEND_URL=$(BERG_BACKEND_URL) WORKFLOW_TARGET_WORLD="@workflow/world-postgres" \
-		WORKFLOW_POSTGRES_URL="postgres://world:world@localhost:$(BERG_PG_PORT)/world" \
+	@BERG_BACKEND_URL=$(BERG_BACKEND_URL) \
 		$(MAKE) -j 2 run-backend run-ui
 
 # The two halves, run in parallel by the target above. Kept as separate targets
@@ -219,9 +217,11 @@ run-social-cheatsheet-app-dev: ## Start dev environment with custom backend targ
 	@BERG_AGENT_ROOT_DIR=/home/sofiabillberg/code-projects/social-cheatsheet-app/
 	$(MAKE) -j 2 run-frontend-dev make-social-cheatsheet-app-dev
 
+LOG_CONSOLE ?= info
+
 run-backend-dev: ## Start the Python backend on a different port (8007) for side-by-side dev
 	@echo "Running the Berg-Agents backend on port 8007"
-	@.venv/bin/uv  run berg_agents --web --reload --include-dirs=[berg_agents, plugin_system] --debug --log-level=info --port 8007
+	@BERG_CONSOLE_LOG_LEVEL=$(LOG_CONSOLE) .venv/bin/uv run berg_agents --web --reload --include-dirs=[berg_agents, plugin_system] --debug --log-level=info --port 8007
 
 run-frontend-dev: ## Start the Next UI in dev mode, proxying to the :8007 backend
 	@echo "Starting Berg Agents UI dev server on port $(BERG_UI_PORT), backend on :8007"
@@ -282,6 +282,9 @@ stop-berg-agents: ## Find process that might be related to the Berg-Agents web-u
 	fi
 
 # ======= Formatters and documentation targets =======
+run-check: ## Run the quick bash script to check the Berg-Agents package
+	@echo "Running the bash script to check the Berg-Agents package"
+	@bash project_utils/run_check.sh
 
 run-diagrams: ## Run the bash script to generate diagrams for the Berg-Agents package
 	@echo "Running the bash script to generate diagrams for the Berg-Agents package"
@@ -299,7 +302,11 @@ render-readme: ## Run the bash script to render the README.md file for the Berg-
 	@echo "Running the bash script to render the README.md file for the Berg-Agents package"
 	@bash project_utils/render_readme.sh
 
-panasch-lint: ## Ru n panache formatter
+run-build-docs: ## Run the bash script to build docs for the Berg-Agents package including generating diagrams, API docs, and rendering the README.md file
+	@echo "Running the bash script to build docs for the Berg-Agents package"
+	@bash project_utils/build_docs.sh
+
+panasch-lint: ## Run panache formatter
 	@panache lint . --config .panache.toml --fix
 
 panache-format: ## Run panache formatter

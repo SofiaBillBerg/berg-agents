@@ -4,7 +4,6 @@
 # Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
 #
 # This program is free software: you can redistribute it and/or modify
-#
 # it under the terms of the GNU Affero General Public License as
 # published by the Free Software Foundation, either version 3 of the
 # License, or (at your option) any later version.
@@ -29,12 +28,10 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-import logging
 from pathlib import Path
 from typing import Any
 
 from berg_agents.agent_utilities.agent_card import DEFAULT_AGENT
-from berg_agents.config.paths import web_dist
 from berg_agents.config.settings import get_settings
 from berg_agents.core.harness import Harness, shared_harness
 from berg_agents.providers.registry import resolve_default_model
@@ -43,7 +40,7 @@ from berg_agents.ui.sessions import SessionManager
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
-from fastapi.staticfiles import StaticFiles
+from loguru import logger
 
 # The ``Peers`` capability's message part, imported before any other berg
 # import: a stored message that carries one deserializes through a registry
@@ -59,13 +56,6 @@ from pydantic_ai_harness.peers import PeerMessagePart, read_peer_message  # ruff
 #: class in the registry pydantic-ai falls back to
 #: ``UnknownCapabilityPart`` and warns on every read - which is what the
 #: sessions endpoint did for every transcript that had been messaged.
-
-logger = logging.getLogger(__name__)
-
-
-# Static export of the Next.js webapp: ``bun run next build`` writes
-# ``berg_agents/ui/webapp/dist/`` (see ``next.config.mjs`` distDir).
-_WEB_DIST = web_dist()
 
 
 def _plugin_asset_file(folder: str, path: str) -> Path | None:
@@ -164,9 +154,9 @@ async def _lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         # Report only: the chat role's tool count says the manager came
         # up with plugins loaded. Never raise — the server must start.
         tools = await get_plugin_tools_for("chat")
-        logger.info("Plugin tools warmed: %d tools", len(tools))
+        logger.info("Plugin tools warmed: {} tools", len(tools))
     except Exception as exc:
-        logger.warning("Plugin warmup skipped: %s", exc)
+        logger.warning("Plugin warmup skipped: {}", exc)
 
     # Declarative agents (.berg-agents/agents/*.yaml) join the harness
     # registry so /api/agents lists them and /api/agents/active selects
@@ -177,7 +167,7 @@ async def _lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
         register_spec_agents(app.state.harness)
     except Exception as exc:
-        logger.warning("Spec agent registration skipped: %s", exc)
+        logger.warning("Spec agent registration skipped: {}", exc)
 
     # Runtime capability authoring: the chat endpoint needs the live
     # instance to inject store.load_active() into every run, so it is
@@ -190,7 +180,7 @@ async def _lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             directory=authored_capabilities_dir()
         )
     except Exception as exc:
-        logger.warning("Capability authoring skipped: %s", exc)
+        logger.warning("Capability authoring skipped: {}", exc)
 
     # Shared Context seeding: a section named in SECTIONS with no file
     # behind it is a name, not a place — the prompt tells the agent to
@@ -203,9 +193,9 @@ async def _lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
         seeded = SharedContext.resolve(None).seed_missing()
         if seeded:
-            logger.info("Shared Context seeded: %s", ", ".join(seeded))
+            logger.info("Shared Context seeded: {}", ", ".join(seeded))
     except Exception as exc:
-        logger.warning("Shared Context seeding skipped: %s", exc)
+        logger.warning("Shared Context seeding skipped: {}", exc)
     # The Postgres connection the stores share: the conversation store,
     # the step store, the outcomes and guard-progress tables. The durable
     # execution engine is not started here — a turn runs in this process,
@@ -227,11 +217,11 @@ async def _lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         if stats is not None and history:
             stats.adopt(history)
         logger.info(
-            "Router history rehydrated: %d rows",
+            "Router history rehydrated: {} rows",
             sum(map(len, history.values())),
         )
     except Exception as exc:
-        logger.warning("Postgres not started: %s", exc)
+        logger.warning("Postgres not started: {}", exc)
     # Sessions whose delegated peer finished while this process was down
     # would otherwise sit parked on a decision nobody needs to make: the
     # peer's recorded output is delivered as the delegation's ToolReturn
@@ -246,12 +236,12 @@ async def _lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             resumed = await resume_finished_peer_parks(sessions)
             if resumed:
                 logger.info(
-                    "Auto-delivered peer results on boot for %d session(s): %s",
+                    "Auto-delivered peer results on boot for {} session(s): {}",
                     len(resumed),
                     ", ".join(resumed),
                 )
     except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a sweep must not block boot
-        logger.warning("Peer park auto-delivery skipped: %s", exc)
+        logger.warning("Peer park auto-delivery skipped: {}", exc)
     try:
         yield
     finally:
@@ -263,13 +253,13 @@ async def _lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
             _live_run.request_live_stream_shutdown()
         except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - shutdown must not fail on this
-            logger.warning("live-stream shutdown signal failed: %s", exc)
+            logger.warning("live-stream shutdown signal failed: {}", exc)
         try:
             from berg_agents.durable_management import postgres
 
             await postgres.stop()
         except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - logged
-            logger.warning("Postgres shutdown: %s", exc)
+            logger.warning("Postgres shutdown: {}", exc)
 
 
 def _boot_selection(
@@ -319,8 +309,8 @@ def create_app(
     :param providers: Provider/model pairs; resolved from settings when None.
     :param active_provider: Active provider override.
     :param web_port: The port this app will serve on, from ``--port``. Forwarded
-        to the workflow routes so the runtime's queue client points back at the
-        port berg is actually on.
+        to the A2A surface so a peer's callback URL points back at the port
+        berg is actually on.
     :return: Configured FastAPI application.
     """
     settings = get_settings()
@@ -419,15 +409,6 @@ def create_app(
         providers=resolved_providers,
         web_port=web_port,
     )
-    print(
-        "DEBUG create_router routes:",
-        len(router.routes),
-        "chat/stream:",
-        any(
-            getattr(r, "path", None) == "/api/chat/stream"
-            for r in router.routes
-        ),
-    )
     app.include_router(router)
 
     # Berg's agents are peers over A2A: each registry entry gets a card and a
@@ -443,9 +424,9 @@ def create_app(
             base_url=f"http://127.0.0.1:{web_port}",
         )
     except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a protocol must not stop the app
-        # Failure-isolated like the plugin warmup above: the web UI, chat and
-        # workflow host keep serving even if the A2A surface cannot start.
-        logger.warning("A2A agent surface not mounted: %s", exc)
+        # Failure-isolated like the plugin warmup above: the web UI and chat
+        # keep serving even if the A2A surface cannot start.
+        logger.warning("A2A agent surface not mounted: {}", exc)
 
     @app.get("/api/health")
     async def health() -> dict[str, str]:
@@ -458,66 +439,14 @@ def create_app(
     # dist (observed as a 404 for a bundle that exists on disk).
     _register_plugin_asset_route(app)
 
-    # DEPRECATED (2026-11-12) — retained intentionally, not yet removed.
-    #
-    # This block mounted the static export of the webapp on the API's own
-    # origin. It is now inert: `next.config.mjs` removed `output: "export"` so
-    # a real Next server can host the Workflow runtime (`withWorkflow`), and
-    # `dist/` is a server build with no `index.html` — so the condition below is
-    # false and this branch falls through to its warning.
-    #
-    # keep it until the migration is complete
-    # and verified, then decide whether to archive or delete. Do not remove this
-    # block as leftover code — it is the fallback shape if the UI returns to
-    # being served by FastAPI.
-    #
-    # The rest of this module is NOT deprecated: `create_app` is imported by
-    # `berg_agents/app.py`, and `_register_plugin_asset_route` above is still live.
-    if _WEB_DIST.joinpath("index.html").is_file():
-        # Production UI on the same origin (single :8001).
-        # Mounted after the API router so /api/* always wins.
-        #
-        # The static export writes each route as a "<route>.html" file
-        # (e.g. dist/agents.html, and nested ones like
-        # dist/dev/plugins.html). Starlette's StaticFiles only serves a
-        # directory's index.html, so a clean "/agents" or nested
-        # "/dev/plugins" would 404 without an explicit route. Discover
-        # every exported page from disk and register it (GET + HEAD), so
-        # adding a route — nested or not — needs no server edit.
-        for page_file in sorted(_WEB_DIST.rglob("*.html")):
-            rel = page_file.relative_to(_WEB_DIST)
-            route_path = "/" + rel.with_suffix("").as_posix()
-            # "/" plus Next's framework internals stay with StaticFiles.
-            if route_path in {"/index", "/404", "/_not-found"}:
-                continue
-
-            def _serve_page(_path: Path = page_file) -> FileResponse:
-                return FileResponse(_path, media_type="text/html")
-
-            app.api_route(
-                route_path,
-                methods=["GET", "HEAD"],
-                name="webapp" + route_path.replace("/", "-"),
-                include_in_schema=False,
-            )(_serve_page)
-        app.mount(
-            "/", StaticFiles(directory=_WEB_DIST, html=True), name="webapp"
-        )
-    else:
-        # The steady state, not a failure. The UI is served by its own Next
-        # server (default http://localhost:3100) because `output: "export"`
-        # is gone from next.config.mjs — the Workflow runtime needs server
-        # routes and a static export cannot host them. So dist/ has no
-        # index.html, the condition above is false by design, and this branch
-        # runs on every start. Logged at info: a warning here reads like a
-        # broken install when nothing is wrong. Nothing to fix; this mount is
-        # only the fallback shape if the UI returns to FastAPI.
-        logger.info(
-            "The web UI is served by its own Next server (default "
-            "http://localhost:3100), not by this API. berg's static-UI mount "
-            "is deprecated and inert: %s is expected, because the static "
-            "export was replaced by a real Next server.",
-            _WEB_DIST / "index.html",
-        )
+    # The UI is served by its own Next server (the dev target runs it beside
+    # this API on :3100), never by this origin: `output: "export"` is gone
+    # from next.config.mjs, and a real Next server hosts its own routes.
+    # Logged at info - a warning here reads like a broken install when
+    # nothing is wrong.
+    logger.info(
+        "The web UI is served by its own Next server (default "
+        "http://localhost:3100), not by this API."
+    )
 
     return app

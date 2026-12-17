@@ -47,12 +47,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import UTC, datetime
 import json
-import logging
 import os
 from pathlib import Path
 from typing import Any
 
-logger = logging.getLogger(__name__)
+from loguru import logger
 
 #: Canonical human-authored sections, in render order. One plain file each
 #: so the user edits them independently; the names are the vocabulary.
@@ -417,7 +416,7 @@ class SharedContext:
         overridden = bool(os.environ.get("BERG_AGENTS_CONFIG_DIR", "").strip())
         if layer.root == self.global_().root and not overridden:
             logger.info(
-                "No project context layer (%s); seeding skipped rather "
+                "No project context layer ({}); seeding skipped rather "
                 "than writing the global store",
                 layer.root,
             )

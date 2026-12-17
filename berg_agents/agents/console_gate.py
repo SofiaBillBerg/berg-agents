@@ -20,7 +20,6 @@ allows, denies identical) so the resumed execution is not refused;
 from __future__ import annotations
 
 from dataclasses import dataclass
-import logging
 import os
 from typing import Any, ClassVar
 
@@ -32,8 +31,6 @@ from pydantic_ai_backends.capability import (
     ConsoleCapability,
 )
 from pydantic_ai_backends.permissions import PermissionOperation
-
-logger = logging.getLogger(__name__)
 
 #: The monitor tool that spawns a shell command, mapped to the execute
 #: operation so the compiled ruleset governs it like any other command.
@@ -171,8 +168,7 @@ class ChangeLedger(AbstractCapability):
 
     _WRITE_TOOLS: ClassVar[dict[str, str]] = {
         "write_file": "write",
-        "edit_file": "edit",
-        "hashline_edit": "edit"}
+        "edit_file": "edit"}
 
     async def after_tool_execute(
         self, ctx: Any, *, call: Any, tool_def: Any, args: Any, result: Any

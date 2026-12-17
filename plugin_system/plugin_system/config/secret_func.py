@@ -4,7 +4,6 @@
 # Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
 #
 # This program is free software: you can redistribute it and/or modify
-#
 # it under the terms of the GNU Affero General Public License as
 # published by the Free Software Foundation, either version 3 of the
 # License, or (at your option) any later version.
@@ -98,8 +97,5 @@ class SecretStore:
 
     async def retrieve_secret(self, plugin_id: str, key: str) -> str | None:
         """Retrieve and decrypt a secret."""
-        # Retrieve from secure location
-        encrypted: None = None  # TODO: Implement retrieval logic
-        if encrypted:
-            return self.decrypt(encrypted)
-        return None
+        # TODO: Implement retrieval from the secure location.
+        raise NotImplementedError("secret retrieval is not implemented")

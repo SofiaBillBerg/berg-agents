@@ -4,7 +4,6 @@
 # Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
 #
 # This program is free software: you can redistribute it and/or modify
-#
 # it under the terms of the GNU Affero General Public License as
 # published by the Free Software Foundation, either version 3 of the
 # License, or (at your option) any later version.
@@ -31,7 +30,6 @@ as a ``provider:model`` string via
 
 from __future__ import annotations
 
-import logging
 import os
 from typing import Any, Literal
 
@@ -122,8 +120,6 @@ class PlanStep(BaseModel):
     action: str
     description: str
 
-
-logger = logging.getLogger(__name__)
 
 #: Attempts one model request gets, the first included. A provider hiccup
 #: is the provider's problem; the turn should survive it.

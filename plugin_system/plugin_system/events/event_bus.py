@@ -4,7 +4,6 @@
 # Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
 #
 # This program is free software: you can redistribute it and/or modify
-#
 # it under the terms of the GNU Affero General Public License as
 # published by the Free Software Foundation, either version 3 of the
 # License, or (at your option) any later version.
@@ -24,10 +23,9 @@ from collections.abc import Awaitable, Callable
 import contextlib
 from dataclasses import dataclass, field
 from datetime import datetime
-import logging
 from typing import Any
 
-logger = logging.getLogger(__name__)
+from loguru import logger
 
 
 @dataclass
@@ -213,7 +211,7 @@ class EventBus:
         """
         future: asyncio.Future[Event] = asyncio.Future()
 
-        async def handler(event: Event) -> None:
+        async def handler(event: Event) -> None:  # ruff: ignore[unused-async] - an awaited event-bus callback
             """Handle incoming events.
 
             :param event:  The event to handle

@@ -1,4 +1,5 @@
-# Berg Agents is a sophisticated multi-agent system built with a modular, extensible architecture. The system follows a harness-based execution model with multiple specialized agents working together.
+# Berg Agents is a sophisticated multi-agent system built with a modular, extensible architecture.
+# The system follows a harness-based execution model with multiple specialized agents working together.
 #
 # Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
 #
@@ -27,15 +28,13 @@ that would be circular.
 from __future__ import annotations
 
 import json
-import logging
 from typing import Any
 
-from plugin_system.session_scope import safe_segment
+from plugin_system.segments import safe_segment
 
 from berg_agents.ui.sessions import SessionManager
 from fastapi import APIRouter, HTTPException
-
-logger = logging.getLogger(__name__)
+from loguru import logger
 
 
 def _sanitize_session_id(raw: Any) -> str | None:
@@ -61,12 +60,9 @@ async def _run_plugin_tool(
     path plugin UIs use — the host knows only tool names, never the
     plugin's domain.
 
-    A plugin that declares ``session_scope`` has that argument bound per
-    session by :func:`~plugin_system.get_plugin_tools_for`, so the call is
-    made through the role's *bound* tools: the UI reads and writes the
-    same store the chat agent does. Calling the raw registered function
-    instead would use the manifest default and silently show the user a
-    different list than the model is working on.
+    A plugin's tools are the same objects the agent gets, so the UI reads
+    and writes the store the model works on - there is no second binding
+    a UI could drift from.
 
     :param plugin_id: Plugin identifier.
     :param tool_name: Tool name as declared by the plugin.
@@ -108,9 +104,7 @@ async def _run_plugin_tool(
 
     roles = tuple(getattr(entry.metadata, "toolset_roles", ()) or ("chat",))
     for role in roles:
-        for tool in await get_plugin_tools_for(
-            role, root_dir=root_dir, session_id=session_id
-        ):
+        for tool in await get_plugin_tools_for(role):
             if _matches(tool):
                 return getattr(tool, "function", tool)(**args)
 
@@ -187,7 +181,7 @@ def register_plugin_routes(
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except Exception as exc:
             logger.warning(
-                "Plugin tool %s/%s failed: %s", plugin_id, tool_name, exc
+                "Plugin tool {}/{} failed: {}", plugin_id, tool_name, exc
             )
             raise HTTPException(status_code=502, detail=str(exc)) from exc
         # Tools return human-readable strings for the model; a UI wants

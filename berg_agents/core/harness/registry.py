@@ -13,15 +13,13 @@ itself: a turn resolves its own model from the conversation's record.
 
 from __future__ import annotations
 
-import logging
 from typing import Any
 
 from berg_agents.core.harness.harness import Harness
+from loguru import logger
 
 #: The one inference-free registry this process shares.
 _SHARED: dict[str, Any] = {}
-
-logger = logging.getLogger(__name__)
 
 
 def shared_harness(**options: Any) -> Harness:
@@ -43,6 +41,6 @@ def shared_harness(**options: Any) -> Harness:
         _SHARED["registry"] = registry
     elif options:
         logger.debug(
-            "shared_harness already built; ignoring %s", sorted(options)
+            "shared_harness already built; ignoring {}", sorted(options)
         )
     return registry

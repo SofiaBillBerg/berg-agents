@@ -25,16 +25,15 @@ cannot drift into gating different things.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-import logging
 from typing import TYPE_CHECKING, Any
 
+from loguru import logger
 from pydantic_ai.capabilities import AbstractCapability
 
 if TYPE_CHECKING:
     from pydantic_ai import RunContext
     from pydantic_ai.tools import ToolDefinition
 
-logger = logging.getLogger(__name__)
 
 #: Where a gated call's pause came from, carried on the deferred call's
 #: metadata. The UI does not currently branch on this (the live-run index
@@ -92,7 +91,7 @@ class CoordinationGate(AbstractCapability[Any]):
             return args
         from pydantic_ai.exceptions import ApprovalRequired
 
-        logger.info("coordination gate: %s waits for the user", name)
+        logger.info("coordination gate: {} waits for the user", name)
         raise ApprovalRequired(
             metadata={
                 "origin": GATE_ORIGIN,

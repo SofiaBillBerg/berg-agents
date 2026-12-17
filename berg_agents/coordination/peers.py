@@ -30,11 +30,10 @@ was sent.
 
 from __future__ import annotations
 
-import logging
 from pathlib import Path
 from typing import Any
 
-logger = logging.getLogger(__name__)
+from loguru import logger
 
 #: How many peers one session is offered. A list of every session a project
 #: ever held is noise - an agent asked to pick one gets a wall of ids. Ten
@@ -55,15 +54,9 @@ def peer_inbox_path(root_dir: str | Path | None, conversation_id: str) -> Path:
     :param conversation_id: The receiving session's id.
     :return: Absolute path of that peer's inbox file.
     """
-    from berg_agents.config.paths import peers_dir
-    from berg_agents.durable_management.projects import (
-        project_id_for,
-        project_name,
-    )
+    from berg_agents.config.paths import peers_dir, project_id_of
 
-    return peers_dir(project_id_for(project_name(root_dir))) / (
-        f"{conversation_id}.json"
-    )
+    return peers_dir(project_id_of(root_dir)) / (f"{conversation_id}.json")
 
 
 def peer_consent_path(
@@ -253,7 +246,7 @@ def _load_inbox(path: Path) -> list[Any]:
     except (OSError, ValueError):
         # An unreadable inbox must not take the network down: it is
         # delivery, not the conversation.
-        logger.warning("peer inbox unreadable: %s", path)
+        logger.warning("peer inbox unreadable: {}", path)
         return []
     if not isinstance(raw, dict):
         return []

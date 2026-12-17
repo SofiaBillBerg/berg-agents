@@ -4,7 +4,6 @@
 # Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
 #
 # This program is free software: you can redistribute it and/or modify
-#
 # it under the terms of the GNU Affero General Public License as
 # published by the Free Software Foundation, either version 3 of the
 # License, or (at your option) any later version.
@@ -20,7 +19,6 @@
 
 from collections import defaultdict
 from dataclasses import dataclass, field
-import logging
 
 from plugin_system.dependency.dependency_management import (
     DependencyGraph,
@@ -38,8 +36,7 @@ from plugin_system.exceptions import (
 )
 from plugin_system.lifecycle.lifecycle_states import PluginState
 
-logger = logging.getLogger(__name__)
-
+from loguru import logger
 
 # Conflict Resolution
 
@@ -117,6 +114,7 @@ class LoadOrderCalculator:
     """Calculate plugin load order."""
 
     def __init__(self, resolver: DependencyResolver) -> None:
+        """Hold the resolver whose graph the order is computed from."""
         self.resolver = resolver
 
     async def calculate(

@@ -1,4 +1,5 @@
-# Berg Agents is a sophisticated multi-agent system built with a modular, extensible architecture. The system follows a harness-based execution model with multiple specialized agents working together.
+# Berg Agents is a sophisticated multi-agent system built with a modular, extensible architecture.
+# The system follows a harness-based execution model with multiple specialized agents working together.
 #
 # Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
 #
@@ -44,10 +45,9 @@ states, so the cache still saves the expensive half of the build.
 
 from __future__ import annotations
 
-import logging
+from loguru import logger
 from typing import Any
 
-logger = logging.getLogger(__name__)
 
 #: How many built agents to hold. A session's agent is the hot entry; a
 #: handful covers a session switched between agents, and the cap is what
@@ -90,7 +90,7 @@ def plugin_fingerprint() -> str:
         rows = sorted(f"{entry.metadata.id}:{entry.state}" for entry in entries)
         return ";".join(rows)
     except Exception as exc:  # ruff: ignore[blind-except] - naming only
-        logger.debug("plugin fingerprint unavailable: %s", exc)
+        logger.debug("plugin fingerprint unavailable: {}", exc)
         return ""
 
 

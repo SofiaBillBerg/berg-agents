@@ -4,7 +4,6 @@
 # Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
 #
 # This program is free software: you can redistribute it and/or modify
-#
 # it under the terms of the GNU Affero General Public License as
 # published by the Free Software Foundation, either version 3 of the
 # License, or (at your option) any later version.
@@ -20,7 +19,7 @@
 """Chat integration for the plugin system.
 
 Loads enabled plugin tools once per server process and hands them to
-the streaming chat agent (:func:`berg_agents.agents.chat_agent.build_chat_agent`). Everything here
+the streaming chat agent (:func:`berg_agents.agents.build.build_agent`). Everything here
 is failure-isolated: a broken plugin directory must never take down
 the chat endpoint — it only logs and yields no tools.
 """
@@ -28,14 +27,13 @@ the chat endpoint — it only logs and yields no tools.
 from __future__ import annotations
 
 import asyncio
-import logging
 from pathlib import Path
 from typing import TYPE_CHECKING as __TYPE_CHECKING
 from typing import Any
 
 from plugin_system.lifecycle.lifecycle_states import PluginState
 
-logger = logging.getLogger(__name__)
+from loguru import logger
 
 if __TYPE_CHECKING:
     from plugin_system.plugin_manager import PluginManager
@@ -119,7 +117,7 @@ async def ensure_plugin_system_ready() -> None:
 
                 await register_mcp_plugins(manager)
             except Exception as exc:
-                logger.warning("MCP adapter registration skipped: %s", exc)
+                logger.warning("MCP adapter registration skipped: {}", exc)
             await manager.load_all()
             await manager.enable_all()
             # NOTE: Config kill-switch — `enabled: false` servers rest
@@ -131,98 +129,29 @@ async def ensure_plugin_system_ready() -> None:
 
                 await sync_mcp_config_states(manager)
             except Exception as exc:
-                logger.warning("MCP .berg-agents sync skipped: %s", exc)
+                logger.warning("MCP .berg-agents sync skipped: {}", exc)
             _CACHE["manager"] = manager
             logger.info("Plugin system warmed")
         except Exception as exc:
             # NOTE: Chat must work with zero plugins — log and move on.
-            logger.warning("Plugin system unavailable for chat: %s", exc)
+            logger.warning("Plugin system unavailable for chat: {}", exc)
 
 
 async def get_plugin_tools_for(
     agent_role: str = DEFAULT_AGENT_ROLE,
-    *,
-    root_dir: str | Path | None = None,
-    session_id: str | None = None,
 ) -> list[Any]:
-    """Tools an agent role may use, bound to this session's storage.
+    """Tools an agent role may use, ready to attach.
 
     This is the one entry point every agent uses — the chat agent, and
-    the planner/implementer subagents it delegates to. Two rules decide
-    what comes back:
-
-    * the plugin's manifest must grant *agent_role* (see
-      ``toolset.roles``); undeclared plugins are chat-only;
-    * a plugin that declares ``session_scope`` has that argument bound to
-      ``~/.berg-agents/projects/<project-id>/<subdir>/<session-key>/``
-      and removed from the schema, so a model cannot redirect the store
-      and two sessions keep different plans.
+    the planner/implementer subagents it delegates to. One rule decides
+    what comes back: the plugin's manifest must grant *agent_role* (see
+    ``toolset.roles``); undeclared plugins are chat-only.
 
     :param agent_role: Who is asking (``chat``, ``planner``, ...).
-    :param root_dir: Project root; resolves the project folder.
-    :param session_id: Session id, so state is per conversation.
-    :return: Ready-to-use tools (possibly empty).
+    :return: Pydantic-ai ``Tool`` objects this role may use.
     """
     await ensure_plugin_system_ready()
-
-    tools = collect_plugin_tools(agent_role)
-    if not tools:
-        return []
-
-    manager = _CACHE["manager"]
-    if manager is None:
-        return tools
-
-    # Bind per-scope: group the role's tools by the plugin that owns
-    # them, because the scope (parameter + directory) is per plugin.
-    scopes: dict[str, Any] = {}
-    for entry in _plugin_entries():
-        scope = getattr(entry.metadata, "session_scope", None)
-        if scope is not None:
-            scopes[entry.metadata.id] = scope
-
-    if not scopes or root_dir is None:
-        # Nothing to bind, or no project root to bind against — the
-        # tools stay usable with their own defaults.
-        return tools
-
-    from plugin_system.session_scope import bind_session_scope, session_dir_for
-
-    from berg_agents.durable_management.projects import (
-        project_dir,
-        resolve_project,
-    )
-
-    project = resolve_project(root_dir)
-    out: list[Any] = []
-    for entry in _plugin_entries():
-        if entry.state != PluginState.ENABLED:
-            continue
-        if not _role_permitted(entry, agent_role):
-            continue
-        owned = [
-            getattr(cap, "tool", None)
-            for cap in manager.registry.get_capabilities(
-                plugin_id=entry.metadata.id, capability_type="tool"
-            )
-            if getattr(cap, "tool", None) is not None
-        ]
-        scope = scopes.get(entry.metadata.id)
-        if scope is None:
-            out.extend(owned)
-            continue
-        directory = session_dir_for(
-            project_dir(project.id),
-            scope.subdir,
-            session_id,
-            default_key=scope.default_key,
-        )
-        out.extend(
-            bind_session_scope(
-                owned, parameter=scope.parameter, directory=directory
-            )
-        )
-    return out
+    return collect_plugin_tools(agent_role)
 
 
 def _plugin_entries() -> list[Any]:
@@ -236,7 +165,7 @@ def _plugin_entries() -> list[Any]:
     try:
         return manager.registry.list_plugins()
     except Exception as exc:
-        logger.warning("Plugin registry unreadable: %s", exc)
+        logger.warning("Plugin registry unreadable: {}", exc)
         return []
 
 
@@ -330,7 +259,7 @@ async def set_plugin_enabled(plugin_id: str, enabled: bool) -> str | None:
         else:
             await manager.disable_plugin(plugin_id)
     except Exception as exc:
-        logger.warning("Plugin %s toggle failed: %s", plugin_id, exc)
+        logger.warning("Plugin {} toggle failed: {}", plugin_id, exc)
     entry = manager.registry.get(plugin_id)
     return str(entry.state) if entry else None
 
@@ -439,9 +368,7 @@ async def list_chat_plugins() -> list[dict[str, Any]]:
                     "sensitive": getattr(cap, "sensitive", False)})
             else:
                 info["capabilities"].append({"type": cap_type})
-        # NOTE: Disable unregisters capabilities, so disabled plugins
-        # would go blank. Synthesize identity descriptors instead —
-        # adapter metadata plus config readers, never guesses.
+        # ruff: ignore[collapsible-if] - the inner guard carries its own rationale
         if not info["capabilities"]:
             # NOTE: Disable unregisters capabilities, so disabled plugins
             # would go blank. Synthesize identity descriptors instead —

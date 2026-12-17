@@ -4,7 +4,6 @@
 # Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
 #
 # This program is free software: you can redistribute it and/or modify
-#
 # it under the terms of the GNU Affero General Public License as
 # published by the Free Software Foundation, either version 3 of the
 # License, or (at your option) any later version.
@@ -22,7 +21,6 @@
 from __future__ import annotations
 
 import json
-import logging
 from typing import Any
 
 from berg_agents.agents.guardian import GuardianDecision
@@ -31,8 +29,7 @@ from berg_agents.core.hitl import DEFAULT_INTERRUPT_TOOLS
 from berg_agents.core.interface import RiskLevel, TaskComplexity
 from berg_agents.core.router_stats import RouterStats
 from berg_agents.tools.tool_spec import ToolSpec
-
-logger = logging.getLogger(__name__)
+from loguru import logger
 
 
 def _tool_is_mutating(tool_name: str) -> bool:
@@ -288,20 +285,20 @@ def _review_gate_result(
         return None
     if approved:
         logger.info(
-            "Task %s approved by human; proceeding despite: %s",
+            "Task {} approved by human; proceeding despite: {}",
             resolved_id,
             verdict.reasons,
         )
         return None
     if _confidence_gate_bypassed(verdict, task_type, description):
         logger.info(
-            "Task %s low confidence only with read-only"
+            "Task {} low confidence only with read-only"
             " tools; proceeding without review",
             resolved_id,
         )
         return None
     logger.info(
-        "Task %s gated for human review: %s", resolved_id, verdict.reasons
+        "Task {} gated for human review: {}", resolved_id, verdict.reasons
     )
     # Structured actions for the HITL card: prefer the model's
     # concrete pre-planned actions (real paths), else fall back

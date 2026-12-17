@@ -4,7 +4,6 @@
 # Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
 #
 # This program is free software: you can redistribute it and/or modify
-#
 # it under the terms of the GNU Affero General Public License as
 # published by the Free Software Foundation, either version 3 of the
 # License, or (at your option) any later version.
@@ -176,7 +175,7 @@ class EventAggregator:
         """
         collected: list[Event] = []
 
-        async def collect(event: Event) -> None:
+        async def collect(event: Event) -> None:  # ruff: ignore[unused-async] - an awaited event-bus callback
             """Aggregate incoming events.
 
             :param event:

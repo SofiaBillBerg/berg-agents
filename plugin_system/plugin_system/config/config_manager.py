@@ -4,7 +4,6 @@
 # Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
 #
 # This program is free software: you can redistribute it and/or modify
-#
 # it under the terms of the GNU Affero General Public License as
 # published by the Free Software Foundation, either version 3 of the
 # License, or (at your option) any later version.
@@ -20,7 +19,6 @@
 """Configuration manager for the plugin system."""
 
 # Configuration Manager
-import logging
 import os
 from pathlib import Path
 import re
@@ -31,9 +29,8 @@ from plugin_system.exceptions import ConfigValidationError
 from plugin_system.lifecycle.lifecycle_hooks import PluginLifecycle
 
 from jsonschema import ValidationError, validate
+from loguru import logger
 import yaml
-
-logger = logging.getLogger(__name__)
 
 
 def _project_config_dir() -> Path:
@@ -241,7 +238,7 @@ class PluginConfigManager:
         """Recursively expand ${env:VAR} references."""
         if isinstance(config, str):
 
-            def replace(match) -> str:
+            def replace(match: re.Match[str]) -> str:
                 """Replace environment variable references with their values.
 
                 Returns the value of the environment variable or empty string if not found.

@@ -8,38 +8,34 @@ The main entry point is BergAgentsApp:
 
 Or via CLI:
     python -m berg_agents --web
-    python -m berg_agents --tui
 
 **Importing a submodule must not import the application.** This package root is
 deliberately lazy: importing ``berg_agents.<anything>`` used to run this file,
 which imported ``berg_agents.app`` and the whole harness on the way. That is fine
-for a user of the package and wrong for two consumers that import *inside* it:
-
-* the durable workflow runtime re-imports a workflow's module on every replay
-  inside a sandbox that forbids nondeterminism — and ``berg_agents.app`` pulls in
-  the harness, which calls ``uuid.uuid4()`` (``os.urandom()`` underneath) at
-  import time. The runtime refused the run with
-  ``SandboxRestrictionError: Cannot call os.urandom() inside a workflow``.
-* anything measuring or tracing import cost paid for the app before it asked.
+for a user of the package and wrong for a consumer that imports *inside* it and
+pays for the app before it asked — anything measuring or tracing import cost.
 
 So the public names stay exactly as they were, but resolve on first use through
 PEP 562 (``__getattr__``), and importing a submodule runs only this docstring.
 ``import berg_agents; berg_agents.BergAgentsApp`` behaves as before;
-``from berg_agents.workflow.turn import turn`` no longer drags the app in.
+``from berg_agents.ui.route_handlers.chat import register_chat_routes`` no longer
+drags the app in.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
+from loguru import logger
+
+# Keep library silent by default until the host application enables it.
+logger.disable("berg_agents")  # ruff: ignore[non-empty-init-module]
+
 # Deliberately not a bare re-export list: the exports must resolve on first use
 # (see the docstring), which PEP 562 puts in this file rather than in a helper
 # module. The rule is waived with the reason kept beside it.
 # ruff: ignore[non-empty-init-module]
 
-#: The names this package exports, and the module each lives in. Kept as data
-#: so the lazy ``__getattr__`` below stays a lookup rather than a hardcoded
-#: ladder, and so a new export is one line here.
 _EXPORTS = {
     "AbstractAgent": "berg_agents.core",
     "AgentResult": "berg_agents.core",
@@ -49,6 +45,7 @@ _EXPORTS = {
     "RouterStats": "berg_agents.core",
     "TaskComplexity": "berg_agents.core",
     "TaskContext": "berg_agents.core",
+    "configure_logger": "berg_agents.config.logging",
     "get_app": "berg_agents.app"}
 
 

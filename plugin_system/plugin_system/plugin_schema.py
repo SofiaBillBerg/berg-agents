@@ -4,7 +4,6 @@
 # Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
 #
 # This program is free software: you can redistribute it and/or modify
-#
 # it under the terms of the GNU Affero General Public License as
 # published by the Free Software Foundation, either version 3 of the
 # License, or (at your option) any later version.
@@ -125,33 +124,6 @@ class TestingConfig(BaseModel):
     fixtures: list[str] = []
 
 
-class SessionScope(BaseModel):
-    """Declare that a plugin's tools take a per-session storage path.
-
-    A plugin that keeps state per conversation (plans, notes, drafts)
-    exposes a path argument that every call has to supply. Leaving that
-    to the caller means the location depends on the process working
-    directory and two sessions can collide — so the plugin declares the
-    argument here and the plugin system binds it instead::
-
-        ~/.berg-agents/projects/<project-id>/<subdir>/<session-key>/
-
-    The bound argument is removed from the model-visible schema, so the
-    store cannot be redirected by a model. This is deliberately a
-    plugin-system concept: no core code names any plugin, and any plugin
-    with per-session files can declare it.
-    """
-
-    #: Name of the tool argument that must be bound (e.g. ``todo_path``).
-    parameter: str = Field(..., pattern=r"^[a-z_][a-z0-9_]*$")
-
-    #: Folder under the project dir; the session key is one level deeper.
-    subdir: str = Field(..., pattern=r"^[A-Za-z0-9._-]+$")
-
-    #: Session-less callers (probes, first-run UI) use this folder name.
-    default_key: str = Field("_default", pattern=r"^[A-Za-z0-9._-]+$")
-
-
 class ToolsetConfig(BaseModel):
     """Which agent roles a plugin offers its tools to.
 
@@ -208,9 +180,6 @@ class PluginManifest(BaseModel):
 
     # UI surface (optional): the plugin ships its own component.
     ui: dict[str, Any] | None = None
-
-    # Per-session storage binding (see SessionScope)
-    session_scope: SessionScope | None = None
 
     # Which agent roles may use this plugin's tools (see ToolsetConfig)
     toolset: ToolsetConfig = ToolsetConfig()
@@ -296,6 +265,5 @@ class PluginManifest(BaseModel):
             dependencies=dependencies,
             permissions=normalized_permissions,
             settings_schema=self.settings_schema,
-            session_scope=self.session_scope,
             toolset_roles=tuple(self.toolset.roles),
         )

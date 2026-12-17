@@ -14,10 +14,9 @@ import asyncio
 from collections import OrderedDict
 import contextlib
 import json
-import logging
 from typing import Any
 
-logger = logging.getLogger(__name__)
+from loguru import logger
 
 #: One entry per session with a run this process owns. A run lives here
 #: only while it can be pushed, steered, approved or resumed - that is,
@@ -92,7 +91,7 @@ async def waiting_session_ids(root_dir: str | None = None) -> list[str]:
             ids = await store.parked_session_ids(100)
             _durable_waiting_cache["ids"] = list(ids)
         except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a status read must not break the stream
-            logger.info("durable waiting scan skipped: %s", exc)
+            logger.info("durable waiting scan skipped: {}", exc)
         _durable_waiting_cache["at"] = now
     waiting.update(_durable_waiting_cache["ids"])
     return sorted(waiting)
@@ -284,6 +283,7 @@ _MAX_NAMED_ARGS_CHARS = 80
 
 
 def _short_args(call: Any) -> str:
+    # noinspection unresolved-references
     """A call's arguments in one short line, for naming it to the model.
 
     A name plus the key it touched: ``read_file(/path/a.py)``. Enough for
@@ -399,7 +399,7 @@ def close_unprocessed_tool_calls(
         )
     conversation.messages = [*messages, ModelRequest(parts=[*returns])]
     logger.info(
-        "Closed %d unprocessed tool call(s) on session %s (%d without a "
+        "Closed {} unprocessed tool call(s) on session {} ({} without a "
         "recorded result)",
         len(returns),
         conversation.conversation_id,
@@ -665,7 +665,7 @@ class LiveRun:
 
                 await guard_progress.reset(self.session_id)
             except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - logged; the guard re-derives from the count
-                logger.info("guard reset skipped: %s", exc)
+                logger.info("guard reset skipped: {}", exc)
 
         self._guard_reset_task = asyncio.create_task(_reset())
 
@@ -836,7 +836,7 @@ class LiveRun:
             # Logged for the same reason the live path logs it: a resumed
             # pass that fails is a failed turn, and the terminal is where
             # the operator looks.
-            logger.exception("resumed turn FAILED: %s", self.detail)
+            logger.exception("resumed turn FAILED: {}", self.detail)
             self.outcome = {
                 "kind": "run",
                 "detail": self.detail,
@@ -876,7 +876,7 @@ class LiveRun:
                 self.agent_name or "general"
             )
         except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a turn outlives its recorder
-            logger.warning("step recording unavailable this pass: %s", exc)
+            logger.warning("step recording unavailable this pass: {}", exc)
             return []
         return [recording] if recording is not None else []
 
@@ -961,7 +961,7 @@ class LiveRun:
                 # OKs while the user's messages disappear. Observed: a
                 # provider 500 on a live turn, recorded in
                 # step_persistence_events.error and nowhere else.
-                logger.exception("turn FAILED: %s", self.detail)
+                logger.exception("turn FAILED: {}", self.detail)
                 self.outcome = {
                     "kind": "run",
                     "detail": self.detail,
@@ -1066,8 +1066,8 @@ class LiveRun:
             return None
         caught = attempt + 1
         logger.error(
-            "turn %s narrated %d tool result(s) it never called for "
-            "(attempt %d)",
+            "turn {} narrated {} tool result(s) it never called for "
+            "(attempt {})",
             self.session_id,
             len(invented),
             caught,
@@ -1092,7 +1092,7 @@ class LiveRun:
             detail, list(self._full_history or history or []), None, prompt
         )
         self.detail = detail
-        logger.error("turn FAILED: %s", detail)
+        logger.error("turn FAILED: {}", detail)
         self.outcome = {"kind": "run", "detail": detail, "success": False}
         return _GATE_FAILED
 
@@ -1134,7 +1134,7 @@ class LiveRun:
             store = conversation_store.get_store(self.root_dir)
             view = await store.working_history(self.session_id)
         except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a view read must not break the turn
-            logger.info("working history read skipped: %s", exc)
+            logger.info("working history read skipped: {}", exc)
             return
         if view is None:
             return
@@ -1147,7 +1147,7 @@ class LiveRun:
             deferred_tool_requests=conv.deferred_tool_requests,
         )
         logger.info(
-            "working history applied for %s: %d messages replace %d originals",
+            "working history applied for {}: {} messages replace {} originals",
             self.session_id,
             len(view),
             len(originals),
@@ -1218,12 +1218,12 @@ class LiveRun:
                 self.session_id, all_messages_list
             ):
                 logger.info(
-                    "working history persisted for %s: %d messages",
+                    "working history persisted for {}: {} messages",
                     self.session_id,
                     len(all_messages_list),
                 )
         except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - the view must never break the turn
-            logger.warning("working history persist skipped: %s", exc)
+            logger.warning("working history persist skipped: {}", exc)
 
     async def _persist_state(self, conversation: Any) -> None:
         """Carry the conversation's usage and parked calls onto the record.
@@ -1236,7 +1236,7 @@ class LiveRun:
             store = conversation_store.get_store(self.root_dir)
             await store.save_conversation_state(self.session_id, conversation)
         except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - logged
-            logger.warning("conversation state skipped: %s", exc)
+            logger.warning("conversation state skipped: {}", exc)
 
     async def _persist(self) -> None:
         """Write the pass's messages to the store, so a reload rebuilds it.
@@ -1268,7 +1268,7 @@ class LiveRun:
                 store, self.session_id, persist
             )
         except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - logged
-            logger.warning("session persist skipped: %s", exc)
+            logger.warning("session persist skipped: {}", exc)
 
     async def _persist_failure(
         self,
@@ -1353,14 +1353,14 @@ class LiveRun:
                 store, self.session_id, messages
             )
             logger.error(
-                "failed turn persisted for the record: %s", self.session_id
+                "failed turn persisted for the record: {}", self.session_id
             )
         except Exception as store_exc:  # ruff: ignore[catch-exception-or-base-exception] - logged
             # The original failure is the news; this one is secondary,
             # but it is still logged, because a turn that cannot be
             # written at all is a second loss.
             logger.exception(
-                "failed turn could NOT be persisted: %s (%s)",
+                "failed turn could NOT be persisted: {} ({})",
                 self.session_id,
                 store_exc,
             )
@@ -1622,7 +1622,7 @@ class LiveRun:
             try:
                 run.enqueue(text)
             except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - logged
-                logger.warning("steer not delivered mid-turn: %s", exc)
+                logger.warning("steer not delivered mid-turn: {}", exc)
         self._steers.append(text)
         return True
 
@@ -1953,7 +1953,7 @@ def _adopt_deferred_peers(
         messages = _peer_messages(handle)
         if peer_agent is None or messages is None:
             logger.info(
-                "parked peer for call %s cannot be resumed (agent=%s, history=%s)",
+                "parked peer for call {} cannot be resumed (agent={}, history={})",
                 cid,
                 peer_agent is not None,
                 messages is not None,
@@ -1986,7 +1986,7 @@ def _deferred_peer_handles(session_id: str, parent_run_id: Any) -> list[Any]:
         try:
             handles = manager.task_manager.handles
         except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a manager is optional
-            logger.info("parked peer read skipped: %s", exc)
+            logger.info("parked peer read skipped: {}", exc)
             continue
         for handle in (handles or {}).values():
             deferred = getattr(handle, "deferred_requests", None)
@@ -2094,7 +2094,7 @@ def _peer_agent_for(agent: Any, handle: Any) -> Any:
     try:
         toolsets = agent.toolsets
     except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - the registry is the fallback
-        logger.info("peer agent lookup skipped: %s", exc)
+        logger.info("peer agent lookup skipped: {}", exc)
         toolsets = None
     for toolset in _walk_toolsets(toolsets):
         compiled = getattr(toolset, "_compiled", None)
@@ -2107,7 +2107,7 @@ def _peer_agent_for(agent: Any, handle: Any) -> Any:
 
         compiled_peer = shared_registry().get_compiled(name)
     except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - no peer to resume
-        logger.info("peer agent registry read skipped: %s", exc)
+        logger.info("peer agent registry read skipped: {}", exc)
         return None
     return getattr(compiled_peer, "agent", None) if compiled_peer else None
 
@@ -2155,7 +2155,7 @@ def _peer_messages(handle: Any) -> list[Any] | None:
             raw.encode() if isinstance(raw, str) else raw
         )
     except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - an unresumable peer stays on the parent pending
-        logger.info("parked peer history unreadable: %s", exc)
+        logger.info("parked peer history unreadable: {}", exc)
         return None
     return list(messages) or None
 
@@ -2171,7 +2171,7 @@ def _clone_for_peer(deps: Any) -> Any:
         try:
             return clone(0)
         except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - the parent deps still run the peer
-            logger.info("peer deps clone skipped: %s", exc)
+            logger.info("peer deps clone skipped: {}", exc)
     return deps
 
 
@@ -2268,7 +2268,7 @@ def _repark_peer(parked: dict[str, Any], output: Any, result: Any) -> None:
     try:
         handle.message_history = result.all_messages_json().decode()
     except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - telemetry must not lose the park
-        logger.info("parked peer history refresh skipped: %s", exc)
+        logger.info("parked peer history refresh skipped: {}", exc)
     conversation_id = getattr(result, "conversation_id", None)
     if conversation_id:
         handle.conversation_id = conversation_id
@@ -2293,7 +2293,7 @@ def _settle_peer_handle(handle: Any) -> None:
 
         handle.status = TaskStatus.COMPLETED
     except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - bookkeeping only
-        logger.info("peer handle completion skipped: %s", exc)
+        logger.info("peer handle completion skipped: {}", exc)
 
 
 def _peer_output_text(output: Any) -> str:
@@ -2448,7 +2448,7 @@ async def parked_peer_calls(
     try:
         children = await child_runs(session_id)
     except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - lineage is advisory
-        logger.info("parked peer scan skipped for %s: %s", session_id, exc)
+        logger.info("parked peer scan skipped for {}: {}", session_id, exc)
         return []
     store = conversation_store.get_store(root_dir)
     peers: list[dict[str, Any]] = []
@@ -2470,7 +2470,7 @@ async def parked_peer_calls(
             conv = await store.conversation(cid)
             messages = list(getattr(conv, "messages", None) or [])
         except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - unreadable parks are skipped, not guessed
-            logger.info("peer transcript unreadable for %s: %s", cid, exc)
+            logger.info("peer transcript unreadable for {}: {}", cid, exc)
             continue
         scanned_pending = scan_peer_messages(messages)
         pending = deferred_pending or scanned_pending
@@ -2485,7 +2485,6 @@ async def parked_peer_calls(
                 else ""
             ),
             "metadata": metadata})
-    return peers
     return peers
 
 
@@ -2545,7 +2544,7 @@ async def merged_pending_calls(
     try:
         peers = await parked_peer_calls(session_id, root_dir)
     except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - status must not 500
-        logger.info("peer merge skipped for %s: %s", session_id, exc)
+        logger.info("peer merge skipped for {}: {}", session_id, exc)
         return [
             {"tool_call_id": cid, **decision}
             for cid, decision in parent_pending.items()
@@ -2622,7 +2621,7 @@ async def durable_pending_status(
         conversation = await store.conversation(session_id)
     except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a status read must not 500
         logger.warning(
-            "durable pending read skipped for %s: %s", session_id, exc
+            "durable pending read skipped for {}: {}", session_id, exc
         )
         return None
     parked = getattr(conversation, "deferred_tool_requests", None)
@@ -2672,7 +2671,7 @@ async def durable_stop_status(
         store = conversation_store.get_store(root_dir)
         marker = await store.stop_marker(session_id)
     except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a status read must not 500
-        logger.warning("durable stop read skipped for %s: %s", session_id, exc)
+        logger.warning("durable stop read skipped for {}: {}", session_id, exc)
         return None
     if marker is None:
         return None

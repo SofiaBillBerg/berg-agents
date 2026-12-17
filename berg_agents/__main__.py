@@ -4,7 +4,6 @@
 # Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
 #
 # This program is free software: you can redistribute it and/or modify
-#
 # it under the terms of the GNU Affero General Public License as
 # published by the Free Software Foundation, either version 3 of the
 # License, or (at your option) any later version.
@@ -17,16 +16,18 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://gnu.org/licenses/agpl-3.0.html>.
 
-"""Entry point: python -m berg_agents --web / --tui."""
+"""Entry point: python -m berg_agents --web."""
 
 from __future__ import annotations
 
 import argparse
 from collections.abc import Sequence
+import os
 import sys
 from typing import Any
 
 from berg_agents.app import BergAgentsApp
+from berg_agents.config.logging import configure_logger_from_env
 
 
 class _SplitListAction(argparse.Action):
@@ -78,12 +79,6 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument(
         "--web", action="store_true", help="Run web server (default)"
     )
-    parser.add_argument(
-        "--tui",
-        "--cli",
-        action="store_true",
-        help="Run TUI instead of web server",
-    )
     parser.add_argument("--host", default="0.0.0.0", help="Host to bind to")
     parser.add_argument(
         "--port", type=int, default=8001, help="Port to listen on"
@@ -120,13 +115,16 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
 
 
 def main() -> None:
-    """Run web (default) or TUI based on args."""
+    """Serve the web app."""
     opts = _parse_args(sys.argv[1:])
-    if opts.tui:
-        from berg_agents.ui.cli_ui import run_tui
-
-        run_tui()
-        return
+    effective_level = (
+        "DEBUG"
+        if opts.debug and opts.log_level == "info"
+        else opts.log_level.upper()
+    )
+    os.environ["BERG_LOG_LEVEL"] = effective_level
+    os.environ.setdefault("BERG_CONSOLE_LOG_LEVEL", opts.log_level.upper())
+    configure_logger_from_env(default_level=effective_level)
 
     BergAgentsApp.create().serve(
         host=opts.host,

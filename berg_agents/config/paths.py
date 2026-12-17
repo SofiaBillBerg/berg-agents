@@ -4,7 +4,6 @@
 # Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
 #
 # This program is free software: you can redistribute it and/or modify
-#
 # it under the terms of the GNU Affero General Public License as
 # published by the Free Software Foundation, either version 3 of the
 # License, or (at your option) any later version.
@@ -35,12 +34,11 @@ and lets the scheme be adopted gradually.
 
 from __future__ import annotations
 
-import logging
 import os
 from pathlib import Path
 import re
 
-logger = logging.getLogger(__name__)
+from loguru import logger
 
 #: Directory names, in precedence order, that may hold project config.
 _PROJECT_DIR_NAMES = (".berg-agents", ".berg-config")
@@ -153,7 +151,7 @@ def _configured_root_dir() -> str | None:
                     or ""
                 )
             except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - unreadable config
-                logger.debug("Config %s unreadable: %s", candidate, exc)
+                logger.debug("Config {} unreadable: {}", candidate, exc)
                 continue
             value = value.strip()
             if value and not value.startswith("${"):
@@ -306,9 +304,7 @@ def project_dir(project_id: str) -> Path:
     :return: Absolute path of the project's folder.
 
     **Example**:
-    >>> project_id = "my_project"
-    >>> project_dir = project_dir(project_id)
-    >>> print(project_dir)
+    >>> project_dir(project_id="my_project")
     /home/sofiabillberg/.berg-agents/projects/my_project
     """
     return projects_dir() / project_id
@@ -326,6 +322,12 @@ def project_id_of(root_dir: str | Path | None) -> str:
     :param root_dir: Workspace root; None resolves from the working
         directory.
     :return: Folder-safe project id such as ``berg-agents``.
+
+    **Example**:
+    >>> project_id_of(root_dir="berg-agents")
+    'berg-agents'
+    >>> project_id_of(root_dir=resolve_config_dir())
+    'berg-agents'
     """
     return project_id_for(project_name(root_dir))
 
@@ -347,6 +349,10 @@ def project_id_for(name: str | None) -> str:
 
     :param name: Project display name (its directory name).
     :return: Slug such as ``berg-agents``, or ``unknown-project``.
+
+    **Example**:
+    >>> project_id_for("My Project")
+    'my-project'
     """
     raw = (name or "").strip().lower()
     slug = _SLUG_RE.sub("-", raw).strip("-")[:_SLUG_MAX].strip("-")
@@ -378,6 +384,9 @@ def resolve_data_dir(subdir: str, root: str | Path | None = None) -> Path:
     **Example**:
     >>> resolve_data_dir("todos")
     PosixPath('/home/sofiabillberg/.berg-agents/todos')
+    >>> root_dir = project_dir("berg-agents")
+    >>> resolve_data_dir("todos", root=root_dir)
+    PosixPath('/home/sofiabillberg/.berg-agents/projects/berg-agents/todos')
     """
     if root:
         return project_dir(project_id_for(resolve_root(root).name)) / subdir
@@ -385,7 +394,13 @@ def resolve_data_dir(subdir: str, root: str | Path | None = None) -> Path:
 
 
 def transcripts_dir(project_dir: Path) -> Path:
-    """A project's transcripts folder."""
+    """A project's transcripts folder.
+
+    **Example**:
+    >>> project_dir = project_dir("my_project")
+    >>> transcripts_dir(project_dir)
+    PosixPath('/home/sofiabillberg/.berg-agents/projects/my_project/transcripts')
+    """
     return project_dir / "transcripts"
 
 

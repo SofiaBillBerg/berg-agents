@@ -1,4 +1,5 @@
-# Berg Agents is a sophisticated multi-agent system built with a modular, extensible architecture. The system follows a harness-based execution model with multiple specialized agents working together.
+# Berg Agents is a sophisticated multi-agent system built with a modular, extensible architecture.
+# The system follows a harness-based execution model with multiple specialized agents working together.
 #
 # Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
 #
@@ -28,15 +29,13 @@ model writes to would show the user a list nobody is working on.
 from __future__ import annotations
 
 import inspect
-import logging
 from typing import Any
 
 from berg_agents.plans import plan_tools
 from berg_agents.plans.surface import surface
 from berg_agents.ui.sessions import SessionManager
 from fastapi import APIRouter, HTTPException
-
-logger = logging.getLogger(__name__)
+from loguru import logger
 
 
 def _declared_kwargs(
@@ -78,7 +77,7 @@ def _declared_kwargs(
     kept = {key: value for key, value in body.items() if key in declared}
     dropped = sorted(set(body) - declared)
     if dropped:
-        logger.info("plan tool %s: dropped caller keys %s", tool_name, dropped)
+        logger.info("plan tool {}: dropped caller keys {}", tool_name, dropped)
     return kept
 
 

@@ -4,7 +4,6 @@
 # Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
 #
 # This program is free software: you can redistribute it and/or modify
-#
 # it under the terms of the GNU Affero General Public License as
 # published by the Free Software Foundation, either version 3 of the
 # License, or (at your option) any later version.
@@ -20,16 +19,12 @@
 """Plugin contract for the plugin system."""
 
 from dataclasses import dataclass
-import logging
 from typing import Any
 
 from berg_agents.capabilities.base import RiskClass
 from berg_agents.core.interface import TaskComplexity
 from pydantic_ai.agent.abstract import AbstractAgent
 from pydantic_ai.tools import Tool
-
-logger = logging.getLogger(__name__)
-
 
 # 6. Capability Types
 
@@ -58,7 +53,7 @@ class AgentCapability(PluginCapability):
     """A plugin capability that provides an agent."""
 
     type: str = "agent"
-    agent_class: type[AbstractAgent] = None
+    agent_class: type[AbstractAgent] = None  # ruff: ignore[builtin-attribute-shadowing] - `type` is the capability discriminator
     complexity_level: TaskComplexity = TaskComplexity.STANDARD
 
 
@@ -66,7 +61,7 @@ class AgentCapability(PluginCapability):
 class ProviderCapability(PluginCapability):
     """A plugin capability that provides a provider."""
 
-    type: str = "provider"
+    type: str = "provider"  # ruff: ignore[builtin-attribute-shadowing] - `type` is the capability discriminator
     provider_id: str = ""
     models: dict[str, dict[str, Any]] | None = None  # model_id -> model_info
 
@@ -75,9 +70,9 @@ class ProviderCapability(PluginCapability):
 class BackendCapability(PluginCapability):
     """A plugin capability that provides a backend."""
 
-    type: str = "backend"
+    type: str = "backend"  # ruff: ignore[builtin-attribute-shadowing] - `type` is the capability discriminator
     backend_type: str = ""  # "search", "memory", "storage"
-    backend_class: type[Any] = None
+    backend_class: type[Any] = None  # ruff: ignore[builtin-attribute-shadowing] - `type` is the capability discriminator
 
 
 @dataclass

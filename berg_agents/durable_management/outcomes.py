@@ -1,4 +1,5 @@
-# Berg Agents is a sophisticated multi-agent system built with a modular, extensible architecture. The system follows a harness-based execution model with multiple specialized agents working together.
+# Berg Agents is a sophisticated multi-agent system built with a modular, extensible architecture.
+# The system follows a harness-based execution model with multiple specialized agents working together.
 #
 # Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
 #
@@ -35,12 +36,10 @@ from __future__ import annotations
 
 from datetime import datetime
 import json
-import logging
 from typing import Any
 
 from berg_agents.durable_management import postgres
-
-logger = logging.getLogger(__name__)
+from loguru import logger
 
 #: The one outcomes table. ``kind`` separates the two payload shapes the
 #: dashboard reads back (a raw outcome and the entry derived from it).
@@ -225,5 +224,5 @@ async def rehydrate() -> dict[str, list[dict[str, Any]]]:
         for kind in KINDS:
             history[kind] = await load(kind)
     except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - dashboard must start
-        logger.warning("outcome history not loaded: %s", exc)
+        logger.warning("outcome history not loaded: {}", exc)
     return history

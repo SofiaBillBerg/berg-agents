@@ -1,4 +1,5 @@
-# Berg Agents is a sophisticated multi-agent system built with a modular, extensible architecture. The system follows a harness-based execution model with multiple specialized agents working together.
+# Berg Agents is a sophisticated multi-agent system built with a modular, extensible architecture.
+# The system follows a harness-based execution model with multiple specialized agents working together.
 #
 # Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
 #
@@ -93,7 +94,11 @@ def test_recorded_results_close_the_calls_out() -> None:
     assert unverified == ['read_file({"path": "b.py"})']
     added = conversation.messages[-1]
     assert added.kind == "request"
-    returned = {p.tool_call_id: p.content for p in added.parts}
+    returned = {
+        p.tool_call_id: p.content
+        for p in added.parts
+        if isinstance(p, ToolReturnPart)
+    }
     assert returned["call-a"] == "[a.py | 1 line] print(1)"
 
 
@@ -106,11 +111,15 @@ def test_a_call_with_no_recorded_result_is_not_fabricated() -> None:
     conversation = _conversation_with_unprocessed_calls()
     close_unprocessed_tool_calls(conversation, {})
     returned = {
-        p.tool_call_id: p.content for p in conversation.messages[-1].parts
+        p.tool_call_id: p.content
+        for p in conversation.messages[-1].parts
+        if isinstance(p, ToolReturnPart)
     }
     assert "call-a" in returned
-    assert "lost" in returned["call-a"].lower()
-    assert "re-run" in returned["call-a"].lower()
+    note = returned["call-a"]
+    assert isinstance(note, str)
+    assert "lost" in note.lower()
+    assert "re-run" in note.lower()
 
 
 def test_the_output_is_a_consistent_history() -> None:

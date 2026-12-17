@@ -1,4 +1,5 @@
-# Berg Agents is a sophisticated multi-agent system built with a modular, extensible architecture. The system follows a harness-based execution model with multiple specialized agents working together.
+# Berg Agents is a sophisticated multi-agent system built with a modular, extensible architecture.
+# The system follows a harness-based execution model with multiple specialized agents working together.
 #
 # Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
 #
@@ -38,7 +39,6 @@ plugins and are never written to from here.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-import logging
 from typing import Any
 
 from berg_agents.durable_management.outcomes import (
@@ -47,8 +47,7 @@ from berg_agents.durable_management.outcomes import (
     ROUTER_INSIGHTS,
     ROUTER_STATS,
 )
-
-logger = logging.getLogger(__name__)
+from loguru import logger
 
 #: Background outcome writes in flight. Held so a task is never garbage
 #: collected before its row lands.
@@ -85,7 +84,7 @@ def _schedule_records(rows: tuple[tuple[str, dict[str, Any]], ...]) -> None:
             try:
                 await outcomes.record(kind, payload)
             except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - analytics only
-                logger.warning("outcome row not persisted (%s): %s", kind, exc)
+                logger.warning("outcome row not persisted ({}): {}", kind, exc)
 
         task = loop.create_task(_write())
         pending.add(task)
@@ -212,7 +211,7 @@ class OutcomeStore:
         # failure is logged, never raised: an analytics row is not worth
         # failing a turn over.
         _schedule_records(((OUTCOMES, outcome), (ROUTER_STATS, entry)))
-        logger.debug("Recorded outcome: %s/%s", task_type, model)
+        logger.debug("Recorded outcome: {}/{}", task_type, model)
         # Snapshot stats after recording for the caller.
         stats = self.get_outcome_stats()
         return {
@@ -416,7 +415,7 @@ class RouterStats:
         self._store.router_stats.extend(history.get(ROUTER_STATS, []))
         self._insights.extend(history.get(ROUTER_INSIGHTS, []))
         self._rule_adjustments.extend(history.get(ROUTER_ADJUSTMENTS, []))
-        logger.info("Router history adopted: %s", adopted)
+        logger.info("Router history adopted: {}", adopted)
 
     def record(
         self,
@@ -513,7 +512,7 @@ class RouterStats:
         # statistics — that lever was removed on purpose. It belongs to
         # the Shared Context learning model (WHAT/WHY) and the router
         # self-improvement loop.
-        logger.info("Routing adjustment candidate: %s", adjustment["action"])
+        logger.info("Routing adjustment candidate: {}", adjustment["action"])
 
     def get_stats(self) -> dict[str, Any]:
         """Get comprehensive router statistics.

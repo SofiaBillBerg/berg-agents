@@ -26,10 +26,14 @@ provider. These tests pin the seam that keeps price lookup honest:
 from __future__ import annotations
 
 import asyncio
-import logging
+import io
+
+from collections.abc import Iterator
 from types import SimpleNamespace
 
 import pytest
+
+from loguru import logger as loguru_logger
 from pydantic_ai.usage import RequestUsage, RunUsage
 
 from berg_agents.providers.models import resolve_model_instance
@@ -98,20 +102,36 @@ def test_identity_comes_from_config_and_survives_a_wrapper() -> None:
     assert model.model_id == "openai:byczech/qwen3.6-16G-UD-IQ3_S:35b"
 
 
+@pytest.fixture
+def loguru_warnings() -> Iterator[io.StringIO]:
+    """Loguru's warnings as text — what caplog gives stdlib logging.
+
+    berg's modules log through loguru, so a caplog assertion sees an
+    empty string however loud the run is. Two moves make the channel
+    capturable: a sink at WARNING, and enabling the ``berg_agents``
+    namespace, which the package's ``__init__`` disables for everything
+    outside the app. The disable is restored afterwards so a suite that
+    enabled it here does not leak berg's logging into later tests.
+    """
+    stream = io.StringIO()
+    handler_id = loguru_logger.add(stream, level="WARNING", format="{message}")
+    loguru_logger.enable("berg_agents")
+    yield stream
+    loguru_logger.remove(handler_id)
+    loguru_logger.disable("berg_agents")
+
+
 def test_manual_zero_prices_resolve_without_a_warning(
-    caplog: pytest.LogCaptureFixture,
+    loguru_warnings: io.StringIO,
 ) -> None:
     """A free local model is a real, clean zero — not a failed lookup."""
     model = resolve_model_instance("bonsai-2:9b", _config())
-    with caplog.at_level(logging.WARNING):
-        tracker = BergCostTracking()
-        result = asyncio.run(
-            tracker.after_run(_ctx(model, 1000, 200), result=None)
-        )
+    tracker = BergCostTracking()
+    result = asyncio.run(tracker.after_run(_ctx(model, 1000, 200), result=None))
     assert result is None
     assert tracker.total_cost == 0
     assert tracker._total_request_tokens == 1000
-    assert "failed to resolve price" not in caplog.text
+    assert "failed to resolve price" not in loguru_warnings.getvalue()
 
 
 def test_manual_nonzero_prices_are_authoritative() -> None:
@@ -131,15 +151,17 @@ def test_fallback_prices_by_configured_provider_model() -> None:
 
 
 def test_unknown_model_uses_the_existing_warning_path(
-    caplog: pytest.LogCaptureFixture,
+    loguru_warnings: io.StringIO,
 ) -> None:
     """A model no price source knows keeps the library's best-effort path."""
     model = resolve_model_instance("unknown-local:9b", _config())
-    with caplog.at_level(logging.WARNING):
-        tracker = BergCostTracking()
-        asyncio.run(tracker.after_run(_ctx(model, 10, 2), result=None))
+    tracker = BergCostTracking()
+    asyncio.run(tracker.after_run(_ctx(model, 10, 2), result=None))
     assert tracker.total_cost == 0
-    assert "failed to resolve price for configured model" in caplog.text
+    assert (
+        "failed to resolve price for configured model"
+        in loguru_warnings.getvalue()
+    )
 
 
 def test_no_identity_falls_back_to_the_library_path() -> None:
@@ -237,10 +259,14 @@ def test_qualified_id_selects_the_configured_provider_for_price() -> None:
 
     first = resolve_model_instance("first:shared/model:v2", cfg)
     second = resolve_model_instance("second:shared/model:v2", cfg)
-    assert identity_of(first).provider == "first"
-    assert identity_of(second).provider == "second"
-    assert identity_of(first).input_price == pytest.approx(0.000001)
-    assert identity_of(second).input_price == pytest.approx(0.000003)
+    first_identity = identity_of(first)
+    second_identity = identity_of(second)
+    assert first_identity is not None
+    assert second_identity is not None
+    assert first_identity.provider == "first"
+    assert second_identity.provider == "second"
+    assert first_identity.input_price == pytest.approx(0.000001)
+    assert second_identity.input_price == pytest.approx(0.000003)
     assert resolve_model("first:shared/model:v2", cfg)["_provider"] == "first"
     assert provider_for_model("second:shared/model:v2", cfg) == "second"
     # Bare ids still resolve by first declaration, unchanged.
@@ -286,4 +312,6 @@ def test_working_history_status_reports_only_stored_facts() -> None:
         "working_messages": 2,
         "authoritative_messages": 10,
         "compacted": True}
-    assert working_history_status([1, 2], 2)["compacted"] is False
+    status = working_history_status([1, 2], 2)
+    assert status is not None
+    assert status["compacted"] is False

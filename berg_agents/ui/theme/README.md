@@ -1,7 +1,7 @@
 # Berg Agents - UI theme
 
 This directory is the single source of truth for the visual style of every
-surface berg_agents ships: web UI, TUI, and (via `docs/`) the documentation.
+surface berg_agents ships: the web UI, and (via `docs/`) the documentation.
 
 ```
 berg_agents/ui/theme/
@@ -32,7 +32,7 @@ two copies of the same palette drifting apart.
 
 By making `berg_agents/ui/theme/` canonical, the docs site imports from
 it (via `sync.py` regenerating symlinks or copies into `docs/styles/`),
-the webapp imports `theme.css` directly, and the CLI/server import
+the webapp imports `theme.css` directly, and the server imports
 `tokens/colors.py`.
 One palette, one source, no drift.
 
@@ -44,10 +44,13 @@ Webapp - in `styles.css` replace the current `var(--color-*)` block with:
 @import "./theme/theme.css";
 ```
 
-CLI/server:
+Server (the same palette as a Python dict, through `berg_agents.ui.theme`):
 
 ```python
+from berg_agents.ui.theme import colors
 
+colors.PALETTE  # the palette as {token: value}
+colors.SURFACE_SOFT
 ```
 
 ## Syncing to docs

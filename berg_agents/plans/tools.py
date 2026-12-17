@@ -1,4 +1,5 @@
-# Berg Agents is a sophisticated multi-agent system built with a modular, extensible architecture. The system follows a harness-based execution model with multiple specialized agents working together.
+# Berg Agents is a sophisticated multi-agent system built with a modular, extensible architecture.
+# The system follows a harness-based execution model with multiple specialized agents working together.
 #
 # Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
 #
@@ -31,11 +32,10 @@ model cannot redirect the store.
 from __future__ import annotations
 
 from datetime import datetime
-import logging
 from pathlib import Path
 from typing import Annotated, Any
 
-logger = logging.getLogger(__name__)
+from loguru import logger
 
 
 def _parse_subtasks(lines: list[str]) -> list[dict[str, Any]]:
@@ -569,7 +569,7 @@ def list_subtasks(
     """
     loaded = _load_subtasks(todo_id, todo_path)
     if isinstance(loaded, str):
-        logger.warning("list_subtasks: %s", loaded)
+        logger.warning("list_subtasks: {}", loaded)
         return []
     _file, _lines, subtasks = loaded
     return [

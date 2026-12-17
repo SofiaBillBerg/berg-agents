@@ -4,7 +4,6 @@
 # Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
 #
 # This program is free software: you can redistribute it and/or modify
-#
 # it under the terms of the GNU Affero General Public License as
 # published by the Free Software Foundation, either version 3 of the
 # License, or (at your option) any later version.
@@ -22,7 +21,6 @@
 
 import asyncio
 from importlib.metadata import entry_points
-import logging
 from pathlib import Path
 import sys
 from typing import Any
@@ -31,10 +29,8 @@ from plugin_system.discovery.plugin_metadata import PluginMetadata
 from plugin_system.discovery.plugin_sources import PluginSource
 
 from berg_agents.config.paths import plugins_dirs
+from loguru import logger
 import yaml
-
-logger = logging.getLogger(__name__)
-
 
 # **Discovery mechanism:**
 
@@ -46,7 +42,7 @@ def extract_metadata(plugin_class: Any) -> PluginMetadata:
     by walking up from the module that exports the class — the same
     manifest and schema the directory path reads, so an installed plugin
     and a checked-out one describe themselves identically (id, version,
-    capabilities, ``toolset.roles``, ``session_scope``, ``ui``). berg names
+    capabilities, ``toolset.roles``, ``ui``). berg names
     no plugin location: the plugin finds its own manifest through its own
     code, which is what keeps the dependency pointing plugin -> berg.
 
@@ -98,7 +94,7 @@ def _manifest_for_class(plugin_class: Any) -> Path | None:
         try:
             dist = distribution(name)
         except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - try the next name
-            logger.debug("Distribution %s unreadable: %s", name, exc)
+            logger.debug("Distribution {} unreadable: {}", name, exc)
             continue
         for shipped in dist.files or ():
             if shipped.name == "plugin.yaml":
@@ -182,7 +178,7 @@ class PluginDiscovery:
         discovered: list[PluginMetadata] = []
         for result in results:
             if isinstance(result, BaseException):
-                logger.exception("Discovery failed: %s", result)
+                logger.exception("Discovery failed: {}", result)
             else:
                 discovered.extend(result)
 
@@ -204,7 +200,8 @@ class PluginDiscovery:
                 found.extend(await self._scan_directory(directory))
         return found
 
-    async def _discover_packages(self) -> list[PluginMetadata]:
+    @staticmethod
+    async def _discover_packages() -> list[PluginMetadata]:
         """Discover installed package plugins."""
         discovered: list[PluginMetadata] = []
         for ep in entry_points(group="berg_plugins"):
@@ -222,10 +219,12 @@ class PluginDiscovery:
             return []
         return await self._scan_directory(self.plugin_dir)
 
-    async def _scan_directory(self, directory: Path) -> list[PluginMetadata]:
+    @staticmethod
+    async def _scan_directory(directory: Path) -> list[PluginMetadata]:
         """Scan directory for plugin manifests."""
         discovered: list[PluginMetadata] = []
-        for item in directory.iterdir():
+        items = await asyncio.to_thread(lambda: list(directory.iterdir()))
+        for item in items:
             if not item.is_dir():
                 continue
             manifest_path = item / "plugin.yaml"

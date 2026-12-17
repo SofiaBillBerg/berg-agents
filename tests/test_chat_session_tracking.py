@@ -23,10 +23,11 @@ moment one message was sent.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 import asyncio
+
+from collections.abc import Iterator
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -54,6 +55,18 @@ class _BoomStore:
         raise RuntimeError("boom")
 
 
+async def _track(request: _Request, sessions: _Sessions) -> Any:
+    """Call the private tracker with duck-typed doubles.
+
+    The doubles stand in for FastAPI's ``Request`` and berg's
+    ``SessionManager`` and implement only the surface the tracker reads,
+    so the cast says exactly that: trust the double.
+    """
+    return await chat._track_chat_session(
+        cast(Any, request), cast(Any, sessions), "model", mint=False
+    )
+
+
 @pytest.fixture(autouse=True)
 def _no_restore_io(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     async def _noop_adopt(*args: Any, **kwargs: Any) -> None:
@@ -75,9 +88,7 @@ async def test_failed_tracking_keeps_the_named_session(
         conversation_store, "get_store", lambda root: _BoomStore()
     )
     request = _Request({"sessionId": "sub-restore-kill__berg-agents"})
-    session_id, conversation = await chat._track_chat_session(
-        request, _Sessions(), "model", mint=False
-    )
+    session_id, conversation = await _track(request, _Sessions())
     assert session_id == "sub-restore-kill__berg-agents"
     assert conversation is None
 
@@ -95,9 +106,7 @@ async def test_no_session_id_keeps_the_mint_path(
 
     monkeypatch.setattr(conversation_store, "get_store", _get_store)
     request = _Request({"messages": []})
-    session_id, conversation = await chat._track_chat_session(
-        request, _Sessions(), "model", mint=False
-    )
+    session_id, conversation = await _track(request, _Sessions())
     assert session_id is None
     assert conversation is None
     assert called == []  # the store is never touched on the mint=False path
@@ -121,8 +130,6 @@ async def test_healthy_tracking_round_trips(
         conversation_store, "get_store", lambda root: _OkStore()
     )
     request = _Request({"sessionId": "sub-restore-kill__berg-agents"})
-    session_id, conversation = await chat._track_chat_session(
-        request, _Sessions(), "model", mint=False
-    )
+    session_id, conversation = await _track(request, _Sessions())
     assert session_id == "sub-restore-kill__berg-agents"
     assert conversation is sentinel

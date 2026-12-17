@@ -1,4 +1,5 @@
-# Berg Agents is a sophisticated multi-agent system built with a modular, extensible architecture. The system follows a harness-based execution model with multiple specialized agents working together.
+# Berg Agents is a sophisticated multi-agent system built with a modular, extensible architecture.
+# The system follows a harness-based execution model with multiple specialized agents working together.
 #
 # Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
 #
@@ -32,6 +33,7 @@ import json
 
 import pytest
 
+from pydantic_ai.tools import ToolApproved
 from pydantic_core import ValidationError
 
 # ruff: ignore[import-private-name] - the body normaliser is the unit under test
@@ -87,7 +89,7 @@ def test_an_answered_approval_reaches_the_resume() -> None:
     deferred = BergVercelAIAdapter.deferred_tool_results_from(run_input)
     assert deferred is not None
     approved = deferred.approvals["call-1"]
-    assert type(approved).__name__ == "ToolApproved"
+    assert isinstance(approved, ToolApproved)
     assert approved.override_args == {
         "path": "feat_dev/spec.md",
         "content": "hello"}
@@ -110,9 +112,10 @@ def test_the_dynamic_spelling_parses_too() -> None:
     )
     deferred = BergVercelAIAdapter.deferred_tool_results_from(run_input)
     assert deferred is not None
-    assert (
-        deferred.approvals["call-1"].override_args["path"] == "feat_dev/spec.md"
-    )
+    dynamic = deferred.approvals["call-1"]
+    assert isinstance(dynamic, ToolApproved)
+    assert dynamic.override_args is not None
+    assert dynamic.override_args["path"] == "feat_dev/spec.md"
 
 
 def test_raw_input_is_what_had_to_go() -> None:

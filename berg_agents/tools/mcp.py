@@ -59,7 +59,6 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 import contextlib
 from dataclasses import dataclass, field
 import json
-import logging
 import queue
 import re
 import subprocess
@@ -70,6 +69,7 @@ from urllib import error as urllib_error
 from urllib import request as urllib_request
 
 from berg_agents.tools.tool_spec import ToolParam, ToolSpec
+from loguru import logger
 
 # ---------------------------------------------------------------------------
 # Naming convention (must match config/mcp.py byte-for-byte)
@@ -229,8 +229,6 @@ class StdioMcpTransport:
         :data:`os.environ`.
     :var timeout_s: How long to wait for a single response before
         raising :class:`McpError`.
-    :var logger: Optional logger for stderr noise; defaults to a
-        module-level logger with level ``WARNING``.
 
     Stderr is read on a background daemon thread so the subprocess
     never blocks on a full pipe.
@@ -239,9 +237,6 @@ class StdioMcpTransport:
     command: Sequence[str]
     env: Mapping[str, str] | None = None
     timeout_s: float = 30.0
-    logger: logging.Logger = field(
-        default_factory=lambda: logging.getLogger("berg_agents.core.mcp.stdio")
-    )
 
     _proc: subprocess.Popen[bytes] | None = field(init=False, default=None)
     _lock: threading.Lock = field(init=False, default_factory=threading.Lock)
@@ -275,17 +270,21 @@ class StdioMcpTransport:
         self._stderr_thread.start()
 
     def _drain_stderr(self) -> None:
-        """Read stderr forever, logging each line at DEBUG."""
+        """Read stderr forever, logging each line at WARNING."""
         if self._proc is None or self._proc.stderr is None:
             return
-        try:
-            for raw in iter(self._proc.stderr.readline, b""):
-                line = raw.decode(encoding="utf-8", errors="replace").rstrip()
-                if not line:
-                    continue
-                self.logger.warning("mcp stderr: %s", line)
-        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - drainer never raises
-            self.logger.debug("mcp stderr drainer exited: %s", exc)
+        cmd_name = self.command[0] if self.command else "unknown"
+        with logger.contextualize(transport="mcp.stdio", command=cmd_name):
+            try:
+                for raw in iter(self._proc.stderr.readline, b""):
+                    line = raw.decode(
+                        encoding="utf-8", errors="replace"
+                    ).rstrip()
+                    if not line:
+                        continue
+                    logger.warning("mcp stderr: {}", line)
+            except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - drainer never raises
+                logger.debug("mcp stderr drainer exited: {}", exc)
 
     def request(
         self, method: str, params: Mapping[str, Any] | None
@@ -385,7 +384,7 @@ class StdioMcpTransport:
                     proc.kill()
                     proc.wait(timeout=2.0)
         except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception]
-            self.logger.debug("error closing stdio transport: %s", exc)
+            logger.debug("error closing stdio transport: {}", exc)
 
 
 # ---------------------------------------------------------------------------
@@ -534,9 +533,7 @@ class HttpMcpTransport:
                         data_lines.append(line[len("data:") :].lstrip())
         except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception]
             if not self._closed:
-                logging.getLogger("berg_agents.core.mcp.http").debug(
-                    "SSE listen thread exited: %s", exc
-                )
+                logger.debug("SSE listen thread exited: {}", exc)
 
     def _handle_sse_event(self, event_type: str, data: str) -> None:
         """Parse one SSE ``data:`` payload and route it to a request."""
@@ -839,11 +836,10 @@ def close_all(clients: Iterable[McpClient]) -> None:
 
     :param clients: Any iterable of clients (closed in iteration order).
     """
-    logger = logging.getLogger("berg_agents.core.mcp")
     for client in clients:
         with contextlib.suppress(Exception):  # ruff: ignore[catch-exception-or-base-exception]
             client.close()
-        logger.debug("closed MCP client %s", getattr(client, "config", None))
+        logger.debug("closed MCP client {}", getattr(client, "config", None))
 
 
 # ---------------------------------------------------------------------------

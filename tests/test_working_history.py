@@ -29,12 +29,14 @@ tests pin the two-track contract:
 from __future__ import annotations
 
 import asyncio
+
 from collections.abc import Iterable
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+
 from pydantic_ai.conversation_store import ConversationEntry, ConversationRecord
 from pydantic_ai.messages import (
     ModelMessagesTypeAdapter,
@@ -45,8 +47,9 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.usage import RunUsage
 
-from berg_agents.durable_management import conversation_store, transcripts
+from berg_agents.durable_management import conversation_store
 from berg_agents.durable_management import projects as projects_module
+from berg_agents.durable_management import transcripts
 from berg_agents.durable_management.conversation_store import (
     SessionStore,
     SessionSummary,
@@ -57,6 +60,7 @@ from berg_agents.durable_management.working_history import (
     load,
 )
 from berg_agents.ui import live_run
+
 
 SID = "probe-working-history__berg-agents"
 

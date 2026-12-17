@@ -29,15 +29,13 @@ it rather than by reading:
 from __future__ import annotations
 
 from dataclasses import dataclass
-import logging
 from pathlib import Path
 from typing import Any, Literal
 
 from berg_agents.coordination.bus import BergMessageBus
+from loguru import logger
 from pydantic_ai.toolsets import CombinedToolset
 from subagents_pydantic_ai import DynamicAgentRegistry, SubAgentCapability
-
-logger = logging.getLogger(__name__)
 
 #: Tools that release work, and so pause for the user. Reads and
 #: management (``check_task``, ``list_active_tasks``, ``wait_tasks``)
@@ -82,7 +80,7 @@ def berg_model_ids() -> list[str]:
             for m in list_models(get_settings().model_dump())
         ]
     except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - advisory
-        logger.info("coordination model list unavailable: %s", exc)
+        logger.info("coordination model list unavailable: {}", exc)
         return []
 
 
@@ -101,7 +99,7 @@ def berg_default_model() -> str:
 
         return str(declared_default_model(get_settings().model_dump()) or "")
     except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - advisory
-        logger.info("coordination default model unavailable: %s", exc)
+        logger.info("coordination default model unavailable: {}", exc)
         return ""
 
 
@@ -324,7 +322,7 @@ def _peer_recorder(agent_name: str) -> list[Any]:
 
         recording = step_store.persistence_capability(agent_name)
     except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a peer outlives its recorder
-        logger.info("peer recorder unavailable: %s", exc)
+        logger.info("peer recorder unavailable: {}", exc)
         return []
     return [recording] if recording is not None else []
 
@@ -455,7 +453,7 @@ def registry_roster() -> list[str]:
             if info.get("name") and info.get("name") != "orchestrator"
         ]
     except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - advisory
-        logger.info("coordination roster unavailable: %s", exc)
+        logger.info("coordination roster unavailable: {}", exc)
         return []
 
 

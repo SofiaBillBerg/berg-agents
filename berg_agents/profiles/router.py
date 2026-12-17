@@ -4,7 +4,6 @@
 # Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
 #
 # This program is free software: you can redistribute it and/or modify
-#
 # it under the terms of the GNU Affero General Public License as
 # published by the Free Software Foundation, either version 3 of the
 # License, or (at your option) any later version.
@@ -25,12 +24,9 @@ the model and provider information.
 
 from __future__ import annotations
 
-import logging
 from typing import Any
 
 from berg_agents.config.paths import project_root, resolve_config_dir
-
-log = logging.getLogger(__name__)
 
 #: Default location of the user-editable profiles .berg-agents, resolved from the
 #: package root so it works regardless of the process working directory.

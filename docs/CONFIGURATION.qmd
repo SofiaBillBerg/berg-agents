@@ -6,67 +6,92 @@ format: html
 
 # Configuration
 
-BergAgents is **provider-centric**: every model id belongs to a provider block, and the provider block carries its own `baseURL`, `apiKey`, timeout and transport flags.
-There is no global provider switch.
-Selecting `qwen3.5:9b` resolves the `ollama` block; selecting `gpt-4o` resolves the `openai` block.
-Code: `berg_agents/providers/registry.py` (`resolve_model`, `load_providers`).
+BergAgents is **provider-centric**: every model id belongs to a provider block, and the provider
+block carries its own `baseURL`, `apiKey`, timeout, limits and prices. There is no global provider
+switch. Selecting `qwen3.5:9b` resolves the `ollama` block; selecting `gpt-4o` resolves the `openai`
+block. Code: `berg_agents/providers/registry.py` (`resolve_model`, `load_providers`,
+`declared_default_model`).
 
-All state --- settings, plugin settings, sessions, runs, memory --- lives under one directory resolved by one function.
-Code: `berg_agents/config/paths.py::resolve_config_dir`.
+All state — settings, plugin settings, sessions, runs, plans, memory — lives under directories
+resolved by one module. Code: `berg_agents/config/paths.py` (`resolve_config_dir`,
+`resolve_data_dir`, `global_config_dir`, `project_dir`).
 
 ## 1. Config directory resolution
 
-First match wins:
+First match wins (`config/paths.py::resolve_config_dir`):
 
-1. `BERG_AGENTS_CONFIG_DIR` --- explicit override, always wins.
-2. `{project-root}/.berg-config` --- preferred when present.
-3. `{project-root}/.berg-agents` --- accepted for compatibility.
-4. `~/.berg-agents` --- global fallback.
+1. `BERG_AGENTS_CONFIG_DIR` — explicit override, always wins.
+2. An existing `{project-root}/.berg-agents` directory.
+3. An existing `{project-root}/.berg-config` directory.
+4. `~/.berg-agents` — the global directory.
 
-Helpers: `config_file(name)` gives `{config}/{name}`; `plugin_config_dir(plugin_id)` gives `{config}/.{slug}` (for example `{config}/.mcp_github/config.yaml`).
+With no root named, the answer is the **global** directory, not whichever project this process
+happens to sit in: a project's own `.berg-agents/` must not win by merely existing, or sessions and
+plans get copied inside each repo and hidden from every other project. A caller that wants the
+project's config names its root.
 
-What lives there on this checkout (`.berg-agents/`): `bergagents.jsonc`, `profiles.yaml`, `mcp.json`, `active_session`, `chat_sessions.db`, `runs.db`, `plugins/`, `projects/` (per-project state, plans under `projects/<id>/todos/`), `.shared_todo/` (leftover user data from when the plan store was a plugin; nothing reads it), `memory/` (`MEMORY.md` plus topic files).
+Helpers: `config_file(name)` gives `{config}/{name}`; `plugin_config_dir(plugin_id)` gives
+`{config}/.{slug}/config.yaml` (for example `{config}/.mcp_github/config.yaml`);
+`resolve_data_dir(subdir, root)` puts one concern's data at
+`~/.berg-agents/projects/<project-id>/<subdir>` when a root is named and
+`~/.berg-agents/<subdir>` when it is not. The working directory is never consulted.
 
-Rules: never hardcode a config dir name elsewhere --- call the resolver.
-Never split state across two dir names.
+What lives under the global dir on this checkout: `bergagents.jsonc`, `profiles.yaml`, `mcp.json`,
+`authored/` (runtime-authored capabilities), `agents/` (your own agent specs — a YAML file here is a
+roster entry the web UI lists), `projects/<project-id>/` (each project's `todos/`, `transcripts/`,
+`peers/`, `selection.json`), `plugins/`, `memory/MEMORY.md`.
+
+Rules: never hardcode a config dir name elsewhere — call the resolver. Never write where a process
+happened to start.
 
 ## 2. Layer precedence
 
-`berg_agents/config/settings.py` (`Settings`, pydantic-settings, `BERG_AGENT_` prefix).
-Sources are consulted in order, first match wins:
+`berg_agents/config/settings.py` (`Settings`, pydantic-settings, `BERG_AGENT_` prefix). Sources are
+consulted in order, first match wins:
 
 1. Init values passed to `Settings(...)` in code (rarely needed).
 2. Environment variables (`BERG_AGENT_*`).
 3. `.env` at the project root.
-4. `bergagents.jsonc` (JSONC: comments and trailing commas allowed; `.json` / `.yaml` / `.yml` variants also read).
+4. `bergagents.jsonc` (JSONC: comments and trailing commas allowed; a `.yaml` variant is also read).
 
 Environment beats `.env`, which beats the config file.
 
 ### `${env:VAR}` substitution
 
-Config strings may embed `${env:VAR_NAME}` or `${VAR}`.
-They expand against the merged `.env` plus process environment (process wins).
-A value that is exactly one placeholder for an unset variable is dropped so the field default applies --- it never persists as an empty string.
-Never write a secret inline; write the placeholder and put the value in `.env` (git-ignored).
+Config strings may embed `${env:VAR_NAME}` or `${VAR}`. They expand against the merged `.env` plus
+process environment (process wins). A value that is exactly one placeholder for an unset variable is
+dropped so the field default applies — it never persists as an empty string. Never write a secret
+inline; write the placeholder and put the value in `.env` (git-ignored).
 
 ## 3. Typed settings fields
 
-Defaults live on the model so the app boots with zero config.
-The main fields (environment name in brackets):
+Defaults live on the model so the app boots with zero config. The main fields (environment name in
+brackets):
 
-- `backend` [`BERG_AGENT_BACKEND`], default `"berg"` --- the framework-free `BergLoop`.
-- `provider` [`BERG_AGENT_PROVIDER`], default `"ollama"`.
+- `default_model` (`BERG_AGENT_DEFAULT_MODEL`, mirrored from `defaultModel` in the JSONC) — the
+  startup model.
 - `max_tokens` (6000), `stream` (true), `temperature` (0.7).
-- `auth_token`, `log_level` (`INFO`), `max_execution_time` (5000), `max_iterations` (50).
-- `root_dir` (`.`) --- the workspace root file tools are bound to.
-- `system_prompt` --- default coding-agent prompt; `profiles.yaml` appends per-model suffixes.
-- `verbose` (true), `checkpoint_dir` (`~/.berg_agents/checkpoints/`), `stream_enabled` (true --- false makes the stream endpoint return 501).
-- `mcp_servers` [`BERG_AGENT_MCP_SERVERS`] --- path to the MCP JSON file.
-- `ollama_*` / `openai_*` --- legacy flat connection keys; the `providers` block below is preferred.
-- JSON-encoded arrays: `BERG_AGENT_SKILLS`, `BERG_AGENT_PLUGINS`, `BERG_AGENT_WEB_SEARCH_BACKENDS`, `BERG_AGENT_MEMORY`, `BERG_AGENT_SUMMARIZATION_TRIGGER`, `BERG_AGENT_SUMMARIZATION_KEEP`.
+- `log_level` (`INFO`), `max_execution_time` (5000), `max_iterations` (50).
+- `root_dir` — the workspace root file tools are bound to; `BERG_AGENT_ROOT_DIR` overrides it.
+- `system_prompt` — the base prompt; a profile's own instructions replace it per agent.
+- `mcp_servers` (`BERG_AGENT_MCP_SERVERS`) — path to the MCP JSON file.
+- `skills` (`BERG_AGENT_SKILLS`) — JSON array of skill directories, or `[path, label]` pairs.
+- `disabled_skills` (`BERG_AGENT_DISABLED_SKILLS`) — skill names to withhold, named as the catalog
+  names them.
+- `web_search_backends` (`BERG_AGENT_WEB_SEARCH_BACKENDS`) — ordered backend list.
+- `memory` (`BERG_AGENT_MEMORY`) — AGENTS.md-style files always loaded into shared context.
+- `runaway_tool_call_limit` (30) and `run_max_duration_minutes` (30) — the two guards' limits.
+- JSON-encoded passthrough blocks: `harness`, `model_routing`, `hitl_rules`, `agents`, `plugins`.
 
-Unknown `BERG_AGENT_*` keys pass through as extra fields (`extra="allow"`);
-they never fail startup.
+Unknown `BERG_AGENT_*` keys pass through as extra fields (`extra="allow"`); they never fail startup.
+The blocks below (`permissions`, `context_window`, `caching`, `defer_toolsets`,
+`defer_capabilities`, `checkpoints`) are exactly such extras: read through
+`get_settings().model_dump()`, not declared as fields.
+
+### Inert settings
+
+`stream_enabled` and `auth_token` are declared on `Settings` and read by nothing. Setting them
+changes nothing. They are a known code defect, not a feature.
 
 ## 4. The `providers` block (preferred)
 
@@ -77,17 +102,16 @@ they never fail startup.
       "npm": "@ai-sdk/openai-compatible",
       "options": {
         "baseURL": "http://localhost:11434/v1",
-        "apiKey": "",
-        "timeout": 120000
+        "timeout": 120000,
+        "apiKey": "${env:BERG_AGENT_OLLAMA_API_KEY}"
       },
-      "models": { "qwen3.5:9b": {}, "gpt-oss:20b": {} }
-    },
-    "openai": {
-      "options": {
-        "baseURL": "https://api.openai.com/v1",
-        "apiKey": "${env:OPENAI_API_KEY}"
-      },
-      "models": { "gpt-4o": {}, "gpt-4o-mini": {} }
+      "models": {
+        "qwen3.5:9b": {
+          "name": "qwen3.5:9b",
+          "limit": { "context": 128000, "output": 120000 },
+          "options": { "input_price": 0, "output_price": 0 }
+        }
+      }
     }
   },
   "defaultModel": "qwen3.5:9b"
@@ -96,52 +120,155 @@ they never fail startup.
 
 Resolution rules (`registry.py`):
 
-- `options` map onto constructor kwargs: `baseURL` becomes `base_url`, `apiKey` becomes `api_key` (`api_key` defaults to `""`).
+- `options` map onto constructor kwargs: `baseURL` becomes `base_url`, `apiKey` becomes `api_key`
+  (`api_key` defaults to `""`). An empty `base_url` is left empty on purpose: the model builder
+  raises on it, so a missing `${env:VAR}` surfaces at the run that needs it instead of quietly
+  reaching a paid default.
 - Per-model `options` override the provider-level ones.
-- With no id, the first declared model is the default; `defaultModel` pins startup explicitly.
+- `limit.context` is the model's context window — the number compaction and the gauge resolve
+  against. `limit.output` is its output ceiling; it is read faithfully but not consumed by
+  compaction.
+- `input_price` / `output_price` are manual unit prices in USD **per token** — the unit
+  `BergCostTracking._price_for` multiplies the token count by, and the unit the genai-prices
+  fallback returns for `Usage(input_tokens=1)`. A $0.50 per-million-token model is therefore
+  `0.0000005`. Both zero is a real, free price. When either is absent, genai-prices is queried by
+  configured provider, then configured URL, then model id.
+- With no id requested, the shared default rule answers (`declared_default_model` →
+  `resolve_default_model`); only when nothing is configured at all does file order decide, after a
+  warning.
 - Unknown ids raise `KeyError` listing the known models.
+- Both a bare declared id (`qwen3.5:9b`) and a config-qualified `provider:model` id are accepted.
+  A bare match wins; the first colon separates a provider only when that provider is configured and
+  declares the remainder exactly — an id whose colons are its own (`hf.co/IsValorum/Qwen3.8-…`) is
+  never split.
 - `npm` is informational (which JS SDK package speaks to the endpoint).
-  `"api": "anthropic-messages"` switches a block to native Anthropic wire format instead of appending `/chat/completions`.
 
-Any OpenAI-compatible endpoint (Unsloth, OmniRoute, a local GGUF server) is added the same way: a new block, zero code changes.
+Any OpenAI-compatible endpoint (Unsloth, OmniRoute, a local GGUF server) is added the same way: a
+new block, zero code changes.
 
-## 5. Harness, routing, HITL, agents
+## 5. The `permissions` block
+
+The one permission engine. Read by `berg_agents/config/permissions.py` (`compile_ruleset`) and
+delivered to every agent by `berg_agents/agents/console_gate.py` (`berg_console_capability`).
+
+```jsonc
+{
+  "permissions": {
+    "mode": "auto",
+    "allow_commands": ["ls", "pwd", "cat", "head", "tail", "grep", "rg", "find", "wc", "git status", "git diff", "git log", "git show"],
+    "ask_commands": ["rm", "mv", "echo", "chmod", "chown", "dd", "mkfs", "curl", "wget", "ssh", "pip", "uv ", "npm", "bun", "python -c"],
+    "deny_commands": ["rm -rf /", "rm -rf $HOME", "mkfs.", "git push", "git reset", "git clean", "git checkout", "sudo", "rm -rf", "git commit", "del", "reboot", "shutdown"]
+  }
+}
+```
+
+- `mode` — `full` (allow), `auto` (default: a trailing ask-everything rule over write, edit and
+  execute) or `read-only` (the backend's `READONLY_RULESET`). An absent or unknown value is
+  `auto`.
+- The lists are matched **anywhere** in the command, as `**entry**` glob patterns with the entry's
+  glob metacharacters escaped. "git status" matches "git status --short" and
+  "/usr/bin/git status"; a trailing space is meaningful, so "uv " matches "uv pip install" but not
+  "uvx".
+- Rule order is the policy: deny commands, then the backend preset's dangerous-command denials, then
+  ask commands, then allow commands. The checker takes the first match, so a broad allow cannot
+  override a deny.
+- **deny** refuses inside the tool and hides the tool from the schema. **ask** parks the call on
+  the approval card. **allow** runs.
+- A profile with `read_only=True` (the planner, the guardian, the orchestrator) always compiles
+  read-only, whatever the block says.
+- File writes (`write_file`, `edit_file`, `hashline_edit`) always ask in `auto` mode.
+
+`berg_agents/config/permissions.py` also exports `guard_projection`, which rewrites every ask rule
+to allow for the toolset's synchronous guard — an approved call could never execute under the policy
+ruleset itself, because that guard refuses every ask outright.
+
+## 6. Context window and compaction
+
+```jsonc
+{
+  "context_window": {
+    "fallback": 100000,
+    "fraction": 0.8,
+    "keep_fraction": 0.5
+  }
+}
+```
+
+The fallback used when a model's own window cannot be resolved — a local endpoint the pricing
+registry does not know. It drives the header gauge and the `CompactionThreshold` fraction;
+`fraction` sets that trigger (0.8 by default) and `keep_fraction` the retained tail's share of the
+target (0.5, floored at 256 tokens). A model
+that declares `limit.context` always wins for its own requests. With neither, the harness's own
+conservative default (200 000) applies and the gauge reports `resolved: false`.
+
+The compaction trigger fraction is `0.8` of that window; `CompactOnRequest` is bounded by
+`min_tokens=20_000` and `max_per_run=2`. Neither number is configurable today.
+
+## 7. Deferral, caching, checkpoints
+
+```jsonc
+{
+  "defer_capabilities": { "web_tools": true },
+  "defer_toolsets": false,
+  "caching": { "retention": "1h" },
+  "checkpoints": { "enabled": false, "frequency": "every_tool", "max_checkpoints": 20 }
+}
+```
+
+- `defer_capabilities.web_tools` — the only key in that block that is wired: whether the web bundle
+  rides every request or loads on demand. Absent means it rides, because the model must LOAD a bundle
+  and a tool-shaped bundle name pointed it at calling one instead.
+- `defer_toolsets` — whether the plan and shared-context toolsets collapse to one catalog line.
+  Absent means `false` (always available), because the plan store is what makes berg berg.
+  `defer_capabilities.plan_tools` and `defer_capabilities.shared_context` are defined in code and
+  **not** wired: `_assemble` uses `defer_toolsets` for both.
+- `caching.retention` — `'5m'`, `'1h'`, … for a conversation that continues after long gaps. Prompt
+  caching is otherwise always on.
+- `checkpoints` — **off unless enabled**. `every_tool` writes a full message-history snapshot into
+  Postgres after every tool call of every turn, so it is a cost the user opts into. The store is
+  `PostgresCheckpointStore` (`berg_agents/durable_management/checkpoints.py`) over the same pool. The
+  rewind tools themselves (`save_checkpoint`, `list_checkpoints`, `rewind_to`) come from the
+  library's `CheckpointToolset`, which berg does not attach — an auto-saved checkpoint with no tool
+  to name one is a snapshot nothing can ask for yet.
+
+## 8. Harness, routing, HITL, agents
 
 ```jsonc
 {
   "harness": { "enable_learning": true, "enable_hitl": true },
   "model_routing": {
     "models": {
-      "trivial":   { "models": ["qwen3.5:9b"], "max_tokens": 6000 },
-      "standard":  { "models": ["gpt-oss:20b"], "max_tokens": 8192 },
-      "complex":   { "models": ["gpt-oss:20b"], "max_tokens": 8192 },
-      "critical":  { "models": ["gpt-4o"],     "max_tokens": 128000 }
+      "trivial":  { "models": ["ollama:lfm2.5:8b"], "max_tokens": 6000 },
+      "standard": { "models": ["ollama:bonsai-2:9b"], "max_tokens": 8192 },
+      "complex":  { "models": ["ollama:qwen3.5:9b"], "max_tokens": 8192 },
+      "critical": { "models": ["logfare:deepseek-v3.2"], "max_tokens": 128000 }
     }
   },
   "hitl_rules": {
-    "auto_execute": ["read_file", "list_directory", "grep"],
-    "notify_after": ["edit_file", "new_file", "generate_test"],
+    "auto_execute": ["read_file", "ls", "grep"],
+    "notify_after": ["edit_file", "new_file"],
     "ask_before":   ["delete_file", "execute_command", "refactor"],
     "human_leads":  ["security_change", "production_deploy", "data_migration"]
   },
   "plugins": ["./berg_plugins/my-plugin/"],
   "agents": {
     "guardian":       { "preferred_complexity": "standard" },
-    "planner":        { "preferred_complexity": "complex" },
-    "implementation": { "preferred_complexity": "standard" },
-    "curator":        { "preferred_complexity": "trivial" },
-    "learning":       { "preferred_complexity": "standard" }
+    "implementation": { "preferred_complexity": "standard" }
   }
 }
 ```
 
-One model list per complexity level (single axis).
-Each tool's `risk_class` (`low`/`high` in `factory.py`) decides whether it pauses for approval; `hitl_rules` names which families fall where.
+One model list per complexity level (`berg_agents/providers/tiers.py`, `model_for_complexity` /
+`model_from_pool`). `agents.<name>.preferred_complexity` is the agent's default tier; an explicit
+`complexity` at a build call wins over it. `hitl_rules` overrides the Guardian's task-type gate
+lists (`auto_execute` / `notify_after` / `ask_before` / `human_leads` in
+`berg_agents/agents/guardian.py`); those govern **task** gating, not tool gating — tool gating is
+the `permissions` block in §5.
 
-## 6. Profiles (`profiles.yaml`)
+## 9. Profiles (`profiles.yaml`)
 
-Per-provider or per-`provider:model` prompt suffixes and tool visibility.
-Code: `berg_agents/profiles/router.py`.
+Per-provider or per-`provider:model` prompt suffixes and tool visibility. Code:
+`berg_agents/profiles/router.py`.
 
 ```yaml
 "ollama":
@@ -149,65 +276,74 @@ Code: `berg_agents/profiles/router.py`.
   excluded_tools: []
 ```
 
-- Keys match the bare provider (`ollama`), exact pairs (`ollama:qwen3.5:9b`), and wire aliases (`openai`, `openai:<model>`).
-- `excluded_tools` supports globs: `mcp_*` hides every MCP tool for that provider, `mcp_memory__*` hides one server.
-- A missing or broken profiles file degrades to `{}` --- nothing hidden, never fatal.
+- Keys match the bare provider (`ollama`), exact pairs (`ollama:qwen3.5:9b`), and wire aliases.
+- `excluded_tools` supports globs: `mcp_*` hides every MCP tool for that provider, `mcp_memory__*`
+  hides one server.
+- A missing or broken profiles file degrades to `{}` — nothing hidden, never fatal.
 
-## 7. MCP servers (`mcp.json`)
+## 10. MCP servers (`mcp.json`)
 
-Path from `BERG_AGENT_MCP_SERVERS` (default `{config}/mcp.json`).
-A JSON list; each entry is `http` or `stdio`:
+Path from `BERG_AGENT_MCP_SERVERS` (default `{config}/mcp.json`). Each entry is `http` (remote) or
+`stdio` (local, `command` + `environment`):
 
 ```json
 [
-  { "type": "http", "url": "https://docs.example.com/mcp", "name": "docs" },
+  { "type": "remote", "url": "https://docs.example.com/mcp", "name": "docs" },
   {
-    "type": "stdio",
-    "command": "npx",
-    "args": ["-y", "@modelcontextprotocol/server-github"],
+    "type": "local",
+    "command": ["npx", "-y", "@modelcontextprotocol/server-github"],
     "name": "github",
-    "env": { "GITHUB_PERSONAL_ACCESS_TOKEN": "${env:GITHUB_PERSONAL_ACCESS_TOKEN}" }
+    "environment": { "GITHUB_PERSONAL_ACCESS_TOKEN": "${env:GITHUB_PERSONAL_ACCESS_TOKEN}" }
   }
 ]
 ```
 
-- Secrets only as `${env:VAR}` --- never inline.
-- Sensitive servers (`github`, `memory` by convention) pause for approval; read-only ones (`context7`, `docs`, `reference`) run without interruption.
-- `"enabled": false` is the startup kill-switch.
-  After startup, runtime state (Plugins tab toggles, applied per turn) is authoritative.
-- Servers appear as `berg-plugin-mcp-*` in `GET /api/plugins` with transport and approval flags, so the UI and the chat path agree.
+- Secrets only as `${env:VAR}` — never inline.
+- Sensitive servers (`github`, `memory` by convention) pause for approval; read-only ones
+  (`context7`, `docs`, `reference`) run without interruption.
+- `"enabled": false` is the startup kill-switch. After startup, runtime state (Plugins tab toggles,
+  applied per turn) is authoritative.
+- Servers appear as `berg-plugin-mcp-*` in `GET /api/plugins` with transport and approval flags, so
+  the UI and the chat path agree.
+- Calling an MCP tool **without** an agent run is deny-by-default
+  (`_allowed_mcp_call` in `berg_agents/ui/route_handlers/tools.py`): `AUTONOMOUS_MCP_SERVERS`
+  (`codegraph`, `context7`, `memory`, `mempalace-light`) may be called in full, `github` only through
+  its named read-only tools (`GITHUB_READ_TOOLS`), and nothing else. On this checkout all of those
+  servers are enabled in `.berg-agents/mcp.json`.
 
-## 8. Web search backends
+## 11. Web search backends
 
-`BERG_AGENT_WEB_SEARCH_BACKENDS` (default `["ollama", "duckduckgo", "direct"]`).
-Code: `berg_agents/capabilities/web_backends.py`.
+`BERG_AGENT_WEB_SEARCH_BACKENDS` (`berg_agents/capabilities/web_backends.py`). Unset means
+`["duckduckgo", "direct"]`.
 
-  | Backend      | Key              | Search | Fetch |
-  | ------------ | ---------------- | ------ | ----- |
-  | `ollama`     | `OLLAMA_API_KEY` | yes    | yes   |
-  | `duckduckgo` | none             | yes    | no    |
-  | `direct`     | none             | no     | yes   |
+| Backend      | Key   | Search | Fetch |
+| ------------ | ----- | ------ | ----- |
+| `duckduckgo` | none  | yes    | no    |
+| `direct`     | none  | no     | yes   |
 
-Backends are tried in order; unknown names warn and are skipped.
-Without `OLLAMA_API_KEY` the Ollama index is skipped and search falls through --- the web stack never fails hard because one backend is missing.
+Backends are tried in order until one returns content, and each capability uses only the backends
+supporting its own operation. Unknown names warn and are skipped. The registry is data, not branches
+— adding a provider is adding one `WebBackend` record.
 
-## 9. Skills and plugins
+## 12. Skills and plugins
 
-- `BERG_AGENT_SKILLS` --- JSON array of `SKILL.md` directories (or `[path, label]` pairs).
-  Skills load as deferred toolsets through the harness `Skills` capability.
-- `BERG_AGENT_DISABLED_SKILLS` --- JSON array of skill names to withhold from the model,
-  named as the catalog names them (`lat-md`, not `skill-lat-md`).
-- `BERG_AGENT_PLUGINS` --- JSON array of plugin package paths (for example `["./berg_plugins/my-plugin/"]`).
-- Per-plugin settings resolve to `{config}/.{slug}/config.yaml`, loaded with manifest schema defaults; invalid config degrades to defaults and never fails discovery.
-  Adapter identity fields persist with `persist=True` so they survive restarts.
-  A plugin that declares no `settings_schema` reads none.
+- `BERG_AGENT_SKILLS` — JSON array of `SKILL.md` directories (or `[path, label]` pairs). Skills load
+  as deferred toolsets through the harness `Skills` capability.
+- `BERG_AGENT_DISABLED_SKILLS` — skill names to withhold from the model, named as the catalog names
+  them (`lat-md`, not `skill-lat-md`).
+- `BERG_AGENT_PLUGINS` — JSON array of plugin package paths.
+- Per-plugin settings resolve to `{config}/.{slug}/config.yaml`, loaded with manifest schema
+  defaults; invalid config degrades to defaults and never fails discovery. Adapter identity fields
+  persist with `persist=True` so they survive restarts. A plugin that declares no `settings_schema`
+  reads none.
 
-## 10. Verify
+## 13. Verify
 
 1. Start the server: `python -m berg_agents --web --port 8001`.
-2. `GET /api/tools` --- workspace plus memory tools with risk classes.
-3. `GET /api/plugins` --- the plugins this checkout has installed (skill and MCP adapters among them, when configured).
-4. `GET /api/plans` --- the project's plan directory and the Todos panel's `surface` block.
-5. `GET /api/context` --- the resolved config dir, providers, and profiles as the app sees them.
+2. `GET /api/tools` — the workspace tools plus the harness entry points.
+3. `GET /api/plugins` — the plugins this checkout has installed (skill and MCP adapters among them,
+   when configured).
+4. `GET /api/plans` — the project's plan directory and the Todos panel's `surface` block.
+5. `GET /api/context` — the resolved config dir, providers, and profiles as the app sees them.
 
 Keep `.env` beside `bergagents.jsonc`, out of version control.

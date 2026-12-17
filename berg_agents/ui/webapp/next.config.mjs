@@ -5,7 +5,6 @@
  * Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
  *
  * This program is free software: you can redistribute it and/or modify
- *
  * it under the terms of the GNU Affero General Public License as
  * published by the Free Software Foundation, either version 3 of the
  * License, or (at your option) any later version.
@@ -21,20 +20,7 @@
 
 /** @type {import('next').NextConfig} */
 
-// `withWorkflow` enables the "use workflow" and "use step" directives, which is
-// what lets the orchestrator run as a durable agent inside this app.
-
-// It MUST be imported AFTER ./workflow-data-dir.mjs, because that module sets
-// `WORKFLOW_LOCAL_DATA_DIR` and the Workflow plugin only applies its own default
-// (`.next/workflow-data`, inside the webapp) when the variable is UNSET. A
-// static `import` of withWorkflow above the assignment would be evaluated
-// first — ES module imports are hoisted — and the plugin's default would win,
-// which is exactly the bug this fixes. The dynamic import makes the order
-// explicit rather than relying on hoisting rules.
 import { resolve } from "node:path";
-//await import("./workflow-data-dir.mjs");
-//
-//const { withWorkflow } = await import("workflow/next");
 
 // Bundle analyzer for Phase 2 performance monitoring
 // Enable with: ANALYZE=true bun run build
@@ -46,9 +32,9 @@ const withBundleAnalyzer =
     : (config) => config;
 
 const nextConfig = {
-  // A Next server, not a static export. The orchestrator is a
-  // `WorkflowAgent`, and the Workflow runtime starts and resumes runs from
-  // server routes — which a static export cannot host.
+  // A Next server, not a static export: berg's agent turns are owned by the
+  // Python backend, and the UI is served by its own server, so nothing here
+  // needs a static export.
   //
   // ONE FRONT DOOR. The UI is served by Next, but berg's API, sessions,
   // agents, etc. routes all live in the Python backend. Rather than

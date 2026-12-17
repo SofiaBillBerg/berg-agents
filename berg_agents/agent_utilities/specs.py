@@ -34,7 +34,7 @@ The model is resolved through berg's own provider registry (never a
 ``provider:model`` string pydantic-ai would have to guess), and the agent
 keeps every built-in capability - the workspace toolset, the todo-backed
 plan store, compaction, memory, HITL guards - because it is assembled by
-the same :func:`~berg_agents.agents.chat_agent.build_chat_agent` as the
+the same :func:`~berg_agents.agents.build.build_agent` as the
 default chat agent. One assembly path.
 
 Discovery is deliberately forgiving: a malformed spec is logged with its
@@ -45,11 +45,10 @@ stop the server (or the other agents) from coming up.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-import logging
 from pathlib import Path
 from typing import Any
 
-logger = logging.getLogger(__name__)
+from loguru import logger
 
 #: Subdirectory of the resolved config dir that holds agent specs.
 SPEC_DIR_NAME = "agents"
@@ -151,7 +150,7 @@ class SpecAgent:
         Thinking, an MCP server) are built by pydantic-ai's ``from_spec``
         and merged with berg's, rather than re-implemented here.
 
-        :param kwargs: Forwarded to ``build_chat_agent`` (root dir,
+        :param kwargs: Forwarded to ``build_agent`` (root dir,
             plugin tools, disabled sets, session id).
         :return: A configured ``Agent``.
         """
@@ -198,14 +197,14 @@ def _spec_from_file(path: Path) -> Any | None:
         return AgentSpec.from_file(path)
     except ImportError:  # pragma: no cover - older pydantic-ai
         logger.warning(
-            "Agent spec %s skipped: this pydantic-ai has no AgentSpec support",
+            "Agent spec {} skipped: this pydantic-ai has no AgentSpec support",
             path.name,
         )
         return None
     except Exception as exc:
         # A malformed spec is the file's fault, not the server's: skip it
         # with enough detail to fix, and keep every other agent.
-        logger.warning("Agent spec %s skipped: %s", path.name, exc)
+        logger.warning("Agent spec {} skipped: {}", path.name, exc)
         return None
 
 
@@ -227,7 +226,7 @@ def load_specs(directory: Path | None = None) -> list[SpecAgent]:
             continue
         name = (getattr(spec, "name", None) or path.stem).strip()
         if not name:
-            logger.warning("Agent spec %s skipped: no name", path.name)
+            logger.warning("Agent spec {} skipped: no name", path.name)
             continue
         description = str(getattr(spec, "description", "") or "").strip()
         instructions = getattr(spec, "instructions", None)
@@ -243,7 +242,7 @@ def load_specs(directory: Path | None = None) -> list[SpecAgent]:
                 resolve_model(str(model_id))
             except KeyError:
                 logger.warning(
-                    "Agent spec %s: model %r is not declared in any "
+                    "Agent spec {}: model {!r} is not declared in any "
                     "provider block; the default model will be used.",
                     path.name,
                     model_id,
@@ -285,12 +284,12 @@ def _spec_from_profile_entry(
         spec = AgentSpec.from_dict(spec_mapping)
     except Exception as exc:
         logger.warning(
-            "profile %r agent %r skipped: %s", profile_key, raw_name, exc
+            "profile {!r} agent {!r} skipped: {}", profile_key, raw_name, exc
         )
         return None
     name = (getattr(spec, "name", None) or raw_name or "").strip()
     if not name:
-        logger.warning("profile %r agent skipped: no name", profile_key)
+        logger.warning("profile {!r} agent skipped: no name", profile_key)
         return None
     model_id = getattr(spec, "model", None)
     if model_id:
@@ -300,7 +299,7 @@ def _spec_from_profile_entry(
             resolve_model(str(model_id))
         except KeyError:
             logger.warning(
-                "profile %r agent %r: model %r is not declared; "
+                "profile {!r} agent {!r}: model {!r} is not declared; "
                 "the default model will be used.",
                 profile_key,
                 name,
@@ -346,7 +345,7 @@ def load_profile_specs(profiles: Any | None = None) -> list[SpecAgent]:
 
             profiles = load_profiles_from_config_file()
         except Exception as exc:  # pragma: no cover - profiles optional
-            logger.warning("profiles.yaml unreadable: %s", exc)
+            logger.warning("profiles.yaml unreadable: {}", exc)
             return []
     if not isinstance(profiles, dict):
         return []
@@ -405,7 +404,7 @@ def register_spec_agents(harness: Any, directory: Path | None = None) -> int:
             try:
                 existing(spec_agent.name)
                 logger.info(
-                    "Agent spec %s skipped: %r is already registered",
+                    "Agent spec {} skipped: {!r} is already registered",
                     spec_agent.source.name,
                     spec_agent.name,
                 )
@@ -415,5 +414,5 @@ def register_spec_agents(harness: Any, directory: Path | None = None) -> int:
         harness.register_agent(spec_agent.name, spec_agent)
         registered += 1
     if registered:
-        logger.info("Registered %d agent spec(s)", registered)
+        logger.info("Registered {} agent spec(s)", registered)
     return registered

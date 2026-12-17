@@ -9,7 +9,6 @@ ignore_names:
   - "file_secret_settings"
 
   # --- pydantic config fields (runtime-used via env/.berg-agents files) ---
-  - "backend"
   - "max_tokens"
   - "stream"
   - "auth_token"
@@ -24,10 +23,6 @@ ignore_names:
   - "presets"
   - "skills"
   - "memory"
-  - "memory_backend"
-  - "memory_autosave"
-  - "summarization_trigger"
-  - "summarization_keep"
   - "todos_enabled"
 
   # --- dataclass field annotations ---

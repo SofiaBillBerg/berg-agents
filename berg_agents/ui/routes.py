@@ -4,7 +4,6 @@
 # Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
 #
 # This program is free software: you can redistribute it and/or modify
-#
 # it under the terms of the GNU Affero General Public License as
 # published by the Free Software Foundation, either version 3 of the
 # License, or (at your option) any later version.
@@ -26,7 +25,6 @@ for native Vercel AI SSE protocol - no manual event-loop / SSE translation neede
 
 from __future__ import annotations
 
-import logging
 from typing import Any
 
 from berg_agents.core.harness import Harness
@@ -49,8 +47,6 @@ from berg_agents.ui.route_handlers.tools import register_tool_routes
 from berg_agents.ui.sessions import SessionManager
 from fastapi import APIRouter
 
-logger = logging.getLogger(__name__)
-
 
 #: Give up on a chat stream after this many consecutive empty responses.
 def create_router(
@@ -66,7 +62,7 @@ def create_router(
     :param sessions: Session store (needed for model override in chat).
     :param providers: Configured provider/model pairs.
     :param web_port: The port the app will serve on, threaded from ``--port``.
-        Only the workflow queue needs it, so berg's port stays a launch
+        Only the A2A surface needs it, so berg's port stays a launch
         argument and never becomes a second source of truth.
     :return: Configured APIRouter.
     """

@@ -1,11 +1,14 @@
-# Berg Agents is a sophisticated multi-agent system built with a modular, extensible architecture. The system follows a harness-based execution model with multiple specialized agents working together.
+# Berg Agents is a sophisticated multi-agent system built with a modular, extensible architecture.
+# The system follows a harness-based execution model with multiple specialized agents working together.
 #
 # Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
 #
 # This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or (at your
-# option) any later version.
+# it under the terms of the GNU Affero General Public License as
+# published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
 # but WITHOUT ANY WARRANTY; without even the implied warranty of
 # MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 # GNU Affero General Public License for more details.
@@ -287,13 +290,9 @@ def test_the_exported_file_builds_an_agent(tmp_path: Path) -> None:
     # only builds what the file names, and so reads as an agent missing
     # half of berg.
     agent = build_module.build_agent("general", spec=spec)
+    root = getattr(agent, "_root_capability", None)
     carried = {
-        type(cap).__name__
-        for cap in (
-            getattr(agent, "_root_capability", None).capabilities
-            if getattr(agent, "_root_capability", None)
-            else []
-        )
+        type(cap).__name__ for cap in (root.capabilities if root else [])
     }
     # The two you made declarable, carried by the rebuilt agent.
     assert {"PlanTools", "SharedContextTools"} <= carried
@@ -426,14 +425,8 @@ def test_an_export_from_a_built_agent_carries_its_plugins(
     # berg's own loader, which merges the file with berg's assembly - the
     # path a user's spec actually takes.
     agent = build_module.build_agent("general", spec=spec)
-    carried = {
-        type(c).__name__
-        for c in (
-            getattr(agent, "_root_capability", None).capabilities
-            if getattr(agent, "_root_capability", None)
-            else []
-        )
-    }
+    root = getattr(agent, "_root_capability", None)
+    carried = {type(c).__name__ for c in (root.capabilities if root else [])}
     assert {
         "PlanTools",
         "SharedContextTools",
@@ -449,8 +442,9 @@ def test_the_permissions_block_compiles_to_one_ruleset() -> None:
     checker matters: a ruleset whose verdicts drift from the lists
     would park allowed commands and wave denied ones through.
     """
-    from berg_agents.config.permissions import compile_ruleset
     from pydantic_ai_backends.permissions import PermissionChecker
+
+    from berg_agents.config.permissions import compile_ruleset
 
     block = {
         "mode": "auto",

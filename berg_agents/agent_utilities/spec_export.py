@@ -23,13 +23,11 @@ reproduce the agent.
 
 from __future__ import annotations
 
-import logging
 from pathlib import Path
 from typing import Any
 
 from berg_agents.agents import build as build_module
-
-logger = logging.getLogger(__name__)
+from loguru import logger
 
 #: profile flag -> the capability berg's assembly constructs, and whether a
 #: spec can declare it.
@@ -254,7 +252,7 @@ def _carried(agent: str | Any) -> list[tuple[str, Any]]:
             agent_obj: Any = build_agent(agent)
         except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - export never breaks
             logger.warning(
-                "agent %s could not be built for export: %s", agent, exc
+                "agent {} could not be built for export: {}", agent, exc
             )
             return []
     else:
@@ -635,18 +633,18 @@ def _boot_for_export() -> None:
 
             await ensure_plugin_system_ready()
         except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - best effort
-            logger.info("export: plugin system not warmed: %s", exc)
+            logger.info("export: plugin system not warmed: {}", exc)
         try:
             from berg_agents.durable_management import postgres
 
             await postgres.start()
         except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - best effort
-            logger.info("export: Postgres not started: %s", exc)
+            logger.info("export: Postgres not started: {}", exc)
 
     try:
         asyncio.run(_boot())
     except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - never fail an export
-        logger.info("export: warm-up skipped: %s", exc)
+        logger.info("export: warm-up skipped: {}", exc)
 
 
 def _own_tool_names(agent: str) -> list[str]:
@@ -685,7 +683,7 @@ def _own_tool_names(agent: str) -> list[str]:
 
             agent_obj = build_agent(agent)
         except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - naming only
-            logger.info("own tools unavailable for %s: %s", agent, exc)
+            logger.info("own tools unavailable for {}: {}", agent, exc)
             return []
     names: set[str] = set()
     for toolset in getattr(agent_obj, "toolsets", None) or []:

@@ -4,7 +4,6 @@
 # Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
 #
 # This program is free software: you can redistribute it and/or modify
-#
 # it under the terms of the GNU Affero General Public License as
 # published by the Free Software Foundation, either version 3 of the
 # License, or (at your option) any later version.
@@ -31,19 +30,17 @@ Usage:
 
     # CLI
     # $ python -m berg_agents --web
-    # $ python -m berg_agents --tui
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-import logging
+import os
 from typing import Any
 
 from berg_agents.agents.guardian import GuardianDeps
 from berg_agents.core.harness import Harness, shared_harness
-
-logger = logging.getLogger(__name__)
+from loguru import logger
 
 
 @dataclass
@@ -113,7 +110,7 @@ def _apply_global_settings(
         if opts.agent_overrides is None:
             opts.agent_overrides = s_dict.get("agents")
     except Exception as exc:
-        logger.debug("Global settings unavailable: %s", exc)
+        logger.debug("Global settings unavailable: {}", exc)
 
 
 def _guardian_gate_kwargs(hitl_rules: dict[str, Any] | None) -> dict[str, Any]:
@@ -263,8 +260,6 @@ class BergAgentsApp:
         :param excluded_dirs: Patterns/directories to exclude from reload.
         :param log_level: Uvicorn log level.
         """
-        import os
-
         from berg_agents.ui.server import create_app
         import uvicorn
 
@@ -272,6 +267,7 @@ class BergAgentsApp:
         effective_log_level = (
             "debug" if debug and log_level == "info" else log_level
         )
+        os.environ.setdefault("BERG_LOG_LEVEL", effective_log_level.upper())
 
         if use_reload:
             # Share the configured port with the child reload worker
@@ -280,7 +276,7 @@ class BergAgentsApp:
             if not _app_holder:
                 _app_holder.append(self)
             logger.info(
-                "Starting BergAgents server on %s:%d (reload=True, dirs=%s, excludes=%s)",
+                "Starting BergAgents server on {}:{} (reload=True, dirs={}, excludes={})",
                 host,
                 port,
                 include_dirs or ["."],
@@ -302,16 +298,18 @@ class BergAgentsApp:
                 # connections get this long to finish, then tasks are
                 # cancelled and the lifespan shutdown runs, which is
                 # what wakes the stream loops to unsubscribe.
+                log_config=None,
                 timeout_graceful_shutdown=2,
             )
             return
 
-        logger.info("Starting BergAgents server on %s:%d", host, port)
+        logger.info("Starting BergAgents server on {}:{}", host, port)
         uvicorn.run(
             create_app(self.harness, web_port=port),
             host=host,
             port=port,
             log_level=effective_log_level,
+            log_config=None,
             timeout_graceful_shutdown=2,
         )
 
@@ -364,9 +362,9 @@ def get_app() -> BergAgentsApp:
 
 def create_asgi_app() -> Any:
     """Zero-arg ASGI app factory used by ``uvicorn --reload``."""
-    import os
-
+    from berg_agents.config.logging import configure_logger_from_env
     from berg_agents.ui.server import create_app
 
+    configure_logger_from_env()
     port = int(os.environ.get("BERG_WEB_PORT", "8001"))
     return create_app(get_app().harness, web_port=port)

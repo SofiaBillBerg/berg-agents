@@ -1,4 +1,5 @@
-# Berg Agents is a sophisticated multi-agent system built with a modular, extensible architecture. The system follows a harness-based execution model with multiple specialized agents working together.
+# Berg Agents is a sophisticated multi-agent system built with a modular, extensible architecture.
+# The system follows a harness-based execution model with multiple specialized agents working together.
 #
 # Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
 #
@@ -30,24 +31,18 @@ pydantic-ai agent in ``chat_stream`` and the synchronous
 This module owns the read/record envelope around them so both paths
 stop duplicating it, and carries a ``trace`` list so the rich
 interaction trace (Phase 2e) has a single place to land.
-
-Nothing here changes runtime behavior yet: ``run_turn`` is the new
-surface that callers migrate onto in subsequent sub-steps. Until then,
-it is available and importable, and the existing paths keep working.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-import logging
 from pathlib import Path
 from typing import Any
 
 from berg_agents.core.harness._inference import _ModelUnavailableError
 from berg_agents.core.interface import TaskComplexity
 from berg_agents.core.shared_context import SharedContext
-
-logger = logging.getLogger(__name__)
+from loguru import logger
 
 
 @dataclass
@@ -92,7 +87,7 @@ def read_shared_context(root_dir: Path) -> str:
     try:
         return SharedContext.resolve(root_dir).render() or ""
     except Exception as exc:  # Defensive: context must never break a turn.
-        logger.warning("shared context read skipped: %s", exc)
+        logger.warning("shared context read skipped: {}", exc)
         return ""
 
 
@@ -140,7 +135,7 @@ def record_turn_outcome(
         )
         return insight
     except Exception as exc:  # Defensive: recording must never break a turn.
-        logger.warning("turn outcome record skipped: %s", exc)
+        logger.warning("turn outcome record skipped: {}", exc)
         return None
 
 

@@ -1,4 +1,5 @@
-# Berg Agents is a sophisticated multi-agent system built with modular, extensible architecture. The system follows a harness-based execution model with multiple specialized agents working together.
+# Berg Agents is a sophisticated multi-agent system built with a modular, extensible architecture.
+# The system follows a harness-based execution model with multiple specialized agents working together.
 #
 # Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
 #
@@ -25,7 +26,6 @@ compaction would reclaim; it never rewrites the stored history.
 
 from __future__ import annotations
 
-import logging
 from typing import Any
 
 from berg_agents.agent_utilities.agent_card import DEFAULT_AGENT
@@ -34,8 +34,7 @@ from berg_agents.providers.models import resolve_model_string
 from berg_agents.ui.schemas import SessionCompactRequest
 from berg_agents.ui.sessions import SessionManager
 from fastapi import APIRouter, HTTPException
-
-logger = logging.getLogger(__name__)
+from loguru import logger
 
 
 def register_compaction_routes(
@@ -79,7 +78,7 @@ def register_compaction_routes(
             raise HTTPException(status_code=502, detail=str(exc)) from exc
         except Exception as exc:  # summarizer failure, capacity, timeout...
             logger.warning(
-                "Compact %s failed: %s", session_id, exc, exc_info=True
+                "Compact {} failed: {}", session_id, exc, exc_info=True
             )
             raise HTTPException(
                 status_code=502, detail=f"Compaction failed: {exc}"

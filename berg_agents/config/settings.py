@@ -4,7 +4,6 @@
 # Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
 #
 # This program is free software: you can redistribute it and/or modify
-#
 # it under the terms of the GNU Affero General Public License as
 # published by the Free Software Foundation, either version 3 of the
 # License, or (at your option) any later version.
@@ -214,7 +213,7 @@ If a task seems to need anything outside this list, say plainly it
 cannot be done with the available tools. Calls to unknown tool
 names fail; on failure, continue with a tool from the list above.
 
-WORKFLOW:
+TOOL USE:
 1. If the request NAMES A FILE, call read_file on it directly - do not list
    the directory first. Listing is for when you do not know the paths.
 2. Call ls only when the request names a directory, or when you have
@@ -463,11 +462,6 @@ class Settings(BaseSettings):
             EnvExpandingYamlConfigSettingsSource(settings_cls),
         )
 
-    #: --- Backend selection --------------------------------------------------
-    #: Legacy selector. Its only documented value named the BergLoop
-    #: engine, which is gone; no code reads this field.
-    backend: str = "berg"
-
     #: --- Provider selection -------------------------------------------------
     provider: str = "ollama"
 
@@ -570,25 +564,6 @@ class Settings(BaseSettings):
     #: Maps to ``BERG_AGENT_MEMORY`` (JSON array of strings).
     memory: list[str] | None = None
 
-    #: --- BergAgents summarization (context offloading) ---------------------
-    #: Explicit summarization threshold(s) for the harness's
-    #: :class:``.  Accepts a
-    #: JSON array in one of the forms::
-    #:
-    #:   ["fraction", 0.85]                          # 85% of context window
-    #:   ["messages", 50]                            # 50 messages
-    #:   [["fraction", 0.8], ["messages", 100]]      # OR list (whichever first)
-    #:   [{"tokens": 4000, "messages": 10}]          # AND clause
-    #:
-    #: When set, a configured middleware replaces the harness's built-in one.
-    #: Maps to ``BERG_AGENT_SUMMARIZATION_TRIGGER``.
-    summarization_trigger: list[Any] | None = None
-
-    #: Context retention policy after summarization, e.g. ``["messages", 20]``
-    #: or ``["fraction", 0.3]``.  Only used together with
-    #: *summarization_trigger*.  Maps to ``BERG_AGENT_SUMMARIZATION_KEEP``.
-    summarization_keep: list[Any] | None = None
-
     #: --- Runaway guard ------------------------------------------------------
     #: How many tool calls the agent may execute in a row without the user
     #: intervening before it is asked to check in. At this number a fixed
@@ -625,13 +600,6 @@ class Settings(BaseSettings):
     #: Agent overrides (preferred_complexity, etc.).
     #: Maps to ``agents`` in bergagents.jsonc.
     agents: dict[str, Any] | None = None
-
-    # Memory backend and autosave hook.
-    # Autosave is off by default: MemPalace is for manual,
-    # deliberate KG facts the agent chooses to record - never
-    # an automatic per-task log (diary entries or otherwise).
-    memory_backend: str = "mempalace"
-    memory_autosave: bool = False
 
     #: --- BergAgents presets (configuration-driven toolsets/capabilities) -----------
     #: Named toolset definitions (default / builtin / custom tool name lists).

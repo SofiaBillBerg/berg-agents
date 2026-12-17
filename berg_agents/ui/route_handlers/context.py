@@ -1,4 +1,5 @@
-# Berg Agents is a sophisticated multi-agent system built with a modular, extensible architecture. The system follows a harness-based execution model with multiple specialized agents working together.
+# Berg Agents is a sophisticated multi-agent system built with a modular, extensible architecture.
+# The system follows a harness-based execution model with multiple specialized agents working together.
 #
 # Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
 #
@@ -81,8 +82,8 @@ def register_context_routes(
 
         Memory files (``settings.memory``), skills (parsed frontmatter
         only, no bodies), and MCP servers (names + enabled flags -
-        live tool names need a running session). Mirrors the TUI
-        ``/memory`` ``/skills`` ``/mcps`` listings for the web UI.
+        live tool names need a running session), for the web UI's
+        context listings.
 
         :return: Dict with ``memory``, ``skills``, ``mcp_servers``,
             and the active provider/model.

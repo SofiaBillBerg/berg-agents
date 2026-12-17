@@ -26,12 +26,10 @@ discarded and the model sees the full record; the record is authoritative.
 
 from __future__ import annotations
 
-import logging
 from typing import Any
 
+from loguru import logger
 from pydantic_ai.messages import ModelMessagesTypeAdapter
-
-logger = logging.getLogger(__name__)
 
 #: Record metadata key holding the serialized working history.
 WORKING_HISTORY_KEY = "working_history"
@@ -57,6 +55,6 @@ def load(raw: Any) -> list[Any] | None:
     try:
         messages = ModelMessagesTypeAdapter.validate_python(raw)
     except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - the record is the fallback
-        logger.warning("working history unreadable: %s", exc)
+        logger.warning("working history unreadable: {}", exc)
         return None
     return list(messages)
