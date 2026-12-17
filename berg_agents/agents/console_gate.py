@@ -168,8 +168,7 @@ class ChangeLedger(AbstractCapability):
 
     _WRITE_TOOLS: ClassVar[dict[str, str]] = {
         "write_file": "write",
-        "edit_file": "edit",
-        "hashline_edit": "edit"}
+        "edit_file": "edit"}
 
     async def after_tool_execute(
         self, ctx: Any, *, call: Any, tool_def: Any, args: Any, result: Any

@@ -27,7 +27,7 @@ There is one surface and one approval card.
 - **Turn spine** (`berg_agents/core/turn.py`): `run_turn`, `record_turn_outcome`, `TurnResult`.
 - **Tools**: the workspace tools are the backend library's `ConsoleCapability`, wrapped by
   `berg_agents/agents/console_gate.py` — `ls`, `read_file`, `write_file`, `edit_file`,
-  `hashline_edit`, `glob`, `grep`, `execute`. MCP servers add `mcp_<server>__<tool>` tools.
+  `glob`, `grep`, `execute`. MCP servers add `mcp_<server>__<tool>` tools.
 - **One permission engine** (`berg_agents/config/permissions.py`): the `permissions` block compiles
   to one ruleset; deny refuses and hides, ask parks on the approval card, allow runs.
 - **Providers** (`berg_agents/providers/registry.py`): the provider resolves FROM the model id.

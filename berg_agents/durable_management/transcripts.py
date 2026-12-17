@@ -1,4 +1,5 @@
-# Berg Agents is a sophisticated multi-agent system built with modular, extensible architecture. The system follows a harness-based execution model with multiple specialized agents working together.
+# Berg Agents is a sophisticated multi-agent system built with a modular, extensible architecture.
+# The system follows a harness-based execution model with multiple specialized agents working together.
 #
 # Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
 #
@@ -17,10 +18,11 @@
 
 """Durable transcript autosave — append-only JSONL on disk.
 
-The SQLite session store is the live, queryable copy. This module adds
-the **human-readable, append-only** copy: one JSONL file per session, so
-a transcript survives the database, is greppable, and can be diffed or
-read with no tooling at all.
+The Postgres conversation store
+(:mod:`berg_agents.durable_management.conversation_store`) is the live,
+queryable copy. This module adds the **human-readable, append-only**
+copy: one JSONL file per session, so a transcript survives the database,
+is greppable, and can be diffed or read with no tooling at all.
 
 Layout (project-scoped, so one project's sessions group together and a
 user can browse by project without knowing any session id):

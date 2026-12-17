@@ -53,7 +53,6 @@ root are rejected, including symlinks that resolve out of it.
 | `glob`             | `glob`    | `glob(pattern: str) -> str`                                          | Name-matched paths; not offered at the `/api/tool/execute` seam                                             |
 | `write_file`       | `write`   | `write_file(path: str, content: str) -> str`                         | Create/overwrite a whole file using atomic writes                                                            |
 | `edit_file`        | `edit`    | `edit_file(path: str, old_string: str, new_string: str) -> str`      | Single contiguous block replacement; target occurrence count must be 1                                       |
-| `hashline_edit`    | `edit`    | `hashline_edit(path: str, ...) -> str`                               | Content-hash-anchored edit; the ledger records it as an edit                                                |
 | `execute`          | `execute` | `execute(command: str, timeout: int = 30) -> str`                    | Runs with `stderr=STDOUT` inside the workspace root                                                          |
 
 `start_monitor` (the deep agent's monitor shell) is governed as `execute`: same ruleset, deny

@@ -844,8 +844,8 @@ def _assemble(
 
     from pathlib import Path
 
-    from berg_agents.capabilities.authoring_gate import authoring_gate
     from berg_agents.capabilities.ask_user_repair import AskUserRepair
+    from berg_agents.capabilities.authoring_gate import authoring_gate
     from berg_agents.capabilities.context_capabilities import (
         build_context_capabilities,
     )

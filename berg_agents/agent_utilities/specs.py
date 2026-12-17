@@ -34,7 +34,7 @@ The model is resolved through berg's own provider registry (never a
 ``provider:model`` string pydantic-ai would have to guess), and the agent
 keeps every built-in capability - the workspace toolset, the todo-backed
 plan store, compaction, memory, HITL guards - because it is assembled by
-the same :func:`~berg_agents.agents.chat_agent.build_chat_agent` as the
+the same :func:`~berg_agents.agents.build.build_agent` as the
 default chat agent. One assembly path.
 
 Discovery is deliberately forgiving: a malformed spec is logged with its
@@ -150,7 +150,7 @@ class SpecAgent:
         Thinking, an MCP server) are built by pydantic-ai's ``from_spec``
         and merged with berg's, rather than re-implemented here.
 
-        :param kwargs: Forwarded to ``build_chat_agent`` (root dir,
+        :param kwargs: Forwarded to ``build_agent`` (root dir,
             plugin tools, disabled sets, session id).
         :return: A configured ``Agent``.
         """

@@ -23,7 +23,7 @@ the project toolchain - this page describes what each module owns.
 | --------    | ------                                                                                         |
 | `harness`   | `Harness` - the agent registry and the task pipeline (`execute_task`, `get_agent_info`, `register_agent`); `registry.shared_harness` is the one process-wide instance |
 | `turn`      | `run_turn`, `record_turn_outcome`, `TurnResult` - the turn spine                             |
-| `hitl`      | `HitlRequest`, `HitlDecision` - approval request/decision types                               |
+| `hitl`      | `HITL_APPROVAL_DECISIONS`, `DEFAULT_INTERRUPT_TOOLS` - approval vocabulary and the default interrupt set |
 | `router_stats` | `RouterStats`, the one record shape for every statistic                                     |
 | `shared_context` | `SharedContext` - the plain-Markdown sections with an append-only journal per layer       |
 | `interface` | `AbstractAgent`, `AgentResult`, `TaskContext` - the subagent contract                          |
@@ -44,7 +44,7 @@ deps and tools.
 | `capabilities`                | `context_capabilities` (compaction, memory, conversation search), `runaway_guard`, `wall_clock_guard`, `tool_search`, `shared_context_tools`, `turn_shape`, `web_backends`, `ask_user` |
 | `config`                      | `settings` (typed `Settings`, `BERG_AGENT_*` env), `paths` (the one location resolver), `jsonc` loader, `permissions` (the compiled ruleset) |
 | `profiles`                    | Per-provider / per-model prompt suffixes and tool visibility                                                                              |
-| `tools`                       | `tool_spec` (`ToolSpec`, `make_tool_spec`, `infer_risk_class`), `mcp_toolsets`, `_io`                                                      |
+| `tools`                       | `tool_spec` (`ToolSpec`, `make_tool_spec`, `infer_risk_class`), `mcp_toolsets`                                                      |
 | `durable_management`          | `postgres` (the one pool and DSN), `conversation_store` (sessions + working history), `step_store`, `outcomes`, `guard_progress`, `checkpoints`, `coordination`, `working_history`, `transcripts`, `projects` |
 | `plans`                       | `store` (the project-scoped directory and the `todo_path` binding), `tools`, `capability` (`PlanTools`), `surface`                       |
 | `coordination`                | `subagents` (the roster as peer configs, the peer factory), `gate` (`CoordinationGate`), `bus` (`BergMessageBus`), `peer_sessions`         |
