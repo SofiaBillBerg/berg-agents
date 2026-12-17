@@ -65,33 +65,6 @@ def safe_segment(value: str, *, fallback: str) -> str:
     return cleaned[:_MAX_SEGMENT] or fallback
 
 
-def _reject_escape(raw: str, label: str) -> None:
-    """Refuse one raw segment that would leave the project folder.
-
-    Runs on the raw value, before anything is built from it: an absolute
-    path (which would drop the project folder from the join), a Windows
-    drive or UNC root, or a ``..`` part. Sanitizing and re-checking the
-    joined result happen too, but by then the value is already a path.
-
-    :param raw: The segment as configured, or as it arrived.
-    :param label: What the segment is, for the refusal message.
-    :raises ValueError: When the segment would leave the folder.
-    """
-    p_posix = PurePosixPath(raw)
-    p_windows = PureWindowsPath(raw)
-    if (
-        p_posix.is_absolute()
-        or p_windows.is_absolute()
-        or p_windows.drive
-        or p_windows.root
-        or raw.startswith(("\\\\", "//"))
-        # Backslashes are a separator on Windows and a filename character
-        # on POSIX, so both spellings are normalized before the check.
-        or ".." in PurePosixPath(raw.replace("\\", "/")).parts
-    ):
-        raise ValueError(f"{label} {raw!r} would leave the project folder")
-
-
 def session_dir_for(
     project_dir: Path,
     subdir: str,
@@ -108,19 +81,37 @@ def session_dir_for(
     :return: Absolute path (not created here).
     :raises ValueError: When a configured segment would leave the project.
     """
-    _reject_escape(subdir, "session scope subdir")
-    _reject_escape(default_key, "session scope default key")
-    _reject_escape(session_id or "", "session id")
+    # Refused INLINE, before any Path is built from the segments - the same
+    # shape the seam's absolute() (berg_agents/ui/route_handlers/tools.py)
+    # uses, and for the same reason: a guard living in a helper is invisible
+    # to the taint analysis and to a reader skimming the join below.
+    for label, raw in (
+        ("session scope subdir", subdir or ""),
+        ("session scope default key", default_key or ""),
+        ("session id", session_id or ""),
+    ):
+        p_posix = PurePosixPath(raw)
+        p_windows = PureWindowsPath(raw)
+        if (
+            p_posix.is_absolute()
+            or p_windows.is_absolute()
+            or p_windows.drive
+            or p_windows.root
+            or raw.startswith(("\\\\", "//"))
+            # Backslashes are a separator on Windows and a filename character
+            # on POSIX, so both spellings are normalized before the check.
+            or ".." in PurePosixPath(raw.replace("\\", "/")).parts
+        ):
+            raise ValueError(f"{label} {raw!r} would leave the project folder")
     base = Path(project_dir).resolve()
     safe_subdir = safe_segment(subdir, fallback="session")
     key = safe_segment(session_id or "", fallback=default_key)
     candidate = (base / safe_subdir / key).resolve()
-    try:
-        candidate.relative_to(base)
-    except ValueError as exc:
+    # parents-containment - the shape the repo's path guards use.
+    if base not in candidate.parents and candidate != base:
         raise ValueError(
             f"Session scope path escapes project directory: {candidate}"
-        ) from exc
+        )
     return candidate
 
 
