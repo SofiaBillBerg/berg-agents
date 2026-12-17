@@ -128,7 +128,7 @@ def ensure_transcript(
     :param project: Resolved project (drives folder + header metadata).
     :param model: Model active when the session started.
     :param created_at: Explicit timestamp for a session that already
-        existed (e.g. restored from SQLite); now when omitted.
+        existed; now when omitted.
     :return: The transcript file path.
     """
     path = transcript_path(session_id, project)

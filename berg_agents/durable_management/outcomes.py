@@ -20,9 +20,8 @@
 
 One table, ``durable_outcomes``, holding the router dashboard's evidence:
 an append-only log where each row is one recorded outcome and its derived
-router-stats entry, told apart by ``kind``. It replaces the sqlite file
-``core.outcome_db`` used to own — one store for one concern, in the same
-database the conversation store and step persistence already use.
+router-stats entry, told apart by ``kind``. One store for one concern, in
+the same database the conversation store and step persistence already use.
 
 Access is async and the caller is not. ``record`` therefore hands a row
 to a background task and never blocks the turn it is recording; a row
@@ -57,10 +56,8 @@ KINDS: tuple[str, ...] = (
     ROUTER_ADJUSTMENTS,
 )
 
-#: History depth per kind when rehydrating — the same depths the sqlite
-#: store read with, so the dashboard aggregates over the same window it
-#: always did (raw evidence is deep; insight and adjustment lists were
-#: deliberately short).
+#: History depth per kind when rehydrating: raw evidence is deep, and
+#: insight and adjustment lists are deliberately short.
 LIMITS: dict[str, int] = {
     OUTCOMES: 500,
     ROUTER_STATS: 500,

@@ -31,9 +31,6 @@ Contents:
 - :func:`recommendation_from_stats` — complexity advice from evidence.
 - :class:`RouterStats` — the harness-facing facade the app holds.
 
-This is NOT a learning system. Learning is WHAT/WHY and lives in
-Shared Context (see ADR-0001). MemPalace/Hindsight are optional
-plugins and are never written to from here.
 """
 
 from __future__ import annotations
@@ -128,7 +125,7 @@ __all__ = [
 
 @dataclass
 class OutcomeStore:
-    """Outcome store with SQLite restart survival.
+    """Outcome store with restart survival.
 
     Stats shape (``total`` / ``by_task_type`` / ``by_model``) stays
     evidence-based for routing advice. Rows persist to the shared

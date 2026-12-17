@@ -20,7 +20,7 @@
 
 /* History page - searchable archive of conversations.
  *
- * Server sessions first (SQLite, shared across browsers via
+ * Server sessions first (Postgres, shared across browsers via
  * /api/sessions with full-text search), local snapshots as fallback
  * Restoring adopts the session project-wide, so other windows converge.
  * transcript as live, and returns to `/`.

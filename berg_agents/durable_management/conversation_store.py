@@ -334,8 +334,7 @@ class SessionStore:
     ) -> list[SessionSummary]:
         """Sessions, newest first, filtered by text over title/subtitle.
 
-        The sqlite store full-text searched the transcripts too; the
-        protocol store returns records only, so the search is over the
+        The protocol store returns records only, so the search is over the
         details berg itself wrote. A query that matches nothing in the
         details falls back to the newest records' message text, bounded,
         so a history search still finds the conversation it names.

@@ -1,25 +1,16 @@
-"""Berg's message bus for the coordination surface.
+"""Berg's message bus: the library's bus, plus a durable record.
 
-``subagents_pydantic_ai`` defines ``MessageBusProtocol`` and ships
-``InMemoryMessageBus`` as its default, and the docs name the replacement
-seam explicitly. Berg uses the library's own bus with one addition.
+Delivery is ``subagents_pydantic_ai``'s in-memory bus - a delegated run
+and its parent are asyncio tasks in one loop, so a queue per registered
+agent delivers immediately. What has to outlive the process is what was
+said between runs, so berg records every message to its own Postgres
+(:mod:`berg_agents.durable_management.coordination`, over the pool every
+other store shares) before the library delivers it.
 
-The durable half is berg's Postgres, riding the pool every other store
-shares (see :mod:`berg_agents.durable_management.coordination`). Delivery
-stays in-process - a delegated run and its parent are asyncio tasks in one
-loop, so a queue per registered agent delivers immediately and a
-question's answer resolves without a network hop - which is the topology
-the library's default is built for, and the topology berg runs in. What
-has to outlive the process is what was SAID between runs: the steering a
-parent released into a peer, the questions a peer asked and the answers it
-got. That is a database row, not a second transport.
-
-Messages are the library's own ``AgentMessage``, reduced by ``_encode``
-to the fields a bus record needs. ``AgentMessage`` is a plain dataclass
-with no pydantic-ai adapter, so this record is a projection
-rather than a second type: keeping a parallel schema is how two formats
-drift apart, and the fork would fail exactly where it matters - reading
-back what a run said.
+The record is a projection of the library's ``AgentMessage`` built by
+:func:`_encode` - not a parallel schema, which would drift from the
+library's own and fail exactly where it matters: reading back what a
+run said.
 """
 
 from __future__ import annotations
@@ -51,20 +42,15 @@ def _encode(message: Any) -> dict[str, Any]:
 class BergMessageBus(InMemoryMessageBus):
     """The library's in-memory bus, recording every message it delivers.
 
-    Every method the protocol names is inherited rather than re-written,
-    so ``get_messages`` is ``async`` and ``is_registered`` exists because
-    the library wrote them - not because berg copied them and drifted.
-    The ONE override appends a message to berg's Postgres before it is
-    delivered, which preserves the behavior that mattered in the old
-    hand-rolled bus: a message that cannot be delivered is still a fact
-    about the run, and losing it would make the tree lie about what was
-    sent.
+    Every method the protocol names is inherited. The one override,
+    :meth:`send`, records before it delivers, because the base class
+    raises ``KeyError`` for an unregistered receiver and an
+    undeliverable message is still a fact about the run.
 
-    ``register_agent`` is deliberately NOT overridden. A registration is
-    process-local delivery state (the queue is handed to the caller and
-    dies with the run), and the id a child registers under is
-    ``subagent-{task_id}`` - never a conversation - so writing it down
-    would produce a durable record that answers no question.
+    ``register_agent`` is NOT overridden: a registration is
+    process-local delivery state, and the id a child registers under is
+    ``subagent-{task_id}`` - never a conversation - so recording it
+    would answer no question.
     """
 
     def __init__(self, root_dir: str | Path | None = None) -> None:
@@ -101,10 +87,8 @@ class BergMessageBus(InMemoryMessageBus):
     async def _record(self, message: Any) -> None:
         """Append one message to this project's coordination traffic.
 
-        Failure-isolated: a store that cannot be written must not fail the
-        delivery it is recording, and the failure is logged rather than
-        swallowed - a message lost from the tree is why a run looks like
-        it never happened.
+        A store that cannot be written must not fail the delivery it
+        records, so a failure is logged and delivery proceeds.
 
         :param message: The message to record.
         """

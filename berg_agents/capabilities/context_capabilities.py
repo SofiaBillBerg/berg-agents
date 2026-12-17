@@ -1,12 +1,9 @@
-#  Copyright (c) 2026 Sofia Billger Bergström
-#
-
 # Berg Agents is a sophisticated multi-agent system built with a modular, extensible architecture.
 # The system follows a harness-based execution model with multiple specialized agents working together.
 #
+# Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
 #
 # This program is free software: you can redistribute it and/or modify
-#
 # it under the terms of the GNU Affero General Public License as
 # published by the Free Software Foundation, either version 3 of the
 # License, or (at your option) any later version.
@@ -794,8 +791,8 @@ def build_memory_capability(root_dir: Path) -> Any:
     workspace's permissions rather than the run's, so no separate
     ``LocalWorkspace`` capability is needed beside it.
 
-    There is no sqlite fallback: a second store would put memory
-    somewhere you cannot read or edit it, which defeats the point.
+    A second store would put memory somewhere you cannot read or edit
+    it, which defeats the point.
 
     :param root_dir: Explicit project root.
     :return: A ready ``Memory`` capability, or None when unavailable.
@@ -826,8 +823,8 @@ def build_memory_capability(root_dir: Path) -> Any:
         )
     except Exception as exc:
         # No second store: the notebook is Markdown under the config dir,
-        # and a sqlite fallback would put memory somewhere the user cannot
-        # read or edit. Say so and run without memory instead.
+        # and a fallback would put memory somewhere the user cannot read
+        # or edit. Run without memory instead.
         logger.warning("File-backed memory unavailable: {}", exc)
         return None
 

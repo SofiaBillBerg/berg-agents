@@ -16,13 +16,10 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://gnu.org/licenses/agpl-3.0.html>.
 
-"""Runaway-guard progress in Postgres — the last sqlite table retired.
+"""Runaway-guard progress in Postgres.
 
 One row per session: how many tool calls the run has made without the
 user stepping in, and whether the check-in nudge has already been given.
-It lived in ``sessions.db`` beside sessions; with the conversation store
-on Postgres there was no reason for this one table to keep a second
-database alive.
 
 Every caller is inside an async capability hook, so the accessors here
 are async and awaited rather than handed to a background task — a guard
