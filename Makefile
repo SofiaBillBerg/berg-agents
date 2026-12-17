@@ -217,9 +217,11 @@ run-social-cheatsheet-app-dev: ## Start dev environment with custom backend targ
 	@BERG_AGENT_ROOT_DIR=/home/sofiabillberg/code-projects/social-cheatsheet-app/
 	$(MAKE) -j 2 run-frontend-dev make-social-cheatsheet-app-dev
 
+LOG_CONSOLE ?= info
+
 run-backend-dev: ## Start the Python backend on a different port (8007) for side-by-side dev
 	@echo "Running the Berg-Agents backend on port 8007"
-	@.venv/bin/uv  run berg_agents --web --reload --include-dirs=[berg_agents, plugin_system] --debug --log-level=info --port 8007
+	@BERG_CONSOLE_LOG_LEVEL=$(LOG_CONSOLE) .venv/bin/uv run berg_agents --web --reload --include-dirs=[berg_agents, plugin_system] --debug --log-level=info --port 8007
 
 run-frontend-dev: ## Start the Next UI in dev mode, proxying to the :8007 backend
 	@echo "Starting Berg Agents UI dev server on port $(BERG_UI_PORT), backend on :8007"
