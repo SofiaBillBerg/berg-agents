@@ -256,7 +256,7 @@ Every agent is assembled by one call, whatever its kind.
 
 - **Decision**: `build_agent` → `_assemble` → `_deep_agent_for_one_path` → pydantic-deep's `create_deep_agent`
 - **Rationale**: A second construction branch is how an agent's own tools silently vanished
-- **Implementation**: What differs between agents is a field on `AgentProfile` in [[berg_agents/agents/build.py]]; a user-installed spec reaches the same model, tools and prompt
+- **Implementation**: What differs between agents is a field on `AgentProfile` in [[berg_agents/agents/build.py]]; a user-installed spec reaches the same model, tools and prompt, and the same construction site — its declared capabilities resolve through [[berg_agents/agents/build.py#_spec_capability_instances]] and join berg's list, with berg's copy of a declared name dropped
 - **Benefits**: One skeleton, one place to extend, and a spec agent that is not a second-class citizen
 
 ### The Orchestrator Is An Advisor

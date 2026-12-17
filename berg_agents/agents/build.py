@@ -441,6 +441,29 @@ class AgentProfile:
     model_retries: bool = True
 
 
+def _retries_for_deep(agent_kwargs: dict[str, Any], profile: Any) -> int:
+    """The tool-retry budget the deep entry point binds.
+
+    ``create_deep_agent`` takes an int, so only the tools channel
+    crosses - berg's profile carries both, and a spec's declared budget
+    arrives in agent_kwargs as an int or a two-channel dict. A file that
+    declares a budget is the user's choice, so it wins over the
+    profile's default.
+
+    :param agent_kwargs: The assembly's kwargs, possibly carrying the
+        spec's declared budget.
+    :param profile: The agent profile, whose tools channel is berg's
+        default.
+    :return: The tools-channel budget to bind.
+    """
+    declared = agent_kwargs.get("retries")
+    if isinstance(declared, dict):
+        return int(declared.get("tools", 3))
+    if isinstance(declared, int) and not isinstance(declared, bool):
+        return int(declared)
+    return int(profile.retries.get("tools", 3))
+
+
 def _deep_agent_for_one_path(
     agent_kwargs: dict[str, Any],
     *,
@@ -556,6 +579,14 @@ def _deep_agent_for_one_path(
         types.append(DeferredToolRequests)
     output_type = types
 
+    # ``end_strategy`` is not one of create_deep_agent's named params, but
+    # the entry point forwards **agent_kwargs to the Agent constructor,
+    # so a spec's declared end strategy crosses the same path rather than
+    # being dropped.
+    deep_extra: dict[str, Any] = {}
+    if agent_kwargs.get("end_strategy") is not None:
+        deep_extra["end_strategy"] = agent_kwargs["end_strategy"]
+
     agent = create_deep_agent(
         model=agent_kwargs["model"],
         deps_type=agent_kwargs["deps_type"],
@@ -568,11 +599,10 @@ def _deep_agent_for_one_path(
         capabilities=capabilities,
         workspace=workspace,
         # The entry point binds ``retries`` to an int for its own console
-        # toolset, which also sets both of the agent's retry budgets;
-        # berg's default is 3/3, so this is the same budget. A profile
-        # that separates the two cannot express it through this entry
-        # point, and the capability's own model retries still apply.
-        retries=int(profile.retries.get("tools", 3)),
+        # toolset, which also sets both of the agent's retry budgets, so
+        # only the tools channel crosses. A spec's declared budget lands
+        # in agent_kwargs and wins; berg's profile channel is the default.
+        retries=_retries_for_deep(agent_kwargs, profile),
         subagent_registry=registry,
         # The whole roster, including the agent doing the coordinating: a
         # coordinator asking for a peer of its own kind is normal, and
@@ -620,6 +650,7 @@ def _deep_agent_for_one_path(
         # berg's BergCostTracking capability above replaces the library's
         # default one: it resolves prices from configured provider/model.
         cost_tracking=False,
+        **deep_extra,
     )
     # The task manager is the one seam the library exposes for the bus
     # (``agent._task_manager``); a delegated peer registers on it as
@@ -820,6 +851,13 @@ def _assemble(
     session_id = kwargs.get("session_id")
     instructions = kwargs.get("instructions")
     spec = kwargs.get("spec")
+    if instructions is None and spec is not None:
+        # A spec's own instructions replace the configured base prompt,
+        # exactly as an explicit instructions kwarg does - the file is
+        # the agent's own voice. The by-name path resolves the spec
+        # itself and passes no instructions kwarg, so without this the
+        # spec's prompt would never reach the prompt.
+        instructions = getattr(spec, "instructions", None)
     # Peers keep ``ask_user``: a park inside a delegated run is raised in
     # the parent's run by the library (``_execution._suspension_signal``),
     # so it reaches the same approval card. The library's injected
@@ -865,7 +903,6 @@ def _assemble(
     from berg_agents.providers.models import resolve_agent_model
     from berg_agents.tools.mcp_toolsets import build_mcp_toolsets
     from berg_agents.tools.tool_spec import specs_from_toolset
-    from pydantic_ai import Agent
     from pydantic_ai.capabilities import (
         CombinedCapability,
         HandleDeferredToolCalls,
@@ -1359,39 +1396,30 @@ def _assemble(
     agent_kwargs["capabilities"].append(
         ReportStaleFiles(id="chat-report_stale_files", defer_loading=False)
     )
-    # from_spec takes the spec first and merges the spec's own
-    # capabilities with berg's list above; the model is always berg's
-    # provider-registry instance, never a provider-name string.
-    # A spec's own choices win over berg's defaults for the same field:
-    # the spec is the source of the agent's decisions. Folded into one
-    # expression so _assemble keeps a single construction site.
-    # One call covers both contests a spec can win against berg's kwargs:
-    # its own declared fields, and its own declared capabilities.
+    # A spec's declarations ride the ONE construction path. The declared
+    # capabilities are resolved through the library's own resolver and
+    # join berg's list - berg's own copies of the same name were dropped
+    # by _apply_spec, because the library refuses two capabilities
+    # sharing a native tool id - and the agent is built by the same deep
+    # entry point as every other. The branch used to be pydantic-ai's
+    # from_spec: a SECOND construction with no deep wiring, so a
+    # user-installed agent had no subagent engine, no teams and no bus,
+    # and was not the peer the roster promises it is.
     kwargs_for_construction = _apply_spec(spec, agent_kwargs)
-    if spec is not None:
-        # The library accepts only its own built-ins in a spec unless the
-        # caller names what else may appear there. berg's capabilities -
-        # and the library ones berg uses that are not in that built-in
-        # list - are therefore registered HERE, once, at the one place a
-        # spec is built. Without it a user's YAML naming
-        # ``RunawayGuard: {limit: 12}`` fails with "not in the provided
-        # custom_capability_types", and the file is unusable.
-        agent = Agent.from_spec(
-            spec,
-            custom_capability_types=_spec_capability_types(),
-            **kwargs_for_construction,
-        )
-    else:
-        # One construction path for every built agent. What differs between
-        # a coordinator, a peer and the implementation agent is a set of
-        # profile flags inside the helper - not a second Agent(...) branch.
-        agent = _deep_agent_for_one_path(
-            agent_kwargs,
-            profile=profile,
-            session_id=session_id,
-            root_dir=str(root_dir),
-            inside_delegation=bool(inside_delegation),
-        )
+    declared_capabilities = _spec_capability_instances(
+        spec, kwargs_for_construction.get("deps_type")
+    )
+    _bind_session_scoped(declared_capabilities, session_id)
+    kwargs_for_construction["capabilities"] = [
+        *declared_capabilities,
+        *(kwargs_for_construction.get("capabilities") or [])]
+    agent = _deep_agent_for_one_path(
+        kwargs_for_construction,
+        profile=profile,
+        session_id=session_id,
+        root_dir=str(root_dir),
+        inside_delegation=bool(inside_delegation),
+    )
 
     # The agent's OWN tools, attached after construction so they can close
     # over it. Absent is the ordinary case: most agents add no tools of their
@@ -1553,6 +1581,70 @@ def _spec_capability_types() -> Sequence[type[AbstractCapability[Any]]]:
     return _SPEC_CAPABILITY_TYPES
 
 
+def _bind_session_scoped(instances: list[Any], session_id: str | None) -> None:
+    """Bind berg's session onto a spec-declared capability that needs it.
+
+    A file can declare ``RunawayGuard: {limit: 7}``, and the file is the
+    authority on the LIMIT - but the session is runtime state a file
+    cannot know, and the guard disables itself outright on a falsy id.
+    So a spec-declared guard used to arrive inert: the author declared
+    a working guard and got one that never counts. This binds berg's
+    session onto any declared capability that carries the field, which
+    is the same value berg passes to its own copy.
+
+    :param instances: The declared capabilities, mutated in place.
+    :param session_id: The session this agent runs as.
+    :return: None.
+    """
+    if not session_id:
+        return
+    for capability in instances:
+        if getattr(capability, "session_id", None):
+            continue
+        if hasattr(capability, "session_id"):
+            capability.session_id = session_id
+
+
+def _spec_capability_instances(spec: Any, deps_type: Any = None) -> list[Any]:
+    """The capability instances a spec declares, resolved the library's way.
+
+    The resolution is the LIBRARY'S: ``_validate_spec`` builds the
+    template context a ``from_spec`` may read (a spec can name the run's
+    deps type), and ``_capabilities_from_spec`` walks the spec's
+    three-form entries through the registry berg registers with
+    :func:`_spec_capability_types` - the same two functions
+    ``Agent.from_spec`` calls. A second parser here would drift from
+    the library's the first time a form changes, which is the whole
+    reason those are exposed as functions.
+
+    Both are private, so the import is guarded: a layout change upstream
+    is logged and the build falls back to berg's own assembly - what a
+    spec that declares nothing gets anyway.
+
+    :param spec: The spec being built from.
+    :param deps_type: The run's deps type, for the template context.
+    :return: The declared capabilities, in the spec's own order.
+    """
+    if spec is None:
+        return []
+    try:
+        # ruff: ignore[import-private-name] - the library's own resolver,
+        # exported under no public name
+        from pydantic_ai.agent import _capabilities_from_spec, _validate_spec
+
+        validated, template_context = _validate_spec(
+            spec, deps_type or type(None)
+        )
+        return list(
+            _capabilities_from_spec(
+                validated, _spec_capability_types(), template_context, None
+            )
+        )
+    except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - berg's list still builds
+        logger.warning("spec capability declarations unresolved: {}", exc)
+        return []
+
+
 def _spec_declared_names(spec: Any) -> set[str]:
     """The capability serialization names a user's spec declares.
 
@@ -1639,6 +1731,29 @@ def _apply_spec(spec: Any, agent_kwargs: dict[str, Any]) -> dict[str, Any]:
             for capability in mine
             if _serialization_name(capability) not in declared
         ]
+    # The spec's own values take the slots berg just vacated. The old path
+    # handed the spec to the library's from_spec, whose merge applied a
+    # declared field wherever the caller had passed no kwarg; berg now
+    # builds from agent_kwargs alone, so the same precedence is written
+    # here: where the spec declared a field, the spec's value IS the
+    # value. ``instructions`` is skipped deliberately - the spec's prompt
+    # already travels as the assembly's instructions and was folded into
+    # system_prompt long before this point.
+    try:
+        declared_fields = set(
+            getattr(spec, "model_fields_set", None)
+            or getattr(spec, "__fields_set__", None)
+            or ()
+        )
+    except Exception:  # ruff: ignore[catch-exception-or-base-exception] - no fields, keep all
+        return kwargs
+    for spec_field, arg in _SPEC_FIELD_TO_BUILDER_ARG.items():
+        if arg == "instructions":
+            continue
+        if spec_field in declared_fields and arg not in kwargs:
+            value = getattr(spec, spec_field, None)
+            if value is not None:
+                kwargs[arg] = value
     return kwargs
 
 
