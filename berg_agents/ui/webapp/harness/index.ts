@@ -24,12 +24,7 @@
  */
 
 // Re-export types used by components.
-export type {
-  AgentInfo,
-  HitlRequest,
-  TaskResult,
-  HarnessEvent,
-  HitlDecisionInput} from "./webhook";
+export type { AgentInfo, TaskResult, HarnessEvent } from "./webhook";
 
 // Main chat hook - wraps AI SDK v7's useChat.
 export { useAISDKChat } from "./useAISDKChat";

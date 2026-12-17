@@ -42,18 +42,6 @@ export interface AgentInfo {
   source?: "builtin" | "spec";
 }
 
-/** HITL request details from the backend */
-export interface HitlRequest {
-  task_id: string;
-  description: string;
-  review_reasons: string[];
-  risk_level: "low" | "medium" | "high";
-  complexity: {
-    value: "simple" | "standard" | "complex";
-    description: string;
-  };
-}
-
 /** Task result from the backend */
 export interface TaskResult {
   status: "completed" | "failed" | "needs_approval";
@@ -79,9 +67,3 @@ export interface HarnessEvent {
   type: string;
   data?: unknown;
 }
-
-/** HITL decision input */
-export type HitlDecisionInput =
-  | string
-  | { decision: "approve" | "reject" | "edit"; edited_action?: unknown }
-  | Array<{ decision: "approve" | "reject" | "edit"; edited_action?: unknown }>;
