@@ -1,4 +1,5 @@
-# Berg Agents is a sophisticated multi-agent system built with modular, extensible architecture.
+# Berg Agents is a sophisticated multi-agent system built with a modular, extensible architecture.
+# The system follows a harness-based execution model with multiple specialized agents working together.
 #
 # Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
 #
@@ -179,7 +180,11 @@ def _rebind_tool(tool: Any, parameter: str, directory: Path) -> Any:
 
 
 def bind_session_scope(
-    tools: Iterable[Any], *, parameter: str, directory: Path
+    tools: Iterable[Any],
+    *,
+    parameter: str,
+    directory: Path,
+    base: str | Path | None = None,
 ) -> list[Any]:
     """Bind every tool's *parameter* to *directory*.
 
@@ -190,12 +195,29 @@ def bind_session_scope(
     :param tools: Tools to bind.
     :param parameter: Manifest-declared argument name.
     :param directory: Directory the bound tools must use.
+    :param base: The project folder *directory* must stay inside. None
+        keeps the caller-confined contract for a caller that has already
+        resolved the path itself; the in-tree caller passes the base it
+        resolved from.
     :return: New tool list; unbound tools keep their original identity.
+    :raises ValueError: When *directory* is outside *base* - a public
+        function that creates whatever path it is handed is the hole the
+        scanner has been reporting on the mkdir since 2026-11-12.
     """
-    # The directory arrives confined to the project folder: the segments
-    # it was built from were refused if they could escape
-    # (see session_dir_for), so this creates a folder under the project.
-    directory.mkdir(parents=True, exist_ok=True)
+    # The confinement is checked HERE, not trusted from the caller: the
+    # segments were refused if they could escape (see session_dir_for),
+    # and a caller that ever stops being that careful must fail here
+    # rather than create a folder outside the project.
+    target = Path(directory).resolve()
+    if base is not None:
+        project_base = Path(base).resolve()
+        try:
+            target.relative_to(project_base)
+        except ValueError as exc:
+            raise ValueError(
+                f"Session scope directory escapes project directory: {target}"
+            ) from exc
+    target.mkdir(parents=True, exist_ok=True)
     out: list[Any] = []
     for tool in tools:
         try:

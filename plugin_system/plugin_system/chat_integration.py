@@ -4,7 +4,6 @@
 # Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
 #
 # This program is free software: you can redistribute it and/or modify
-#
 # it under the terms of the GNU Affero General Public License as
 # published by the Free Software Foundation, either version 3 of the
 # License, or (at your option) any later version.
@@ -20,7 +19,7 @@
 """Chat integration for the plugin system.
 
 Loads enabled plugin tools once per server process and hands them to
-the streaming chat agent (:func:`berg_agents.agents.chat_agent.build_chat_agent`). Everything here
+the streaming chat agent (:func:`berg_agents.agents.build.build_agent`). Everything here
 is failure-isolated: a broken plugin directory must never take down
 the chat endpoint — it only logs and yields no tools.
 """
@@ -210,15 +209,13 @@ async def get_plugin_tools_for(
         if scope is None:
             out.extend(owned)
             continue
+        base = project_dir(project.id)
         directory = session_dir_for(
-            project_dir(project.id),
-            scope.subdir,
-            session_id,
-            default_key=scope.default_key,
+            base, scope.subdir, session_id, default_key=scope.default_key
         )
         out.extend(
             bind_session_scope(
-                owned, parameter=scope.parameter, directory=directory
+                owned, parameter=scope.parameter, directory=directory, base=base
             )
         )
     return out
@@ -438,9 +435,6 @@ async def list_chat_plugins() -> list[dict[str, Any]]:
                     "sensitive": getattr(cap, "sensitive", False)})
             else:
                 info["capabilities"].append({"type": cap_type})
-        # NOTE: Disable unregisters capabilities, so disabled plugins
-        # would go blank. Synthesize identity descriptors instead —
-        # adapter metadata plus config readers, never guesses.
         # ruff: ignore[collapsible-if] - the inner guard carries its own rationale
         if not info["capabilities"]:
             # NOTE: Disable unregisters capabilities, so disabled plugins

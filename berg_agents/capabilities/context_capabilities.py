@@ -63,8 +63,9 @@ from typing import Any, NamedTuple
 
 from loguru import logger
 
-#: pydantic-ai-harness's own fallback when the model's real window
-#: cannot be resolved and config does not override it.
+#: The harness's own default window, held as a last resort: read from
+#: the harness at call time (see :func:`_harness_default_window`), and
+#: this copy is reached only when that read fails.
 _HARNESS_DEFAULT_WINDOW = 200_000
 
 #: Config key holding the context-window fallback. The configured
@@ -79,13 +80,35 @@ def _configured_fallback() -> int:
 
     Config owns the number: ``context_window.fallback`` from
     ``.berg-agents/bergagents.jsonc``. When it is absent the harness's
-    own conservative default applies, and the gauge reports
-    ``resolved: false`` — the number is a guess and says so.
+    own default applies, read from the harness so the two cannot drift.
     """
     configured = _fallback_context_window()
-    # No config? Let pydantic-ai-harness apply its own documented
-    # default rather than a number invented here in code.
-    return configured or _HARNESS_DEFAULT_WINDOW
+    # No config? The harness's own documented default, read at call time
+    # rather than copied into this file where it would drift.
+    return configured or _harness_default_window()
+
+
+def _harness_default_window() -> int:
+    """The harness's own default window, read rather than copied.
+
+    The number berg passes as ``fallback_context_window`` must agree
+    with the one the harness would apply itself, or a harness upgrade
+    moves one and not the other - silently. The module holding the
+    constant is private, so the read is guarded: a layout change there
+    falls back to the copy above, the one place a stale number can
+    still survive.
+    """
+    try:
+        # ruff: ignore[import-private-name] - the harness exports no
+        # public constant for its own default
+        from pydantic_ai_harness.compaction._context_window import (
+            DEFAULT_CONTEXT_WINDOW,
+        )
+
+        return int(DEFAULT_CONTEXT_WINDOW)
+    except Exception as exc:
+        logger.debug("harness default window unreadable: %s", exc)
+        return _HARNESS_DEFAULT_WINDOW
 
 
 def _fallback_context_window() -> int | None:
@@ -335,42 +358,6 @@ def _models_by_id(settings: Any) -> dict[str, Any]:
             # The provider-prefixed spelling the agent runs under.
             found[f"{provider_name}/{name}"] = entry
     return found
-
-
-def _declared_window_for(model_id: str) -> int | None:
-    """Look the model's declared window up in the providers block.
-
-    Split out of :func:`_model_context_window` so that function stays a
-    small guarded read: the guards belong at the edge, the lookup in its
-    own body, and a raise inside the lookup is handled identically to a
-    raise anywhere else in the chain.
-
-    :param model_id: The model to look up.
-    :return: The declared window in tokens, or None when none is declared.
-    """
-    try:
-        from berg_agents.config.settings import get_settings
-
-        models = _models_by_id(get_settings())
-    except Exception as exc:  # Defensive: compaction must never break.
-        logger.debug(
-            "model context window unreadable for {}: {}", model_id, exc
-        )
-        return None
-    entry = _lookup_model(models, model_id)
-    if not isinstance(entry, dict):
-        return None
-    limit = entry.get(_LIMIT_KEY)
-    if not isinstance(limit, dict):
-        return None
-    raw = limit.get(_CONTEXT_LIMIT_KEY)
-    if isinstance(raw, int) and raw > 0:
-        return raw
-    # A numeric string keeps config forgiving.
-    if isinstance(raw, str) and raw.strip().isdigit():
-        value = int(raw.strip())
-        return value if value > 0 else None
-    return None
 
 
 class ContextWindow(NamedTuple):
