@@ -211,12 +211,15 @@ def bind_session_scope(
     target = Path(directory).resolve()
     if base is not None:
         project_base = Path(base).resolve()
-        try:
-            target.relative_to(project_base)
-        except ValueError as exc:
+        # parents-containment - the shape the repo's other path guard uses
+        # (the seam's absolute() in ui/route_handlers/tools.py): a resolved
+        # path is confined when the project root is one of its parents, or
+        # is the path itself. Written this way rather than relative_to()
+        # because the two must not be "simplified" into each other.
+        if project_base not in target.parents and target != project_base:
             raise ValueError(
                 f"Session scope directory escapes project directory: {target}"
-            ) from exc
+            )
     target.mkdir(parents=True, exist_ok=True)
     out: list[Any] = []
     for tool in tools:
