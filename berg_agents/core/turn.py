@@ -39,15 +39,13 @@ it is available and importable, and the existing paths keep working.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-import logging
 from pathlib import Path
 from typing import Any
 
 from berg_agents.core.harness._inference import _ModelUnavailableError
 from berg_agents.core.interface import TaskComplexity
 from berg_agents.core.shared_context import SharedContext
-
-logger = logging.getLogger(__name__)
+from loguru import logger
 
 
 @dataclass
@@ -92,7 +90,7 @@ def read_shared_context(root_dir: Path) -> str:
     try:
         return SharedContext.resolve(root_dir).render() or ""
     except Exception as exc:  # Defensive: context must never break a turn.
-        logger.warning("shared context read skipped: %s", exc)
+        logger.warning("shared context read skipped: {}", exc)
         return ""
 
 
@@ -140,7 +138,7 @@ def record_turn_outcome(
         )
         return insight
     except Exception as exc:  # Defensive: recording must never break a turn.
-        logger.warning("turn outcome record skipped: %s", exc)
+        logger.warning("turn outcome record skipped: {}", exc)
         return None
 
 

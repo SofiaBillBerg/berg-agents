@@ -45,16 +45,15 @@ unattended work.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-import logging
 from typing import TYPE_CHECKING, Any
 
+from loguru import logger
 from pydantic_ai.capabilities import AbstractCapability
 
 if TYPE_CHECKING:
     from pydantic_ai import ModelRequestContext, RunContext
     from pydantic_ai.tools import ToolDefinition
 
-logger = logging.getLogger(__name__)
 
 #: Fixed advisory sent when the run crosses the soft threshold. Deliberately
 #: static: generating the text would cost the extra model call the check-in
@@ -154,7 +153,7 @@ class RunawayGuard(AbstractCapability[Any]):
             self.session_id, tool_calls=count, nudged=True
         )
         logger.info(
-            "Runaway guard: check-in reminder after %s tool calls (session %s)",
+            "Runaway guard: check-in reminder after {} tool calls (session {})",
             count,
             self.session_id,
         )
@@ -189,7 +188,7 @@ class RunawayGuard(AbstractCapability[Any]):
             try:
                 await guard_progress.reset(self.session_id)
             except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - the approval still releases the call
-                logger.warning("guard reset on approval skipped: %s", exc)
+                logger.warning("guard reset on approval skipped: {}", exc)
             return args
         from pydantic_ai.exceptions import ApprovalRequired
 
@@ -203,8 +202,8 @@ class RunawayGuard(AbstractCapability[Any]):
                 self.session_id, tool_calls=count, nudged=nudged
             )
             logger.warning(
-                "Runaway guard: pausing after %s unattended tool calls "
-                "(session %s, tool %s)",
+                "Runaway guard: pausing after {} unattended tool calls "
+                "(session {}, tool {})",
                 count,
                 self.session_id,
                 tool_def.name,

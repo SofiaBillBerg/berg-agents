@@ -50,17 +50,14 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 import json
-import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from berg_agents.config.paths import transcripts_dir
+from loguru import logger
 
 if TYPE_CHECKING:
     from berg_agents.durable_management.projects import ProjectRef
-
-
-logger = logging.getLogger(__name__)
 
 
 #: Sub-folder inside a project folder.
@@ -79,7 +76,7 @@ def _append_line(path: Path, record: dict[str, Any]) -> bool:
         return True
     except Exception as exc:
         logger.warning(
-            "Transcript append skipped (%s): %s", path.name, exc, exc_info=True
+            "Transcript append skipped ({}): {}", path.name, exc, exc_info=True
         )
         return False
 
@@ -92,7 +89,7 @@ def _read_lines(path: Path) -> list[dict[str, Any]]:
     try:
         text = path.read_text(encoding="utf-8")
     except Exception as exc:
-        logger.warning("Transcript read failed (%s): %s", path.name, exc)
+        logger.warning("Transcript read failed ({}): {}", path.name, exc)
         return records
     for lineno, line in enumerate(text.splitlines(), start=1):
         if not line.strip():
@@ -102,7 +99,7 @@ def _read_lines(path: Path) -> list[dict[str, Any]]:
         except Exception as exc:
             # One bad line must not lose the rest of the transcript.
             logger.warning(
-                "Transcript line %d unreadable in %s: %s",
+                "Transcript line {} unreadable in {}: {}",
                 lineno,
                 path.name,
                 exc,
@@ -171,7 +168,7 @@ def _dump_messages(messages: Any) -> list[tuple[str | None, dict[str, Any]]]:
         if len(dumped) == len(items):
             return list(zip(kinds, dumped, strict=True))
     except Exception as exc:
-        logger.warning("Transcript batch dump failed, per-message: %s", exc)
+        logger.warning("Transcript batch dump failed, per-message: {}", exc)
     # Per-message fallback: one undumpable message must not drop the rest.
     out: list[tuple[str | None, dict[str, Any]]] = []
     for item in items:
@@ -180,7 +177,7 @@ def _dump_messages(messages: Any) -> list[tuple[str | None, dict[str, Any]]]:
             out.append((str(getattr(item, "kind", None)), one[0]))
         except Exception as exc:
             logger.warning(
-                "Transcript message skipped (%s): %s", type(item).__name__, exc
+                "Transcript message skipped ({}): {}", type(item).__name__, exc
             )
     return out
 
@@ -359,7 +356,7 @@ def restore_messages(transcript: dict[str, Any]) -> list[Any]:
 
         return list(ModelMessagesTypeAdapter.validate_python(recorded))
     except Exception as exc:
-        logger.warning("Transcript restore failed: %s", exc)
+        logger.warning("Transcript restore failed: {}", exc)
         return []
 
 
@@ -398,7 +395,7 @@ def delete_transcript(session_id: str, project: ProjectRef) -> bool:
             path.unlink()
             return True
     except Exception as exc:
-        logger.warning("Transcript delete skipped (%s): %s", path.name, exc)
+        logger.warning("Transcript delete skipped ({}): {}", path.name, exc)
     return False
 
 

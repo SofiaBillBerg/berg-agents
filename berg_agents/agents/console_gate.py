@@ -20,7 +20,6 @@ allows, denies identical) so the resumed execution is not refused;
 from __future__ import annotations
 
 from dataclasses import dataclass
-import logging
 import os
 from typing import Any, ClassVar
 
@@ -32,8 +31,6 @@ from pydantic_ai_backends.capability import (
     ConsoleCapability,
 )
 from pydantic_ai_backends.permissions import PermissionOperation
-
-logger = logging.getLogger(__name__)
 
 #: The monitor tool that spawns a shell command, mapped to the execute
 #: operation so the compiled ruleset governs it like any other command.

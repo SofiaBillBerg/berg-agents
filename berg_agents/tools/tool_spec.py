@@ -41,13 +41,12 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 import fnmatch
 import inspect
-import logging
 from typing import Any, get_args, get_origin
 
 from berg_agents.capabilities.base import RiskClass  # canonical risk vocabulary
+from loguru import logger
 from pydantic import BaseModel, Field, create_model
 
-logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------

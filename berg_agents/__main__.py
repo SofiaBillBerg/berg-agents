@@ -23,10 +23,12 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Sequence
+import os
 import sys
 from typing import Any
 
 from berg_agents.app import BergAgentsApp
+from berg_agents.config.logging import configure_logger_from_env
 
 
 class _SplitListAction(argparse.Action):
@@ -116,6 +118,15 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
 def main() -> None:
     """Serve the web app."""
     opts = _parse_args(sys.argv[1:])
+    effective_level = (
+        "DEBUG"
+        if opts.debug and opts.log_level == "info"
+        else opts.log_level.upper()
+    )
+    os.environ["BERG_LOG_LEVEL"] = effective_level
+    os.environ.setdefault("BERG_CONSOLE_LOG_LEVEL", opts.log_level.upper())
+    configure_logger_from_env(default_level=effective_level)
+
     BergAgentsApp.create().serve(
         host=opts.host,
         port=opts.port,

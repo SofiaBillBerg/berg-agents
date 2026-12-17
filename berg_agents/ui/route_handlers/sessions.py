@@ -23,7 +23,6 @@ chat sessions: list, create, current, get (restore), rename, delete.
 
 from __future__ import annotations
 
-import logging
 from typing import Any, Literal
 
 from berg_agents.agent_utilities.agent_card import DEFAULT_AGENT
@@ -38,6 +37,7 @@ from berg_agents.ui.schemas import (
 )
 from berg_agents.ui.sessions import SessionManager
 from fastapi import APIRouter, HTTPException
+from loguru import logger
 
 # Registered here as well as at app boot: this is the module that reads
 # stored sessions, and the warning fires on deserialization. A class the
@@ -45,8 +45,6 @@ from fastapi import APIRouter, HTTPException
 # part is imported by the reader too - it cannot depend on something else
 # having been imported first.
 from pydantic_ai_harness.peers import PeerMessagePart, read_peer_message  # ruff: ignore[unused-import] - registration, not use
-
-logger = logging.getLogger(__name__)
 
 
 def _unique_ui_message_id(
@@ -310,7 +308,7 @@ async def _recover_transcript(
     try:
         await store.save(summary=saved.summary, messages=recovered)
     except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - logged
-        logger.warning("transcript backfill skipped: %s", exc)
+        logger.warning("transcript backfill skipped: {}", exc)
     return recovered
 
 
@@ -413,7 +411,7 @@ async def _durable_peer_pending(
         )
         return peer_pending, durable_own
     except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a durable read must not break the tree
-        logger.info("durable peer tree read skipped: %s", exc)
+        logger.info("durable peer tree read skipped: {}", exc)
         return {}, None
 
 
@@ -460,7 +458,7 @@ async def _session_runs(sessions: Any, session_id: str) -> dict[str, Any]:
             # Logged, not swallowed: a manager that cannot be read is why
             # a run is missing from the tree, and that should be visible
             # rather than looking like no work happened.
-            logger.info("session runs read skipped: %s", exc)
+            logger.info("session runs read skipped: {}", exc)
             continue
         for handle in (handles or {}).values():
             # A handle learns its conversation id when the run finishes;
@@ -506,7 +504,7 @@ async def _session_runs(sessions: Any, session_id: str) -> dict[str, Any]:
         # An unavailable pool or table must not make the tree unavailable:
         # live runs are still readable, and the durable half is an
         # addition, not the only source.
-        logger.info("session runs durable read skipped: %s", exc)
+        logger.info("session runs durable read skipped: {}", exc)
 
     # One row per peer, on the key the frontend reads, with the live
     # entry winning over its recorded counterpart.

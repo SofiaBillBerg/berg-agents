@@ -24,12 +24,10 @@ a set of recorded fields rather than a second type pretending to be one.
 from __future__ import annotations
 
 import json
-import logging
 from typing import Any
 
 from berg_agents.durable_management import postgres
-
-logger = logging.getLogger(__name__)
+from loguru import logger
 
 #: The one coordination-traffic table.
 TABLE = "durable_coordination_messages"
@@ -177,7 +175,7 @@ async def recent(project_id: str, limit: int = 200) -> list[dict[str, Any]]:
             # must not be silent either: "skipped" and "absent" look
             # identical from outside, and this module exists to make
             # coordination traffic legible.
-            logger.warning("coordination row %s skipped: %s", row["id"], exc)
+            logger.warning("coordination row {} skipped: {}", row["id"], exc)
             continue
         entry["ts"] = row["ts"].isoformat()
         out.append(entry)

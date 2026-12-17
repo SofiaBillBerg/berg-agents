@@ -51,14 +51,12 @@ history changes nothing.
 from __future__ import annotations
 
 from dataclasses import replace
-import logging
 from typing import Any
 
+from loguru import logger
 from pydantic_ai import ModelMessage, ModelRequest, UserPromptPart
 from pydantic_ai.capabilities import ProcessHistory
 from pydantic_ai.messages import ToolReturnPart
-
-logger = logging.getLogger(__name__)
 
 #: Adjacent user-prompt requests that must exist before folding is worth it.
 _MIN_FOLD_REQUESTS = 2
@@ -288,7 +286,7 @@ def coalesce_user_turns(messages: list[ModelMessage]) -> list[ModelMessage]:
         a is not b for a, b in zip(result, merged)
     ):
         logger.info(
-            "Turn shape normalized: %d user prompt part(s) merged into one "
+            "Turn shape normalized: {} user prompt part(s) merged into one "
             "turn per request (strict chat templates reject two user "
             "turns in a row).",
             sum(len(m.parts) for m in merged)
@@ -309,5 +307,5 @@ def build_turn_shape_capability() -> Any | None:
     try:
         return ProcessHistory(coalesce_user_turns, id="chat-process_history")
     except Exception as exc:  # pragma: no cover - import-time failure only
-        logger.warning("Turn-shape normalizer unavailable: %s", exc)
+        logger.warning("Turn-shape normalizer unavailable: {}", exc)
         return None

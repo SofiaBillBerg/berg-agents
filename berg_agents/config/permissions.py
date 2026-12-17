@@ -1,6 +1,6 @@
 # Berg Agents is a sophisticated multi-agent system built with a modular, extensible architecture. The system follows a harness-based execution model with multiple specialized agents working together.
 #
-# Copyright (C) 2026 Sofia Billger Bergström <[EMAIL]>
+# Copyright (C) 2026 Sofia Billger Bergström <sofia.billger.bergstrom@gmail.com>
 #
 # This program is free software: you can redistribute it and/or modify
 # it under the terms of the GNU Affero General Public License as
@@ -43,13 +43,13 @@ approval card (see agents/console_gate.py).
 
 from __future__ import annotations
 
-import logging
 from typing import TYPE_CHECKING, Any
+
+from loguru import logger
 
 if TYPE_CHECKING:
     from pydantic_ai_backends.permissions import PermissionAction
 
-logger = logging.getLogger(__name__)
 
 #: Config block holding the policy, and the modes it accepts.
 _BLOCK = "permissions"
@@ -64,7 +64,7 @@ def _block() -> dict[str, Any]:
         raw = get_settings().model_dump().get(_BLOCK)
         return dict(raw) if isinstance(raw, dict) else {}
     except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - logged
-        logger.warning("permissions config unreadable: %s", exc)
+        logger.warning("permissions config unreadable: {}", exc)
         return {}
 
 

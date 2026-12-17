@@ -42,15 +42,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import UTC, datetime
 import json
-import logging
 from pathlib import Path
 from typing import Any
 
 from berg_agents.config.paths import project_dir as paths_project_dir
 from berg_agents.config.paths import project_id_for as paths_project_id_for
 from berg_agents.config.paths import projects_dir, resolve_root
-
-logger = logging.getLogger(__name__)
+from loguru import logger
 
 #: Names under the global config dir.
 _RECORD_NAME = "project.json"
@@ -135,7 +133,7 @@ def resolve_project(root_dir: str | Path | None) -> ProjectRef:
             # Without the record the project still resolves; only the
             # stable metadata is lost, so warn loudly and carry on.
             logger.warning(
-                "Project record not written for %s: %s", project_id, exc
+                "Project record not written for {}: {}", project_id, exc
             )
     return ProjectRef(
         id=project_id, name=name, root_dir=str(resolved), dir=folder
@@ -153,8 +151,8 @@ def _warn_on_root_mismatch(
     existing = str(recorded.get("root_dir") or "")
     if existing and existing != root_dir:
         logger.warning(
-            "Project id %r maps to two roots; keeping the first (%s), "
-            "this session is %s",
+            "Project id {!r} maps to two roots; keeping the first ({}), "
+            "this session is {}",
             project_id,
             existing,
             root_dir,
@@ -169,7 +167,7 @@ def project_record(project_id: str) -> dict[str, Any] | None:
     try:
         parsed = json.loads(path.read_text(encoding="utf-8"))
     except Exception as exc:
-        logger.warning("Project record unreadable (%s): %s", project_id, exc)
+        logger.warning("Project record unreadable ({}): {}", project_id, exc)
         return None
     return parsed if isinstance(parsed, dict) else None
 
@@ -189,7 +187,7 @@ def list_projects() -> list[dict[str, Any]]:
             continue
         record = project_record(folder.name)
         if record is None:
-            logger.debug("Project %r has no record; skipped", folder.name)
+            logger.debug("Project {!r} has no record; skipped", folder.name)
             continue
         record.setdefault("id", folder.name)
         projects.append(record)

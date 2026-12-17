@@ -26,14 +26,16 @@ from __future__ import annotations
 
 from typing import Any
 
+from loguru import logger
+
+# Keep library silent by default until the host application enables it.
+logger.disable("berg_agents")  # ruff: ignore[non-empty-init-module]
+
 # Deliberately not a bare re-export list: the exports must resolve on first use
 # (see the docstring), which PEP 562 puts in this file rather than in a helper
 # module. The rule is waived with the reason kept beside it.
 # ruff: ignore[non-empty-init-module]
 
-#: The names this package exports, and the module each lives in. Kept as data
-#: so the lazy ``__getattr__`` below stays a lookup rather than a hardcoded
-#: ladder, and so a new export is one line here.
 _EXPORTS = {
     "AbstractAgent": "berg_agents.core",
     "AgentResult": "berg_agents.core",
@@ -43,6 +45,7 @@ _EXPORTS = {
     "RouterStats": "berg_agents.core",
     "TaskComplexity": "berg_agents.core",
     "TaskContext": "berg_agents.core",
+    "configure_logger": "berg_agents.config.logging",
     "get_app": "berg_agents.app"}
 
 

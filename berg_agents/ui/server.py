@@ -29,7 +29,6 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-import logging
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +41,7 @@ from berg_agents.ui.sessions import SessionManager
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
+from loguru import logger
 
 # The ``Peers`` capability's message part, imported before any other berg
 # import: a stored message that carries one deserializes through a registry
@@ -57,8 +57,6 @@ from pydantic_ai_harness.peers import PeerMessagePart, read_peer_message  # ruff
 #: class in the registry pydantic-ai falls back to
 #: ``UnknownCapabilityPart`` and warns on every read - which is what the
 #: sessions endpoint did for every transcript that had been messaged.
-
-logger = logging.getLogger(__name__)
 
 
 def _plugin_asset_file(folder: str, path: str) -> Path | None:
@@ -157,9 +155,9 @@ async def _lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         # Report only: the chat role's tool count says the manager came
         # up with plugins loaded. Never raise — the server must start.
         tools = await get_plugin_tools_for("chat")
-        logger.info("Plugin tools warmed: %d tools", len(tools))
+        logger.info("Plugin tools warmed: {} tools", len(tools))
     except Exception as exc:
-        logger.warning("Plugin warmup skipped: %s", exc)
+        logger.warning("Plugin warmup skipped: {}", exc)
 
     # Declarative agents (.berg-agents/agents/*.yaml) join the harness
     # registry so /api/agents lists them and /api/agents/active selects
@@ -170,7 +168,7 @@ async def _lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
         register_spec_agents(app.state.harness)
     except Exception as exc:
-        logger.warning("Spec agent registration skipped: %s", exc)
+        logger.warning("Spec agent registration skipped: {}", exc)
 
     # Runtime capability authoring: the chat endpoint needs the live
     # instance to inject store.load_active() into every run, so it is
@@ -183,7 +181,7 @@ async def _lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             directory=authored_capabilities_dir()
         )
     except Exception as exc:
-        logger.warning("Capability authoring skipped: %s", exc)
+        logger.warning("Capability authoring skipped: {}", exc)
 
     # Shared Context seeding: a section named in SECTIONS with no file
     # behind it is a name, not a place — the prompt tells the agent to
@@ -196,9 +194,9 @@ async def _lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
         seeded = SharedContext.resolve(None).seed_missing()
         if seeded:
-            logger.info("Shared Context seeded: %s", ", ".join(seeded))
+            logger.info("Shared Context seeded: {}", ", ".join(seeded))
     except Exception as exc:
-        logger.warning("Shared Context seeding skipped: %s", exc)
+        logger.warning("Shared Context seeding skipped: {}", exc)
     # The Postgres connection the stores share: the conversation store,
     # the step store, the outcomes and guard-progress tables. The durable
     # execution engine is not started here — a turn runs in this process,
@@ -220,11 +218,11 @@ async def _lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         if stats is not None and history:
             stats.adopt(history)
         logger.info(
-            "Router history rehydrated: %d rows",
+            "Router history rehydrated: {} rows",
             sum(map(len, history.values())),
         )
     except Exception as exc:
-        logger.warning("Postgres not started: %s", exc)
+        logger.warning("Postgres not started: {}", exc)
     # Sessions whose delegated peer finished while this process was down
     # would otherwise sit parked on a decision nobody needs to make: the
     # peer's recorded output is delivered as the delegation's ToolReturn
@@ -239,12 +237,12 @@ async def _lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             resumed = await resume_finished_peer_parks(sessions)
             if resumed:
                 logger.info(
-                    "Auto-delivered peer results on boot for %d session(s): %s",
+                    "Auto-delivered peer results on boot for {} session(s): {}",
                     len(resumed),
                     ", ".join(resumed),
                 )
     except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a sweep must not block boot
-        logger.warning("Peer park auto-delivery skipped: %s", exc)
+        logger.warning("Peer park auto-delivery skipped: {}", exc)
     try:
         yield
     finally:
@@ -256,13 +254,13 @@ async def _lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
             _live_run.request_live_stream_shutdown()
         except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - shutdown must not fail on this
-            logger.warning("live-stream shutdown signal failed: %s", exc)
+            logger.warning("live-stream shutdown signal failed: {}", exc)
         try:
             from berg_agents.durable_management import postgres
 
             await postgres.stop()
         except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - logged
-            logger.warning("Postgres shutdown: %s", exc)
+            logger.warning("Postgres shutdown: {}", exc)
 
 
 def _boot_selection(
@@ -412,15 +410,6 @@ def create_app(
         providers=resolved_providers,
         web_port=web_port,
     )
-    print(
-        "DEBUG create_router routes:",
-        len(router.routes),
-        "chat/stream:",
-        any(
-            getattr(r, "path", None) == "/api/chat/stream"
-            for r in router.routes
-        ),
-    )
     app.include_router(router)
 
     # Berg's agents are peers over A2A: each registry entry gets a card and a
@@ -438,7 +427,7 @@ def create_app(
     except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a protocol must not stop the app
         # Failure-isolated like the plugin warmup above: the web UI and chat
         # keep serving even if the A2A surface cannot start.
-        logger.warning("A2A agent surface not mounted: %s", exc)
+        logger.warning("A2A agent surface not mounted: {}", exc)
 
     @app.get("/api/health")
     async def health() -> dict[str, str]:

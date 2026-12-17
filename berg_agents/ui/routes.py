@@ -26,7 +26,6 @@ for native Vercel AI SSE protocol - no manual event-loop / SSE translation neede
 
 from __future__ import annotations
 
-import logging
 from typing import Any
 
 from berg_agents.core.harness import Harness
@@ -48,8 +47,6 @@ from berg_agents.ui.route_handlers.sessions import (
 from berg_agents.ui.route_handlers.tools import register_tool_routes
 from berg_agents.ui.sessions import SessionManager
 from fastapi import APIRouter
-
-logger = logging.getLogger(__name__)
 
 
 #: Give up on a chat stream after this many consecutive empty responses.

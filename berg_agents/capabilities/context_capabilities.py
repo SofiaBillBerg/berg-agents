@@ -58,11 +58,10 @@ resolves the same way wherever the agent happens to be working.
 
 from __future__ import annotations
 
-import logging
 from pathlib import Path
 from typing import Any, NamedTuple
 
-logger = logging.getLogger(__name__)
+from loguru import logger
 
 #: pydantic-ai-harness's own fallback when the model's real window
 #: cannot be resolved and config does not override it.
@@ -110,7 +109,7 @@ def _fallback_context_window() -> int | None:
                 if value > 0:
                     return value
     except Exception as exc:  # Defensive: compaction must never break.
-        logger.debug("context_window config unreadable: %s", exc)
+        logger.debug("context_window config unreadable: {}", exc)
     return None
 
 
@@ -139,13 +138,13 @@ def _context_window_fraction(key: str, default: float) -> float:
         block = get_settings().model_dump().get(_CONTEXT_WINDOW_KEY)
         raw = block.get(key) if isinstance(block, dict) else None
     except Exception as exc:  # Defensive: compaction must never break.
-        logger.debug("context_window config unreadable: %s", exc)
+        logger.debug("context_window config unreadable: {}", exc)
         return default
     if isinstance(raw, str):
         try:
             raw = float(raw.strip())
         except ValueError:
-            logger.warning("context_window.%s is not a number: %r", key, raw)
+            logger.warning("context_window.{} is not a number: {!r}", key, raw)
             return default
     if (
         isinstance(raw, bool)
@@ -153,7 +152,7 @@ def _context_window_fraction(key: str, default: float) -> float:
         or not 0 < raw < 1
     ):
         logger.warning(
-            "context_window.%s must be between 0 and 1: %r", key, raw
+            "context_window.{} must be between 0 and 1: {!r}", key, raw
         )
         return default
     return float(raw)
@@ -245,7 +244,7 @@ def _model_limit(model_id: str | None) -> ModelLimit | None:
 
         entry = _lookup_model(_models_by_id(get_settings()), model_id)
     except Exception as exc:  # Defensive: compaction must never break.
-        logger.debug("model limit unreadable for %s: %s", model_id, exc)
+        logger.debug("model limit unreadable for {}: {}", model_id, exc)
         return None
     if not isinstance(entry, dict):
         return None
@@ -355,7 +354,7 @@ def _declared_window_for(model_id: str) -> int | None:
         models = _models_by_id(get_settings())
     except Exception as exc:  # Defensive: compaction must never break.
         logger.debug(
-            "model context window unreadable for %s: %s", model_id, exc
+            "model context window unreadable for {}: {}", model_id, exc
         )
         return None
     entry = _lookup_model(models, model_id)
@@ -466,7 +465,7 @@ def _decision_config() -> dict[str, Any]:
                 if isinstance(value, str) and value.strip():
                     cfg[key] = value.strip()
     except Exception as exc:  # Defensive: compaction must never break.
-        logger.debug("decision_model config unreadable: %s", exc)
+        logger.debug("decision_model config unreadable: {}", exc)
     return cfg
 
 
@@ -524,7 +523,7 @@ def _relevance_tier(window: ContextWindow, fraction: float) -> list[Any]:
         ]
     except Exception as exc:
         logger.warning(
-            "RelevanceCompaction tier unavailable: %s", exc, exc_info=True
+            "RelevanceCompaction tier unavailable: {}", exc, exc_info=True
         )
         return []
 
@@ -544,7 +543,7 @@ def build_decision_model() -> Any | None:
     raw_url = (os.environ.get(cfg["base_url_env"]) or "").strip()
     if not raw_url:
         logger.debug(
-            "No decision model configured (%s unset); the relevance "
+            "No decision model configured ({} unset); the relevance "
             "tier is skipped.",
             cfg["base_url_env"],
         )
@@ -560,7 +559,7 @@ def build_decision_model() -> Any | None:
         return SystemOneModel(cfg["name"], provider=provider)
     except Exception as exc:
         logger.warning(
-            "Decision model unavailable (%s=%s): %s",
+            "Decision model unavailable ({}={}): {}",
             cfg["base_url_env"],
             cfg["name"],
             exc,
@@ -794,7 +793,7 @@ def build_compaction_capabilities(model_id: str | None = None) -> list[Any]:
                 id="chat-warn_near_limits",
             )])
     except Exception as exc:
-        logger.warning("Compaction capabilities unavailable: %s", exc)
+        logger.warning("Compaction capabilities unavailable: {}", exc)
     return capabilities
 
 
@@ -842,7 +841,7 @@ def build_memory_capability(root_dir: Path) -> Any:
         # No second store: the notebook is Markdown under the config dir,
         # and a sqlite fallback would put memory somewhere the user cannot
         # read or edit. Say so and run without memory instead.
-        logger.warning("File-backed memory unavailable: %s", exc)
+        logger.warning("File-backed memory unavailable: {}", exc)
         return None
 
 
@@ -948,7 +947,7 @@ def build_persistence_capabilities(root_dir: Path) -> list[Any]:
             )
         )
     except Exception as exc:
-        logger.warning("Persistence capabilities unavailable: %s", exc)
+        logger.warning("Persistence capabilities unavailable: {}", exc)
     return capabilities
 
 
@@ -977,7 +976,7 @@ def build_context_capabilities(
         capabilities.append(memory)
     capabilities.extend(build_persistence_capabilities(root_dir))
     logger.info(
-        "Context capabilities ready: %s",
+        "Context capabilities ready: {}",
         [type(capability).__name__ for capability in capabilities],
     )
     return capabilities

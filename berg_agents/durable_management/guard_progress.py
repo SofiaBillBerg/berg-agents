@@ -30,12 +30,9 @@ count that arrives late decides the wrong thing.
 
 from __future__ import annotations
 
-import logging
 from typing import Any
 
 from berg_agents.durable_management import postgres
-
-logger = logging.getLogger(__name__)
 
 #: The one guard table.
 TABLE = "durable_guard_progress"

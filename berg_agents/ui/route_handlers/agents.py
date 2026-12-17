@@ -24,7 +24,6 @@ active-agent selection (mirrors ``/api/providers/active``).
 
 from __future__ import annotations
 
-import logging
 from typing import Annotated, Any
 
 from plugin_system.session_scope import safe_segment
@@ -36,8 +35,7 @@ from berg_agents.ui.route_handlers.chat import _build_turn_agent
 from berg_agents.ui.selection import write_active_agent
 from berg_agents.ui.sessions import SessionManager
 from fastapi import APIRouter, HTTPException, Query, Response
-
-logger = logging.getLogger(__name__)
+from loguru import logger
 
 
 def _sanitize_session_id(raw: str | None) -> str | None:
@@ -172,7 +170,7 @@ def register_agent_routes(
             )
         except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - 404 is honest
             logger.info(
-                "agent %s could not be built for export: %s", agent_name, exc
+                "agent {} could not be built for export: {}", agent_name, exc
             )
             raise HTTPException(
                 status_code=502,

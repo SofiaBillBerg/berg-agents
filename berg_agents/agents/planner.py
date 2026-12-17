@@ -36,7 +36,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import json
-import logging
 from typing import Any, ClassVar
 
 from berg_agents.core.interface import (
@@ -47,8 +46,6 @@ from berg_agents.core.interface import (
 )
 from pydantic_ai import RunContext
 from pydantic_deep import DeepAgentDeps
-
-logger = logging.getLogger(__name__)
 
 __all__ = [
     "Planner",

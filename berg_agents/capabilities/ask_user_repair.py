@@ -43,9 +43,9 @@ in the question the user is then asked to answer.
 from __future__ import annotations
 
 import json
-import logging
 from typing import Any
 
+from loguru import logger
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai_harness.ask_user import TOOL_NAME
 
@@ -58,8 +58,6 @@ from pydantic_ai_harness.ask_user._types import (  # ruff: ignore[import-private
     MAX_OPTIONS,
     MAX_QUESTION_LENGTH,
 )
-
-logger = logging.getLogger(__name__)
 
 #: The harness tool whose arguments this repairs (its public export).
 ASK_USER_TOOL_NAME = TOOL_NAME
@@ -276,7 +274,7 @@ class AskUserRepair(AbstractCapability):
             # model is told what was wrong rather than silently fixed.
             raise error
         logger.info(
-            "ask_user_question repaired to fit the harness limits (%d questions)",
+            "ask_user_question repaired to fit the harness limits ({} questions)",
             len(repaired["questions"]),
         )
         return repaired

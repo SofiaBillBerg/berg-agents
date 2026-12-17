@@ -62,14 +62,12 @@ dynamic-model middleware) go through :func:`resolve_model`.
 
 from __future__ import annotations
 
-import logging
 import os
 import re
 from typing import Any
 
 from berg_agents.config.paths import project_root
-
-logger = logging.getLogger(__name__)
+from loguru import logger
 
 __all__ = [
     "first_declared_model",
@@ -121,9 +119,8 @@ def _expand_value(value: Any) -> Any:
                 if vals.get(var) is not None:
                     return vals[var]
             except Exception as e:
-                logger = logging.getLogger(__name__)
                 logger.warning(
-                    "Failed to read .env file for variable expansion: %s", e
+                    "Failed to read .env file for variable expansion: {}", e
                 )
             return ""
         return value
@@ -242,8 +239,8 @@ def resolve_default_model(
             # Loud, not fatal: a run must still start, and an undeclared
             # default is a config typo rather than a broken install.
             logger.warning(
-                "default_model %r is not declared in any provider block; "
-                "using the first model under %r",
+                "default_model {!r} is not declared in any provider block; "
+                "using the first model under {!r}",
                 asked,
                 acting or "(no acting provider)",
             )
@@ -252,15 +249,15 @@ def resolve_default_model(
         # a name removed from the providers block. Saying so is the point:
         # a run starting on something else must say which something.
         logger.warning(
-            "default_model %r is set but resolves to no declared model; "
-            "using the first model under %r.",
+            "default_model {!r} is set but resolves to no declared model; "
+            "using the first model under {!r}.",
             str(acting_cfg.get("default_model") or "").strip(),
             acting or "(no acting provider)",
         )
     elif not asked:
         logger.warning(
             "No default_model is configured; using the first model "
-            "declared under %r. Set 'defaultModel' in "
+            "declared under {!r}. Set 'defaultModel' in "
             ".berg-agents/bergagents.jsonc so an unnamed run does not "
             "depend on provider choice.",
             acting or "(no acting provider)",
@@ -274,8 +271,8 @@ def resolve_default_model(
     # fatal.
     fallback = str(first_declared_model(acting_cfg) or "")
     logger.warning(
-        "No default_model is configured and provider %r declares no "
-        "model; falling back to the first declared model (%s). Set "
+        "No default_model is configured and provider {!r} declares no "
+        "model; falling back to the first declared model ({}). Set "
         "'defaultModel' in .berg-agents/bergagents.jsonc so an unnamed "
         "run does not depend on provider choice.",
         acting or "(no acting provider)",

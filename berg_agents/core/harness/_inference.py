@@ -47,14 +47,12 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
-import logging
 import re
 from typing import Any
 
 from berg_agents.agent_utilities.deps import AgentDeps
 from berg_agents.core.interface import TaskComplexity
-
-logger = logging.getLogger(__name__)
+from loguru import logger
 
 #: Per-call timeout (seconds) for synchronous model inference.
 #: The registry default (``6000000``ms in bergagents.jsonc) is

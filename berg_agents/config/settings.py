@@ -214,7 +214,7 @@ If a task seems to need anything outside this list, say plainly it
 cannot be done with the available tools. Calls to unknown tool
 names fail; on failure, continue with a tool from the list above.
 
-WORKFLOW:
+TOOL USE:
 1. If the request NAMES A FILE, call read_file on it directly - do not list
    the directory first. Listing is for when you do not know the paths.
 2. Call ls only when the request names a directory, or when you have

@@ -25,12 +25,9 @@ the model and provider information.
 
 from __future__ import annotations
 
-import logging
 from typing import Any
 
 from berg_agents.config.paths import project_root, resolve_config_dir
-
-log = logging.getLogger(__name__)
 
 #: Default location of the user-editable profiles .berg-agents, resolved from the
 #: package root so it works regardless of the process working directory.

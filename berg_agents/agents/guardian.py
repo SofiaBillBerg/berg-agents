@@ -45,7 +45,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from dataclasses import field as dc_field
-import logging
 import re
 from typing import Any
 
@@ -54,8 +53,6 @@ from pydantic import BaseModel
 from pydantic import Field as PydField
 from pydantic_ai import RunContext
 from pydantic_deep import DeepAgentDeps
-
-logger = logging.getLogger(__name__)
 
 # Risk patterns for automatic high-risk classification.
 HIGH_RISK_PATTERNS: list[str] = [

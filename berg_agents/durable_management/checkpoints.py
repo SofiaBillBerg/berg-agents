@@ -24,12 +24,10 @@ restorable snapshot, and it lives with the rest of berg's durable state.
 from __future__ import annotations
 
 import json
-import logging
 from typing import Any
 
 from berg_agents.durable_management import postgres
-
-logger = logging.getLogger(__name__)
+from loguru import logger
 
 #: The one checkpoint table.
 TABLE = "durable_checkpoints"
@@ -387,7 +385,7 @@ def checkpoint_capability(
         # A typo in the config used to raise inside the library at the
         # worst time; fall back loudly instead.
         logger.warning(
-            "unknown checkpoint frequency %r, using 'every_tool'", frequency
+            "unknown checkpoint frequency {!r}, using 'every_tool'", frequency
         )
         frequency = "every_tool"
 

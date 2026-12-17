@@ -27,15 +27,13 @@ from __future__ import annotations
 import asyncio
 from functools import lru_cache
 import json
-import logging
 from typing import Any
 
 from berg_agents.core.harness import Harness
 from berg_agents.ui.schemas import ToolExecuteRequest, ToolExecuteResponse
 from berg_agents.ui.sessions import SessionManager
 from fastapi import APIRouter, HTTPException, Request
-
-logger = logging.getLogger(__name__)
+from loguru import logger
 
 
 async def _run_task_tool(
@@ -237,7 +235,7 @@ async def _list_mcp_tools() -> dict[str, Any]:
                     for t in specs
                 ]
         except Exception as exc:  # A dead server must not break the list.
-            logger.warning("MCP listing skipped for %s: %s", server, exc)
+            logger.warning("MCP listing skipped for {}: {}", server, exc)
             continue
         for bare, description, schema in rows:
             if not _allowed_mcp_call(server, bare):
@@ -313,7 +311,7 @@ async def _execute_mcp_tool(
         except HTTPException:
             raise
         except Exception as exc:
-            logger.warning("MCP call %s.%s failed: %s", server, tool, exc)
+            logger.warning("MCP call {}.{} failed: {}", server, tool, exc)
             raise HTTPException(
                 status_code=502, detail=f"{server}.{tool} unavailable: {exc}"
             ) from exc
@@ -369,7 +367,7 @@ def _console_toolset() -> Any:
 
         return berg_console_capability(_SeamProfile()).get_toolset()
     except Exception as exc:
-        logger.warning("console toolset unavailable: %s", exc)
+        logger.warning("console toolset unavailable: {}", exc)
         return None
 
 
@@ -563,7 +561,7 @@ async def _execute_seam(
             tool="execute", output=f"Error: {exc}", status="error"
         )
     except Exception as exc:
-        logger.warning("execute failed: %s", exc)
+        logger.warning("execute failed: {}", exc)
         return ToolExecuteResponse(
             tool="execute", output=f"execute failed: {exc}", status="error"
         )
@@ -694,7 +692,7 @@ def register_tool_routes(
                     tool=name, output=f"Error: {exc}", status="error"
                 )
             except Exception as exc:
-                logger.warning("File tool %s failed: %s", name, exc)
+                logger.warning("File tool {} failed: {}", name, exc)
                 return ToolExecuteResponse(
                     tool=name, output=f"{name} failed: {exc}", status="error"
                 )

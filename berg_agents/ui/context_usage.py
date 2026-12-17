@@ -30,11 +30,10 @@ persisted stale "73%" would be a lie.
 
 from __future__ import annotations
 
-import logging
 import threading
 from typing import Any
 
-logger = logging.getLogger(__name__)
+from loguru import logger
 
 #: Latest reading per session id. Guarded by _LOCK: the agent may report
 #: from a worker thread while an HTTP handler reads it.
@@ -70,7 +69,7 @@ def record(session_id: str | None, event: Any) -> None:
             # the model's real one, so the gauge can say it is a guess.
             "resolved": bool(getattr(event, "resolved", False))}
     except Exception as exc:
-        logger.debug("context usage reading skipped: %s", exc)
+        logger.debug("context usage reading skipped: {}", exc)
         return
     with _lock:
         previous = _latest.get(session_id)

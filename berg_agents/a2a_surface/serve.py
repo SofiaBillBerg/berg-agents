@@ -13,7 +13,6 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 from typing import Any
 
 from a2a.helpers import new_task_from_user_message
@@ -34,8 +33,7 @@ from a2a.types import (
     Part,
 )
 from fastapi import FastAPI
-
-logger = logging.getLogger(__name__)
+from loguru import logger
 
 
 def _text_of_part(part: Any) -> str | None:
@@ -248,7 +246,7 @@ class BergAgentExecutor(AgentExecutor):
             #    while EventConsumer / ResultAggregator drains the queue.
             answer = await asyncio.to_thread(self._run, prompt)
         except Exception as exc:
-            logger.warning("[a2a] agent %s failed: %s", self.name, exc)
+            logger.warning("[a2a] agent {} failed: {}", self.name, exc)
             await updater.failed(
                 _message([Part(text=f"{self.name} could not run: {exc}")])
             )
@@ -349,4 +347,4 @@ def serve_berg_agents(app: FastAPI, *, harness: Any, base_url: str) -> None:
                 handler, rpc_url=f"/a2a/{name}"
             ),
         )
-        logger.info("[a2a] serving agent %s at /a2a/%s", name, name)
+        logger.info("[a2a] serving agent {} at /a2a/{}", name, name)

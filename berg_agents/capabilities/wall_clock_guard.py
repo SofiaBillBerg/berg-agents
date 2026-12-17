@@ -42,17 +42,15 @@ answered.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-import logging
 import time
 from typing import TYPE_CHECKING, Any
 
+from loguru import logger
 from pydantic_ai.capabilities import AbstractCapability
 
 if TYPE_CHECKING:
     from pydantic_ai import RunContext
     from pydantic_ai.tools import ToolDefinition
-
-logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -142,7 +140,7 @@ class WallClockGuard(AbstractCapability[Any]):
         # forever.
         self._stretch_started = time.monotonic()
         logger.warning(
-            "Wall-clock guard: pausing %s after %.0f minutes (limit %.0f "
+            "Wall-clock guard: pausing {} after %.0f minutes (limit %.0f "
             "minutes)",
             tool_def.name,
             elapsed / 60,

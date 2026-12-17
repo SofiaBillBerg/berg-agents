@@ -28,7 +28,6 @@ import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 import contextlib
 from dataclasses import replace
-import logging
 from typing import Any
 
 from berg_agents.agent_utilities.agent_card import DEFAULT_AGENT
@@ -50,6 +49,7 @@ from berg_agents.ui.live_run import register as register_live_run
 from berg_agents.ui.sessions import SessionManager
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
+from loguru import logger
 from pydantic_ai import DeferredToolResults, ToolReturn
 from pydantic_ai.messages import (
     ModelRequest,
@@ -73,8 +73,6 @@ from pydantic_ai_harness.ask_user import (
     AskUserResponse,
     ask_user_result,
 )
-
-logger = logging.getLogger(__name__)
 
 #: Seconds a live turn's feed may stay silent before the server
 #: sends an SSE comment, keeping the connection warm while the run is
@@ -146,7 +144,7 @@ def _recorded_tool_returns(session_id: str, root_dir: str) -> dict[str, Any]:
                 return found
         return {}
     except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - logged
-        logger.warning("Recorded tool returns unreadable: %s", exc)
+        logger.warning("Recorded tool returns unreadable: {}", exc)
         return {}
 
 
@@ -415,7 +413,7 @@ def _ask_user_answer_from_output(
         # An answer that does not fit its question (unknown header, a label
         # the question never offered, unreadable args) is dropped: the run
         # simply stays paused and the card stays up.
-        logger.warning("question answer skipped for %s: %s", tool_call_id, exc)
+        logger.warning("question answer skipped for {}: {}", tool_call_id, exc)
         return None
 
 
@@ -476,7 +474,7 @@ async def cap_tool_results(events: Any) -> Any:
             name = str(getattr(part, "tool_name", "") or "tool")
             dropped = len(content) - MAX_TOOL_RESULT_CHARS
             logger.warning(
-                "tool %s returned %d chars; capped to %d before streaming",
+                "tool {} returned {} chars; capped to {} before streaming",
                 name,
                 len(content),
                 MAX_TOOL_RESULT_CHARS,
@@ -733,7 +731,7 @@ async def _durable_step(
     try:
         run.conversation = await store.conversation(session_id)
     except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - logged
-        logger.warning("conversation load skipped: %s", exc)
+        logger.warning("conversation load skipped: {}", exc)
     await _restore_peer_snapshot(session_id, store, saved, run)
     if run.conversation is not None:
         # A turn interrupted mid-tool-loop leaves calls with no answer,
@@ -789,7 +787,7 @@ async def _durable_step(
                     )
                 )
         except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - logged
-            logger.warning("tool-call close-out skipped: %s", exc)
+            logger.warning("tool-call close-out skipped: {}", exc)
     # The session's own choice is recorded here, at the turn that made it:
     # its agent and the model each agent in the tree runs on. The map is
     # what a resume restores, so a session reopened later runs what it ran.
@@ -1001,20 +999,20 @@ def _heal_conversation(conversation: Any) -> None:
     try:
         history = list(conversation.messages)
     except Exception as exc:
-        logger.warning("conversation repair skipped: %s", exc)
+        logger.warning("conversation repair skipped: {}", exc)
         return
     if not history:
         return
     try:
         repaired = repair_messages(history)
     except Exception as exc:
-        logger.warning("conversation repair failed: %s", exc)
+        logger.warning("conversation repair failed: {}", exc)
         return
     if repaired == history:
         return
     conversation.messages[:] = repaired
     logger.warning(
-        "Repaired session history: closed %d dangling tool call part(s)",
+        "Repaired session history: closed {} dangling tool call part(s)",
         sum(len(m.parts) for m in repaired)
         - sum(len(m.parts) for m in history),
     )
@@ -1040,14 +1038,14 @@ def _history_from_body(body: bytes, announce: bool = False) -> list[Any] | None:
         adapter = BergVercelAIAdapter.build_run_input(body)
         messages = BergVercelAIAdapter.load_messages(adapter.messages)
     except Exception as exc:
-        logger.warning("resume history skipped: %s", exc)
+        logger.warning("resume history skipped: {}", exc)
         return None
     if not messages:
         return messages
     try:
         repaired = repair_messages(messages, repair_last_response=False)
     except Exception as exc:
-        logger.warning("resume history repair failed: %s", exc)
+        logger.warning("resume history repair failed: {}", exc)
         return messages
     if announce and repaired != messages:
         logger.warning("Repaired resume history from the request body")
@@ -1138,7 +1136,7 @@ def _deferred_from_body(body: bytes) -> DeferredToolResults | None:
         adapter = BergVercelAIAdapter.build_run_input(body)
         return BergVercelAIAdapter.deferred_tool_results_from(adapter)
     except Exception as exc:
-        logger.warning("deferred parse skipped: %s", exc)
+        logger.warning("deferred parse skipped: {}", exc)
         return None
 
 
@@ -1220,7 +1218,7 @@ async def _restore_peer_snapshot(
         if await snapshot_backfill(store, saved):
             run.conversation = await store.conversation(session_id)
     except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a turn must not die over a repair
-        logger.warning("snapshot backfill skipped: %s", exc)
+        logger.warning("snapshot backfill skipped: {}", exc)
 
 
 def _live_set_response(sessions: SessionManager) -> Response:
@@ -1311,7 +1309,7 @@ async def _track_chat_session(
             conversation_store.get_store(root_dir)
         ).conversation(session_id)
     except Exception as exc:
-        logger.warning("Session tracking skipped: %s", exc, exc_info=True)
+        logger.warning("Session tracking skipped: {}", exc, exc_info=True)
         # A failure must never silently mint a different session: the
         # message belongs to the session the client named, even if this
         # pass cannot read it back. The turn proceeds there (and any
@@ -1372,7 +1370,7 @@ async def _adopt_session(
         )
         await _restore_session_selection(sessions, session_id)
     except Exception as exc:
-        logger.warning("Session adoption skipped: %s", exc, exc_info=True)
+        logger.warning("Session adoption skipped: {}", exc, exc_info=True)
 
 
 def _is_guard_pause(call: Any) -> bool:
@@ -1471,7 +1469,7 @@ async def _stop_durable_park(session_id: str, root_dir: str) -> bool:
         cleared = await store.stop_parked(session_id, "stopped by user")
         return cleared is not None
     except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a stop must not 500
-        logger.warning("durable stop for %s skipped: %s", session_id, exc)
+        logger.warning("durable stop for {} skipped: {}", session_id, exc)
         return False
 
 
@@ -1590,7 +1588,7 @@ async def _resume_parked_turn_locked(
     try:
         conversation = await store.conversation(session_id)
     except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - logged
-        logger.warning("parked turn load skipped: %s", exc)
+        logger.warning("parked turn load skipped: {}", exc)
         return None
     parked = getattr(conversation, "deferred_tool_requests", None)
     if parked is None:
@@ -1624,7 +1622,7 @@ async def _resume_parked_turn_locked(
 
             await guard_progress.reset(session_id)
         except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - logged; the resume still proceeds
-            logger.warning("guard reset on durable resume skipped: %s", exc)
+            logger.warning("guard reset on durable resume skipped: {}", exc)
 
     from berg_agents.coordination.peer_sessions import final_message_text
     from berg_agents.coordination.subagents import berg_agent_factory
@@ -1650,7 +1648,7 @@ async def _resume_parked_turn_locked(
                     )
                 except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - degrade to the generic line
                     logger.info(
-                        "peer final text unreadable for %s: %s",
+                        "peer final text unreadable for {}: {}",
                         pair["conversation_id"],
                         exc,
                     )
@@ -1673,14 +1671,14 @@ async def _resume_parked_turn_locked(
             )
         except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - an unrebuildable peer keeps the parent parked
             logger.warning(
-                "peer rebuild failed for %s: %s", pair["conversation_id"], exc
+                "peer rebuild failed for {}: {}", pair["conversation_id"], exc
             )
             return None
         try:
             peer_conv = await store.conversation(pair["conversation_id"])
         except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - without the peer the parent cannot resume
             logger.warning(
-                "peer record read skipped for %s: %s",
+                "peer record read skipped for {}: {}",
                 pair["conversation_id"],
                 exc,
             )
@@ -1745,7 +1743,7 @@ async def resume_finished_peer_parks(
         store = conversation_store.get_store(root_dir)
         candidates = await store.parked_session_ids(limit)
     except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a sweep must not break boot
-        logger.warning("peer park sweep skipped: %s", exc)
+        logger.warning("peer park sweep skipped: {}", exc)
         return resumed
 
     def build_agent(
@@ -1773,7 +1771,7 @@ async def resume_finished_peer_parks(
             if done:
                 resumed.append(sid)
         except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - one bad session must not stop the sweep
-            logger.warning("peer park resume skipped for %s: %s", sid, exc)
+            logger.warning("peer park resume skipped for {}: {}", sid, exc)
     return resumed
 
 
@@ -1826,7 +1824,7 @@ async def _resume_finished_peer_session(
     )
     if run is None:
         return False
-    logger.info("peer park auto-resumed on boot for %s", sid)
+    logger.info("peer park auto-resumed on boot for {}", sid)
     return True
 
 
@@ -1856,7 +1854,7 @@ async def _turn_deps(
         view = await store.get(conversation_id=session_id)
         chosen = getattr(view.summary, "model", "") or model_id
     except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - the request's pick stands
-        logger.warning("recorded model read skipped: %s", exc)
+        logger.warning("recorded model read skipped: {}", exc)
     return AgentDeps(
         workspace_root=str(sessions._harness_root_dir()),
         chat_model=chosen,
@@ -2018,7 +2016,7 @@ async def _restore_session_selection(
                 picked_agent, root_dir=sessions._harness_root_dir()
             )
     except Exception as exc:
-        logger.warning("Session selection restore skipped: %s", exc)
+        logger.warning("Session selection restore skipped: {}", exc)
 
 
 def _spec_agent_source(harness: Any, active_agent: str | None) -> str | None:
@@ -2077,7 +2075,7 @@ def _authored_capabilities(app_state: Any) -> list[Any]:
     try:
         return list(loader.load_active())
     except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a broken authored file is not a dead chat
-        logger.warning("Authored capabilities not loaded: %s", exc)
+        logger.warning("Authored capabilities not loaded: {}", exc)
         return []
 
 
@@ -2284,7 +2282,7 @@ def register_chat_routes(
             # Nothing is parked to answer, or nothing to send: say so
             # plainly instead of failing the request, so the client can
             # expire the card and move on.
-            logger.info("stale chat request: %s", exc)
+            logger.info("stale chat request: {}", exc)
             return JSONResponse(
                 status_code=409,
                 content={

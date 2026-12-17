@@ -27,10 +27,6 @@ dependency injection - no module-level singletons.
 
 from __future__ import annotations
 
-import logging
-
-logger = logging.getLogger(__name__)
-
 
 class SessionManager:
     """Session-scoped state for the chat endpoint.

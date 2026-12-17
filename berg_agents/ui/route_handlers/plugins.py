@@ -27,15 +27,13 @@ that would be circular.
 from __future__ import annotations
 
 import json
-import logging
 from typing import Any
 
 from plugin_system.session_scope import safe_segment
 
 from berg_agents.ui.sessions import SessionManager
 from fastapi import APIRouter, HTTPException
-
-logger = logging.getLogger(__name__)
+from loguru import logger
 
 
 def _sanitize_session_id(raw: Any) -> str | None:
@@ -187,7 +185,7 @@ def register_plugin_routes(
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except Exception as exc:
             logger.warning(
-                "Plugin tool %s/%s failed: %s", plugin_id, tool_name, exc
+                "Plugin tool {}/{} failed: {}", plugin_id, tool_name, exc
             )
             raise HTTPException(status_code=502, detail=str(exc)) from exc
         # Tools return human-readable strings for the model; a UI wants

@@ -31,7 +31,6 @@ as a ``provider:model`` string via
 
 from __future__ import annotations
 
-import logging
 import os
 from typing import Any, Literal
 
@@ -122,8 +121,6 @@ class PlanStep(BaseModel):
     action: str
     description: str
 
-
-logger = logging.getLogger(__name__)
 
 #: Attempts one model request gets, the first included. A provider hiccup
 #: is the provider's problem; the turn should survive it.

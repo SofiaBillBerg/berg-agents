@@ -26,7 +26,6 @@ Imports inference and routing helpers from sibling modules. Keeps the public
 from __future__ import annotations
 
 import asyncio
-import logging
 import time
 from typing import Any
 import uuid
@@ -76,9 +75,8 @@ from berg_agents.core.interface import TaskComplexity
 from berg_agents.core.router_stats import RouterStats
 from berg_agents.core.turn import record_turn_outcome, run_turn
 from berg_agents.providers.registry import resolve_model
+from loguru import logger
 from pydantic_ai.exceptions import UnexpectedModelBehavior
-
-logger = logging.getLogger(__name__)
 
 
 class Harness:
@@ -231,7 +229,7 @@ class Harness:
             # answer path.
             return None
         logger.info(
-            "Task %s direct model interaction: running model directly",
+            "Task {} direct model interaction: running model directly",
             resolved_id,
         )
         model = resolve_implementation_model(complexity.value, self._model_cfg)
@@ -398,7 +396,7 @@ class Harness:
             try:
                 built = build_plan(description, task_type, complexity)
             except Exception as exc:  # Defensive.
-                logger.debug("build_plan for gate failed: %s", exc)
+                logger.debug("build_plan for gate failed: {}", exc)
                 built = {}
             subtasks = (
                 built.get("subtasks") if isinstance(built, dict) else None
@@ -708,7 +706,7 @@ class Harness:
         except Exception as exc:
             logger.warning(
                 "Mutation planning inference failed; "
-                "returning no concrete actions: %s",
+                "returning no concrete actions: {}",
                 exc,
             )
             return None, None
