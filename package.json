@@ -37,7 +37,7 @@
       "imagemin-lint-staged"
     ],
     "*.{py,ipynb}": [
-      "ruff format"
+      "uv run ruff format"
     ]
   },
   "dependencies": {

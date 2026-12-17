@@ -51,6 +51,9 @@ EXCLUDED_DIRS = {
 # header run must terminate on it to count as our header shape.
 AGPL_URL_MARKER = "gnu.org/licenses/agpl"
 
+# The notice every berg header carries; a header run must contain it.
+AGPL_MARKER = "GNU Affero General Public License"
+
 
 def get_commented_header(extension: str) -> str | None:
     """Get the AGPLv3 header formatted as a comment for the given file extension.
@@ -67,39 +70,119 @@ def get_commented_header(extension: str) -> str | None:
     return None
 
 
+def _hash_run(lines: list[str], start: int) -> tuple[int, int] | None:
+    """Locate the '#' comment run that starts at `start`.
+
+    :param lines:  File split into lines.
+    :param start:  Index of the run's first comment line.
+    :return:  ``(start, end)`` half-open bounds of the run, or None when
+        that line is not a plain '#' comment.
+    """
+    if lines[start].startswith("#!"):
+        return None
+    end = start
+    while end < len(lines) and lines[end].startswith("#"):
+        end += 1
+    return start, end
+
+
+def _block_run(lines: list[str], start: int) -> tuple[int, int] | None:
+    """Locate the ``/* ... */`` comment run that opens at `start`.
+
+    :param lines:  File split into lines.
+    :param start:  Index of the run's ``/*`` opening line.
+    :return:  ``(start, end)`` half-open bounds of the run, or None when no
+        closing ``*/`` follows.
+    """
+    for index in range(start + 1, len(lines)):
+        if "*/" in lines[index]:
+            return start, index + 1
+    return None
+
+
+def _header_run(lines: list[str], offset: int) -> tuple[int, int] | None:
+    """Locate the header comment run, past a shebang and any blank line.
+
+    :param lines:  File split into lines.
+    :param offset:  Index the search starts at - 0 normally, 1 for a shell
+        file whose shebang owns line 0.
+    :return:  ``(start, end)`` half-open bounds of the run, or None when no
+        header comment run opens there.
+    """
+    index = offset
+    while index < len(lines) and not lines[index].strip():
+        index += 1
+    if index >= len(lines):
+        return None
+    if lines[index].strip() == "/*":
+        return _block_run(lines, index)
+    return _hash_run(lines, index)
+
+
+def _header_url_line(run: list[str]) -> str:
+    """Return the run's last line of header text.
+
+    A ``*/`` closer - and any blank ``*`` line above it - is scaffolding, so
+    the URL that ends every berg header is the last line above them.
+
+    :param run:  The lines of the matched header run.
+    :return:  The line the header's AGPL URL ends on.
+    """
+    for line in reversed(run):
+        if line.strip() not in {"", "*", "*/"}:
+            return line
+    return ""
+
+
 def replace_berg_header(content: str, header: str) -> str | None:
     """Rewrite a file's existing berg AGPL header block in place.
 
-    A file matches only when its opening lines are the berg header shape: a
-    run of '#' comment lines starting on line 1 that contains the AGPL
-    notice and ends with the AGPL URL line. Only that run is replaced;
-    everything after it is kept verbatim, which makes the operation
-    idempotent.
+    Two shapes carry the berg header. A ``/* ... */`` block - TypeScript,
+    JavaScript, CSS - whose opening ``/*`` is the file's first line; and a
+    run of '#' comment lines - Python, shell - which a shell file's shebang
+    may precede. In both, only the run is replaced and everything after it
+    is kept verbatim, which makes the operation idempotent.
+
+    A file matches only when its headers own the file's opening lines and
+    carry the AGPL notice ending on the AGPL URL line. A file opening with
+    anything else - a docstring, code, a differently worded notice - is not
+    a match.
 
     :param content:  Full current file text.
-    :param header:  Freshly rendered '#'-style header to write in its place.
+    :param header:  Freshly rendered header to write in the run's place.
     :return:  New file text when the file matched, otherwise None.
     """
     lines = content.split("\n")
 
-    # Line 1 must be a plain '#' comment: no shebang above a header, no
-    # leading blank line, no file that opens with a docstring instead.
-    if not lines or not lines[0].startswith("#") or lines[0].startswith("#!"):
-        return None
+    # A shell shebang owns line 0 and is never part of the run replaced:
+    # the header run follows it.
+    offset = 1 if lines and lines[0].startswith("#!") else 0
 
-    end = 0
-    while end < len(lines) and lines[end].startswith("#"):
-        end += 1
-
-    run = lines[:end]
-    if "GNU Affero General Public License" not in "\n".join(run):
+    bounds = _header_run(lines, offset)
+    if bounds is None:
         return None
-    if AGPL_URL_MARKER not in run[-1]:
+    start, end = bounds
+
+    run = lines[start:end]
+    if AGPL_MARKER not in "\n".join(run):
+        return None
+    # Any gnu.org spelling ends a berg header: the canonical marker or the
+    # shortened `<https://gnu.org>` variants six webapp files carry. The
+    # notice phrase above is what gates the match; the URL only has to be
+    # the license's own.
+    if "gnu.org" not in _header_url_line(run):
         return None
 
     # Render the header without its trailing blank line: the blank line that
     # separated the old header run from the body is preserved from the file.
-    return header.rstrip("\n") + "\n" + "\n".join(lines[end:])
+    # Whatever sat above the run - a shebang, the blank line under it - is
+    # kept as the file's own prefix, so a script stays a script. The blank
+    # lines the matcher skipped are that separator, so one is added only
+    # when the prefix does not already end on it.
+    prefix = lines[:start]
+    if prefix and prefix[-1].strip():
+        prefix.append("")
+    return "\n".join([*prefix, header.rstrip("\n"), *lines[end:]])
 
 
 def main() -> None:
@@ -152,9 +235,10 @@ def main() -> None:
                         f.write(header + content)
                     print(f"Added AGPLv3 header to: {file_path}")
                     processed_count += 1
-                elif header.startswith("#"):
-                    # '#'-style headers carry the berg block as a leading
-                    # comment run; other comment styles stay add-only.
+                else:
+                    # Both comment styles carry the berg block as a leading
+                    # run; replace_berg_header picks the one the file opens
+                    # with and returns None when it matches neither.
                     replaced = replace_berg_header(content, header)
                     if replaced is not None and replaced != content:
                         with pathlib.Path(file_path).open(
