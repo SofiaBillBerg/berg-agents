@@ -21,10 +21,12 @@
 from dataclasses import dataclass
 from typing import Any
 
-from berg_agents.capabilities.base import RiskClass
-from berg_agents.core.interface import TaskComplexity
 from pydantic_ai.agent.abstract import AbstractAgent
 from pydantic_ai.tools import Tool
+
+from berg_agents.capabilities.base import RiskClass
+from berg_agents.core.interface import TaskComplexity
+
 
 # 6. Capability Types
 

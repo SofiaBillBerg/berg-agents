@@ -32,9 +32,12 @@ This class manages the complete plugin lifecycle:
 
 import asyncio
 import importlib
-from pathlib import Path
 import sys
+
+from pathlib import Path
 from typing import Any
+
+from loguru import logger
 
 from plugin_system import AgentCapability, ToolCapability
 
@@ -56,8 +59,6 @@ from plugin_system.exceptions import (
 from plugin_system.lifecycle.bergplugin import BergPlugin
 from plugin_system.lifecycle.lifecycle_states import PluginState
 from plugin_system.plugin_context import PluginContext
-
-from loguru import logger
 
 
 def _schema_defaults(schema: Any) -> dict[str, Any]:

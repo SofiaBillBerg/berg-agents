@@ -22,13 +22,14 @@ from __future__ import annotations
 
 import asyncio
 
+from loguru import logger
+
 from plugin_system.discovery.plugin_entry import PluginEntry
 from plugin_system.discovery.plugin_metadata import PluginMetadata, PluginSource
 from plugin_system.exceptions import PluginError
 from plugin_system.lifecycle.lifecycle_states import PluginState
 from plugin_system.plugin_contract import PluginCapability
 
-from loguru import logger
 
 # Registration Process
 
