@@ -122,22 +122,23 @@ tsc-lint:  ## Use bun to lint the Berg-Agents UI
 
 uv-format: ## Use uv to format the Berg-Agents package code
 	@echo "Formatting the Berg-Agents package code with uv"
-	@.venv/bin/uv check --fix
+	@dotenv run .venv/bin/uv check --fix
 
 uv-install: ## Install uv dependencies for the Berg-Agents package
 	@echo "Installing Berg-Agents package and uv dependencies"
-	@.venv/bin/uv pip install -e .
+	@dotenv run .venv/bin/uv pip install -e .
     
 
 
 uv-lock: uv-install ## Use uv to lock the dependencies and generate a requirements.txt file for the Berg-Agents package
 	@echo "Locking the dependencies with uv and generating requirements.txt for Berg-Agents package"
-	@.venv/bin/uv lock
-	@.venv/bin/uv export --format requirements.txt --output-file requirements.txt -q
+	@dotenv run .venv/bin/uv lock
+	@dotenv run .venv/bin/uv pip freeze > requirements.txt
+#export --format requirements.txt --output-file requirements.txt -q
 
 uv-build: uv-lock ## Use uv to build the Berg-Agents package
 	@echo "Build the Berg-Agents package with uv"
-	@.venv/bin/uv build
+	@dotenv run .venv/bin/uv build
 
 
 # ======= Plugin System targets =======
@@ -184,7 +185,7 @@ run-berg-agents-web: ## Start the WHOLE app: PostgreSQL + Python backend + Next 
 # so either can be started alone when debugging one side.
 run-backend: ## Start only the Python backend (API, sessions, agents, etc.) — expects the UI to be started separately
 	@echo "Starting the Berg-Agents backend on port $(BERG_BACKEND_PORT)"
-	@.venv/bin/uv run berg_agents --web --reload --include-dirs=[berg_agents, plugin_system, .berg-agents/agents, .berg-agents/bergagents.jsonc] --debug --log-level=info --port $(BERG_BACKEND_PORT)
+	@dotenv run .venv/bin/uv run berg_agents --web --reload --include-dirs=[berg_agents, plugin_system, .berg-agents/agents, .berg-agents/bergagents.jsonc] --debug --log-level=info --port $(BERG_BACKEND_PORT)
 
 run-ui: ## Start only the Next UI (expects the backend already running)
 	@echo "Starting the Berg-Agents UI on port $(BERG_UI_PORT)"
@@ -221,7 +222,7 @@ LOG_CONSOLE ?= info
 
 run-backend-dev: ## Start the Python backend on a different port (8007) for side-by-side dev
 	@echo "Running the Berg-Agents backend on port 8007"
-	@BERG_CONSOLE_LOG_LEVEL=$(LOG_CONSOLE) .venv/bin/uv run berg_agents --web --reload --include-dirs=[berg_agents, plugin_system] --debug --log-level=info --port 8007
+	@BERG_CONSOLE_LOG_LEVEL=$(LOG_CONSOLE) dotenv run .venv/bin/uv run berg_agents --web --reload --include-dirs=[berg_agents, plugin_system] --debug --log-level=info --port 8007
 
 run-frontend-dev: ## Start the Next UI in dev mode, proxying to the :8007 backend
 	@echo "Starting Berg Agents UI dev server on port $(BERG_UI_PORT), backend on :8007"
