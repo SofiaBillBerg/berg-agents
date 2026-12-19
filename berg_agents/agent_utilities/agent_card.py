@@ -33,7 +33,7 @@ DEFAULT_AGENT = "general"
 @dataclass
 class AgentCard:
     """Display/override card for agents without an ``AbstractAgent`` facade
-    (guardian, implementation, curator, router_agent): the same catalog fields
+    (guardian, implementation, curator): the same catalog fields
     ``get_info`` reports, plus the complexity override. ``build_agent``
     assembles the real pydantic-ai agent, so the card is addressable by a
     protocol peer.

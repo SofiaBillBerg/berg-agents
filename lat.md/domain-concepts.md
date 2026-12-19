@@ -15,7 +15,6 @@ The agents a session can run as, each one card in the harness roster.
 - **implementation** - Makes the code edits and runs the tools
 - **guardian** - Decides when human review is needed (risk x complexity x confidence)
 - **curator** - Derives doc and pattern actions from changed files
-- **router_agent** - Routes tasks and advises on model/agent choice
 - **orchestrator** - Plans work with the user and coordinates the other agents' runs
 
 ### 2. Configuration and Routing

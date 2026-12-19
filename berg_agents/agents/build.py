@@ -1996,7 +1996,6 @@ _BUILDERS: dict[str, Any] = {
     # description shape the prompt. An agent with no persona is the
     # generalist, which is why no separate builder exists for it.
     "curator": _build_general,
-    "router_agent": _build_general,
     "planner": _build_planner,
     "implementation": _build_implementation,
     "guardian": _build_guardian,

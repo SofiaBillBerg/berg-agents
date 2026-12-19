@@ -22,7 +22,7 @@ There is one surface and one approval card.
   `_deep_agent_for_one_path` → pydantic-deep's `create_deep_agent`, driven by an `AgentProfile`.
   Every roster agent and every user-installed spec file builds through it.
 - **Roster** (`berg_agents/core/harness/harness.py`): `general` (the default), `planner`,
-  `guardian`, `implementation`, `curator`, `router_agent`, `orchestrator`. The orchestrator is an
+  `guardian`, `implementation`, `curator`, `orchestrator`. The orchestrator is an
   advisor — it plans with the user and coordinates the others as separately-owned runs.
 - **Turn execution** (`berg_agents/ui/live_run.py`): the in-process live run owns every turn,
   parked on the user's gates.

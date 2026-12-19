@@ -10,7 +10,7 @@ The pieces the system is assembled from: the agent roster, the system layers, an
 
 Every agent — berg's roster and a user-installed spec file — is built through one assembly.
 
-- **Agent roster** - `general`, `planner`, `guardian`, `implementation`, `curator`, `router_agent` and `orchestrator`, each built by the one assembly in [[berg_agents/agents/build.py#build_agent]], whose construction site is [[berg_agents/agents/build.py#_deep_agent_for_one_path]] over pydantic-deep's `create_deep_agent`. A user-installed spec agent builds through the same site: its declared capabilities are resolved by the library's own `_capabilities_from_spec` (see [[berg_agents/agents/build.py#_spec_capability_instances]]) and its declared fields ride the same kwargs
+- **Agent roster** - `general`, `planner`, `guardian`, `implementation`, `curator` and `orchestrator`, each built by the one assembly in [[berg_agents/agents/build.py#build_agent]], whose construction site is [[berg_agents/agents/build.py#_deep_agent_for_one_path]] over pydantic-deep's `create_deep_agent`. A user-installed spec agent builds through the same site: its declared capabilities are resolved by the library's own `_capabilities_from_spec` (see [[berg_agents/agents/build.py#_spec_capability_instances]]) and its declared fields ride the same kwargs
 - **Provider-centric config** - Each model carries its own provider, `baseURL`, `apiKey`, `limit` and prices; no global provider flag
 - **Peers, not subordinates** - A coordinating profile gets pydantic-deep's subagent and team toolsets on one shared registry, and [[berg_agents/coordination/gate.py#CoordinationGate]] holds the calls that release work
 - **Real plugin system** - Discovery, capabilities, generic tool dispatch, and plugin-owned UI bundles
@@ -61,7 +61,7 @@ How the components above fit together while a turn runs.
 │  │  ┌─────────────────────────────────────────────┐   │   │
 │  │  │  Agent Roster (general, planner,           │   │   │
 │  │  │  guardian, implementation, curator,        │   │   │
-│  │  │  router_agent, orchestrator)               │   │   │
+│  │  │  orchestrator)                             │   │   │
 │  │  └─────────────────────────────────────────────┘   │   │
 │  │  ┌─────────────────────────────────────────────────────┐   │
 │  │  │  Plugin System (Discovery, Capabilities, UI)        │   │   │

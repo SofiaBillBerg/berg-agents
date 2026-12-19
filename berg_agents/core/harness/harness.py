@@ -82,12 +82,6 @@ class Harness:
                 preferred_complexity="trivial",
                 capabilities=["curation", "doc_updates"],
             ),
-            "router_agent": AgentCard(
-                name="router_agent",
-                description="Routes tasks and advises on model/agent choice",
-                preferred_complexity="standard",
-                capabilities=["outcome_tracking", "routing_advice"],
-            ),
             "orchestrator": AgentCard(
                 name="orchestrator",
                 description=(
