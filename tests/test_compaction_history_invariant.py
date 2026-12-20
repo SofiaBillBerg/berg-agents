@@ -338,3 +338,352 @@ def test_new_messages_exclude_the_compacted_view() -> None:
     assert len(compacted) != len(history) + 2  # the view was compacted
     assert list(compacted[-len(new) :]) == list(new)
     assert [type(m).__name__ for m in new] == ["ModelRequest", "ModelResponse"]
+
+
+def _user_prompt_texts(messages: list[Any]) -> list[str]:
+    """The user-prompt contents a message list carries, in order."""
+    return [
+        str(part.content)
+        for message in messages
+        for part in message.parts
+        if getattr(part, "part_kind", "") == "user-prompt"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_conversation_less_failure_persists_the_pass_partials(
+    seeded_store: Any, capture_transcript: dict[str, Any]
+) -> None:
+    """A UserError-class failure still writes the pass's partials.
+
+    The exception carries no conversation, so the pass's own accumulated
+    messages (``run_partial`` — what the event-stream handle still held)
+    are the only record of what it streamed. They land in the record
+    before the failure note: the streamed text and tool calls no longer
+    exist only in the browser and the off-read-path step snapshot.
+    """
+    from pydantic_ai.exceptions import UserError
+
+    originals = _history(2)
+    seeded_store(originals)
+    run = live_run.LiveRun("probe-session__berg-agents")
+    run.root_dir = "/tmp"
+    run._full_history = list(originals)
+    run.history = []  # the turn's first pass
+    partial = [
+        ModelRequest(parts=[UserPromptPart(content="the question")]),
+        ModelResponse(
+            parts=[TextPart(content="a partial answer")],
+            timestamp=datetime(2026, 12, 19, tzinfo=UTC),
+        )]
+    exc = UserError(
+        "A deferred tool call was present, but DeferredToolRequests "
+        "is not among output types."
+    )
+    await run._persist_failure(
+        "boom",
+        list(run._full_history),
+        exc,
+        prompt="the question",
+        run_partial=partial,
+    )
+    stored = await conversation_store.get_store("/tmp").get(
+        conversation_id="probe-session__berg-agents"
+    )
+    assert len(stored.messages) == len(originals) + len(partial) + 1
+    assert stored.messages[: len(originals)] == originals
+    assert stored.messages[len(originals) : -1] == partial
+    note = stored.messages[-1]
+    assert getattr(note.parts[0], "part_kind", "") == "system-prompt"
+    assert "boom" in str(note.parts[0].content)
+
+
+@pytest.mark.asyncio
+async def test_send_time_write_leaves_the_message_in_the_record(
+    seeded_store: Any, capture_transcript: dict[str, Any]
+) -> None:
+    """The message is in the record before the pass runs.
+
+    A pass that dies mid-stream — or the backend dying with it — writes
+    nothing at pass end, so the send-time write is what leaves the user's
+    message in the record for a reconnecting client to restore.
+    """
+    originals = _history(2)
+    store = seeded_store(originals)
+    session = "probe-session__berg-agents"
+    send_time = ModelRequest(parts=[UserPromptPart(content="the question")])
+    await conversation_store.record_turn(
+        store, session, [*originals, send_time]
+    )
+    stored = await store.get(conversation_id=session)
+    assert stored.messages[-1] is send_time
+    assert "the question" in _user_prompt_texts(stored.messages)
+
+
+@pytest.mark.asyncio
+async def test_pass_end_write_replaces_the_send_time_message_once(
+    seeded_store: Any, capture_transcript: dict[str, Any]
+) -> None:
+    """The pass-end write lands the message once, not twice.
+
+    The record holds the message written at send; the pass builds its
+    own copy of the prompt — never equal to it, the copy carrying its
+    own timestamp. The chain rebuilds from the first divergence, so the
+    pass's copy replaces the send-time one: the message is stored once.
+    """
+    originals = _history(2)
+    store = seeded_store(originals)
+    session = "probe-session__berg-agents"
+    send_time = ModelRequest(parts=[UserPromptPart(content="the question")])
+    await conversation_store.record_turn(
+        store, session, [*originals, send_time]
+    )
+
+    run = live_run.LiveRun(session)
+    run.root_dir = "/tmp"
+    run._full_history = list(originals)
+    # The library's own copy: same content, different object.
+    library_prompt = ModelRequest(
+        parts=[UserPromptPart(content="the question")]
+    )
+    answer = ModelResponse(
+        parts=[TextPart(content="the answer")],
+        timestamp=datetime(2026, 12, 19, tzinfo=UTC),
+    )
+    await run._finish_pass(
+        _fake_result(
+            [*originals, library_prompt, answer], [library_prompt, answer]
+        )
+    )
+
+    stored = await store.get(conversation_id=session)
+    assert _user_prompt_texts(stored.messages).count("the question") == 1
+    assert len(stored.messages) == len(originals) + 2
+    assert stored.messages[-1] is answer
+
+
+@pytest.mark.asyncio
+async def test_failure_write_keeps_the_send_time_message_single(
+    seeded_store: Any, capture_transcript: dict[str, Any]
+) -> None:
+    """A failure after the send-time write shows the message once.
+
+    The record already holds the message written at send; the pass's
+    partials open with the library's re-created copy of it. The failure
+    write diverges there and rebuilds, so a reload shows the user
+    message, then the streamed partials, then the note — each once.
+    """
+    from pydantic_ai.exceptions import UserError
+
+    originals = _history(2)
+    store = seeded_store(originals)
+    session = "probe-session__berg-agents"
+    send_time = ModelRequest(parts=[UserPromptPart(content="the question")])
+    await conversation_store.record_turn(
+        store, session, [*originals, send_time]
+    )
+
+    run = live_run.LiveRun(session)
+    run.root_dir = "/tmp"
+    run._full_history = list(originals)
+    run.history = []
+    library_prompt = ModelRequest(
+        parts=[UserPromptPart(content="the question")]
+    )
+    partial_answer = ModelResponse(
+        parts=[TextPart(content="a partial answer")],
+        timestamp=datetime(2026, 12, 19, tzinfo=UTC),
+    )
+    exc = UserError("Unknown model: some/model")
+    await run._persist_failure(
+        "boom",
+        list(run._full_history),
+        exc,
+        prompt="the question",
+        run_partial=[library_prompt, partial_answer],
+    )
+    stored = await store.get(conversation_id=session)
+    assert _user_prompt_texts(stored.messages).count("the question") == 1
+    assert len(stored.messages) == len(originals) + 3
+    assert stored.messages[-2] is partial_answer
+    note = stored.messages[-1]
+    assert "boom" in str(note.parts[0].content)
+
+
+@pytest.mark.asyncio
+async def test_first_pass_failure_writes_the_originals_once(
+    seeded_store: Any, capture_transcript: dict[str, Any]
+) -> None:
+    """A first-pass failure must not write the recorded originals twice.
+
+    The turn's first pass has no prior-pass view — ``history`` is
+    empty — while the error's conversation carries the full seeded
+    history: the originals plus the partial response the pass died in.
+    Offsetting the partial by the empty ``history`` stored the originals
+    twice; the record must hold them once, then the turn's tail, then
+    the note.
+    """
+    from pydantic_ai import Conversation
+    from pydantic_ai.exceptions import AgentRunError
+
+    originals = _history(4)
+    store = seeded_store(originals)
+    session = "probe-session__berg-agents"
+
+    run = live_run.LiveRun(session)
+    run.root_dir = "/tmp"
+    run._full_history = list(originals)
+    run.history = []  # the turn's first pass
+
+    turn = [
+        ModelRequest(parts=[UserPromptPart(content="the question")]),
+        ModelResponse(
+            parts=[TextPart(content="a partial answer")],
+            timestamp=datetime(2026, 12, 20, tzinfo=UTC),
+        )]
+    exc = AgentRunError("model API error")
+    exc._pydantic_ai_conversation = Conversation(
+        messages=[*originals, *turn], conversation_id=session
+    )
+    await run._persist_failure(
+        "boom", list(run._full_history), exc, prompt="the question"
+    )
+
+    stored = await store.get(conversation_id=session)
+    assert stored.messages[:-1] == [*originals, *turn]
+    note = stored.messages[-1]
+    assert "boom" in str(note.parts[0].content)
+    assert _user_prompt_texts(stored.messages).count("the question") == 1
+
+
+@pytest.mark.asyncio
+async def test_mid_pass_failure_after_compaction_keeps_the_tail(
+    seeded_store: Any, capture_transcript: dict[str, Any]
+) -> None:
+    """A later pass that dies keeps its tail over a compacted seed.
+
+    An earlier pass compacted, so the failed pass was seeded with the
+    compacted view, not the recorded originals: ``history`` holds that
+    seed and the partial extends it. Offsetting by the seed stores the
+    originals plus the turn's tail; an originals-only offset would drop
+    the tail into the compaction branch.
+    """
+    originals = _history(4)
+    seeded_store(originals)
+    compacted_seed = list(originals[-2:])
+    turn_tail = [
+        ModelRequest(parts=[UserPromptPart(content="the question")]),
+        ModelResponse(
+            parts=[TextPart(content="a partial answer")],
+            timestamp=datetime(2026, 12, 20, tzinfo=UTC),
+        )]
+
+    run = live_run.LiveRun("probe-session__berg-agents")
+    run.root_dir = "/tmp"
+    run._full_history = list(originals)
+    run.history = compacted_seed
+
+    exc = SimpleNamespace(
+        conversation=SimpleNamespace(messages=[*compacted_seed, *turn_tail])
+    )
+    await run._persist_failure(
+        "boom",
+        list(run._full_history),
+        exc,  # ty: ignore[invalid-argument-type]
+        prompt="the question",
+    )
+
+    stored = await conversation_store.get_store("/tmp").get(
+        conversation_id="probe-session__berg-agents"
+    )
+    assert stored.messages[:-1] == [*originals, *turn_tail]
+    assert "boom" in str(stored.messages[-1].parts[0].content)
+
+
+@pytest.mark.asyncio
+async def test_resumed_pass_failure_keeps_originals_over_working_view(
+    seeded_store: Any, capture_transcript: dict[str, Any]
+) -> None:
+    """A durable resume whose working view was compacted keeps the originals.
+
+    The resumed pass has no ``history`` and was seeded from the stored
+    working view, which a compaction rewrote: it is not a prefix of the
+    recorded originals, so neither offset applies and the originals
+    always win — the record holds them once, plus the prompt and the
+    note, never the compacted view.
+    """
+    originals = _history(4)
+    seeded_store(originals)
+    working_view = [
+        *originals[-2:],
+        ModelRequest(parts=[UserPromptPart(content="receipt")])]
+    partial_tail = [
+        ModelResponse(
+            parts=[TextPart(content="a partial answer")],
+            timestamp=datetime(2026, 12, 20, tzinfo=UTC),
+        )
+    ]
+
+    run = live_run.LiveRun("probe-session__berg-agents")
+    run.root_dir = "/tmp"
+    run._full_history = list(originals)
+    run.history = []  # a durable resume: no prior-pass view
+
+    exc = SimpleNamespace(
+        conversation=SimpleNamespace(messages=[*working_view, *partial_tail])
+    )
+    await run._persist_failure(
+        "boom",
+        list(run._full_history),
+        exc,  # ty: ignore[invalid-argument-type]
+        prompt="the user asked",
+    )
+
+    stored = await conversation_store.get_store("/tmp").get(
+        conversation_id="probe-session__berg-agents"
+    )
+    assert stored.messages[: len(originals)] == originals
+    tail = stored.messages[len(originals) :]
+    assert len(tail) == 2
+    assert tail[0].parts[0].content == "the user asked"
+    assert "boom" in str(tail[-1].parts[0].content)
+
+
+@pytest.mark.asyncio
+async def test_steer_reaches_the_transcript_as_well_as_the_record(
+    seeded_store: Any, capture_transcript: dict[str, Any]
+) -> None:
+    """A steer lands in the JSONL transcript, not only the record.
+
+    The record and the transcript are the two sources a restore reads,
+    and a steer written to one and not the other makes them diverge by
+    construction: ``_recover_transcript`` prefers the longer source, so
+    a transcript lagging the record hides the steer. ``_persist_steer``
+    writes both.
+    """
+    from pydantic_ai import Conversation
+
+    # ruff: ignore[import-private-name] - the steer persister is the unit under test
+    from berg_agents.ui.route_handlers.chat import _persist_steer
+
+    originals = _history(1)
+    seeded_store(originals)
+    session = "probe-session__berg-agents"
+    conversation = Conversation(
+        messages=list(originals), conversation_id=session
+    )
+    run = SimpleNamespace(conversation=conversation, _persisted_steers=[])
+    await _persist_steer(run, session, "a steer mid-run", "/tmp")
+
+    stored = await conversation_store.get_store("/tmp").get(
+        conversation_id=session
+    )
+    assert "a steer mid-run" in _user_prompt_texts(stored.messages)
+    written = capture_transcript["messages"]
+    assert written and any(
+        getattr(part, "part_kind", "") == "user-prompt"
+        and part.content == "a steer mid-run"
+        for message in written
+        for part in message.parts
+    )
+    assert run._persisted_steers == ["a steer mid-run"]
