@@ -37,7 +37,9 @@
  * - the watch: follows live runs, accounts for settled ones, and never
  *   pops a modal for a run this browser never saw (a failure that aged
  *   in before the tab loaded is history - the transcript already carries
- *   the durable ❌ note);
+ *   the durable ❌ note). A run this tab started that vanishes with
+ *   neither result nor failure draws the turn-ended notice - the live
+ *   messages stay exactly as they streamed, nothing is replaced;
  * - the sent-run check: a run THIS client sent failed in a way the wire
  *   cannot show (a failed run streams its failure text and then closes
  *   the SSE stream cleanly), so the outcome is read once on the
@@ -172,9 +174,9 @@ export interface UseRunWatchDeps {
   resumeStream: () => Promise<unknown>;
   /** Reload a session's transcript from the server. */
   reloadSession: (id: string) => Promise<unknown>;
-  /** Report a failed run (the failure dialog). */
+  /** Report a failed run or an ended turn (the failure dialog). */
   setFailureNotice: (notice: {
-    kind: "run";
+    kind: "run" | "ended";
     detail: string;
     hint?: string;
   }) => void;
@@ -225,6 +227,11 @@ export function useRunWatch(deps: UseRunWatchDeps): RunWatch {
   useEffect(() => {
     if (isStreaming) startedRunRef.current = true;
   }, [isStreaming]);
+  // Consecutive observations of "the run this tab started is gone with
+  // no outcome readable". The turn-ended notice fires only on the
+  // second: a status read in the gap between a run ending and its
+  // outcome landing would otherwise report a normal turn as ended.
+  const vanishedRef = useRef(0);
   // The last settled run this tab has accounted for (reloaded its
   // transcript, reported its failure once): a session key plus a
   // fingerprint of the settled status. ``null`` means the tab has not
@@ -263,6 +270,7 @@ export function useRunWatch(deps: UseRunWatchDeps): RunWatch {
       settledRunRef.current = null;
       isFollowingRef.current = false;
       startedRunRef.current = false;
+      vanishedRef.current = 0;
     }
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -279,6 +287,7 @@ export function useRunWatch(deps: UseRunWatchDeps): RunWatch {
             live?: unknown;
             boot?: unknown;
             generation?: unknown;
+            state?: unknown;
             outcome?: unknown;
             detail?: unknown;
             hint?: unknown;
@@ -306,13 +315,45 @@ export function useRunWatch(deps: UseRunWatchDeps): RunWatch {
             const generation =
               typeof status.generation === "number" ? status.generation : 0;
             const settled = readSettledRun(status);
-            if (generation === 0 && settled === null) {
+            const state = typeof status.state === "string" ? status.state : "";
+            // A run still going on the server (or parked for an answer)
+            // is not gone: the watch follows it, or the park's own
+            // surfaces hold it.
+            const stillGoing = state === "running" || state === "waiting";
+            // The run THIS tab started has vanished: no live run, no
+            // settled outcome - the stream ended with neither result nor
+            // failure frame, and the server has nothing more to say about
+            // it. The live messages are left exactly as they are (the
+            // record may not hold the turn, and a reload would replace
+            // what streamed live); once the vanishing is confirmed twice,
+            // the user is told.
+            const startedButGone =
+              startedRunRef.current &&
+              !isFollowingRef.current &&
+              !stillGoing &&
+              settled === null;
+            if (!startedButGone) vanishedRef.current = 0;
+            if (startedButGone) {
+              vanishedRef.current += 1;
+              if (vanishedRef.current >= 2) {
+                startedRunRef.current = false;
+                vanishedRef.current = 0;
+                setPendingSteering([]);
+                setFailureNotice({
+                  kind: "ended",
+                  detail: "Message saved — retry resends your message."});
+              }
+            } else if (generation === 0 && settled === null) {
               if (isFollowingRef.current) {
                 // A followed run whose settled status is gone
                 // entirely: a throttled background tab slept
                 // through the whole grace window. Reload the
-                // transcript it missed.
+                // transcript it missed. A run this tab started
+                // (when both flags are set) is accounted for by
+                // this reload, exactly like the settled path
+                // below.
                 isFollowingRef.current = false;
+                startedRunRef.current = false;
                 setPendingSteering([]);
                 await reloadSession(sessionId);
               } else if (settledRunRef.current === null) {
@@ -386,9 +427,15 @@ export function useRunWatch(deps: UseRunWatchDeps): RunWatch {
       // idle settled session polls nothing — the SSE stream carries
       // live transitions now.
       if (!cancelled && (isFollowingRef.current || startedRunRef.current)) {
+        // A first vanishing sighting re-polls at the live cadence: the
+        // confirming look comes quickly, and a run that settles (or a
+        // status read that recovers) is caught before it can age into
+        // the notice.
         timer = setTimeout(
           () => void watch(),
-          sawLive ? FOLLOW_POLL_LIVE_MS : FOLLOW_POLL_IDLE_MS,
+          vanishedRef.current > 0 || sawLive
+            ? FOLLOW_POLL_LIVE_MS
+            : FOLLOW_POLL_IDLE_MS,
         );
       }
     };

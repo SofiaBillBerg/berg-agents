@@ -54,7 +54,7 @@ import { useEffect, useRef, useState } from "react";
  */
 export interface FailureNotice {
   /** Which class of failure this is - the dialog titles on it. */
-  kind: "send" | "run" | "recovery";
+  kind: "send" | "run" | "recovery" | "ended";
   /** The raw error text, truncated for display. */
   detail: string;
   /**

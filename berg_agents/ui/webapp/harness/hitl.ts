@@ -748,3 +748,48 @@ export function expireStaleApprovals(
   });
   return changed ? next : (messages as UIMessage[]);
 }
+
+/**
+ * Put decisions back on the wire after an answer POST failed.
+ *
+ * A failed resume leaves the run parked on the whole batch: one POST
+ * carries every decision, so a refused POST delivered none of them. The
+ * parts that look decided are not - flipping them back to
+ * "approval-requested" (dropping the recorded answer, the shape
+ * `revertApproval` uses) keeps the card honest and answerable, so the
+ * retry is one click instead of an undo per item. Parts that already
+ * executed (an output present) are left alone: those decisions landed
+ * before the failure.
+ *
+ * @param messages - The messages to rewrite.
+ * @returns The messages, with undelivered decisions reopened.
+ */
+export function reopenUndeliveredApprovals(
+  messages: readonly UIMessage[],
+): UIMessage[] {
+  let changed = false;
+  const next = messages.map((m) => {
+    if (m.role !== "assistant" || !Array.isArray(m.parts)) return m;
+    let touched = false;
+    const parts = (m.parts as unknown as Array<Record<string, unknown>>).map(
+      (p) => {
+        if (typeof p !== "object" || p === null) return p;
+        if (p.state !== "approval-responded" || p.output !== undefined) {
+          return p;
+        }
+        const approval = p.approval as
+          { id?: unknown; approved?: unknown; reason?: unknown } | undefined;
+        if (!approval || typeof approval.id !== "string") return p;
+        touched = true;
+        return {
+          ...p,
+          state: "approval-requested",
+          approval: { ...approval, approved: undefined, reason: undefined }};
+      },
+    );
+    if (!touched) return m;
+    changed = true;
+    return { ...m, parts } as unknown as UIMessage;
+  });
+  return changed ? next : (messages as UIMessage[]);
+}

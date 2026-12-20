@@ -41,17 +41,17 @@ from berg_agents.ui import delegation_stream
 from berg_agents.ui.delegation_stream import build_delegation_event_stream
 from berg_agents.ui.live_run import (
     LiveRun,
-    _failure_detail,
     _fallback_denial,
     durable_pending_status,
     durable_stop_status,
+    holder_of,
     last_status,
     pending_calls,
 )
 from berg_agents.ui.live_run import get as live_run_for
 from berg_agents.ui.live_run import register as register_live_run
 from berg_agents.ui.sessions import SessionManager
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from loguru import logger
 from pydantic_ai import DeferredToolResults, ToolReturn
@@ -97,6 +97,17 @@ _MAX_EMPTY_STREAM_ATTEMPTS = 2
 #: (``dynamic-tool`` plus ``toolName``).
 _TOOL_PART_PREFIX = "tool-"
 _DYNAMIC_TOOL_TYPE = "dynamic-tool"
+
+
+class ResumeBlockedError(Exception):
+    """A parked call's peer cannot be produced, so the answer is refused.
+
+    The run is parked and the record readable, but neither the live
+    handles nor the peer's record can yield the peer behind a delegation
+    call: no record, an unreadable one, or an unbuildable spec. Taking
+    the answer would re-execute the delegation, so the refusal carries
+    the reason to the answer's HTTP response instead.
+    """
 
 
 def _is_tool_part(kind: object) -> bool:
@@ -699,10 +710,13 @@ async def _persist_steer(
     try:
         from pydantic_ai.messages import ModelRequest, UserPromptPart
 
-        conversation.messages.append(
-            ModelRequest(parts=[UserPromptPart(content=text)])
+        steer_message = ModelRequest(parts=[UserPromptPart(content=text)])
+        conversation.messages.append(steer_message)
+        from berg_agents.durable_management import (
+            conversation_store,
+            transcripts,
         )
-        from berg_agents.durable_management import conversation_store
+        from berg_agents.durable_management.projects import resolve_project
 
         store = conversation_store.get_store(root_dir)
         # Persist the messages (including the new steer) to the history chain.
@@ -711,10 +725,101 @@ async def _persist_steer(
         await conversation_store.record_turn(
             store, session_id, conversation.messages
         )
+        # The JSONL transcript is the other half of what a restore
+        # reads, and it only ever received what a pass wrote: the steer
+        # joins it here too, so the record and the transcript cannot
+        # diverge by construction. append_new_messages dedupes on the
+        # stable signature, so a repeated steer text is written once.
+        transcripts.append_new_messages(
+            session_id, resolve_project(root_dir), [steer_message]
+        )
         await store.save_conversation_state(session_id, conversation)
         run._persisted_steers.append(text)
     except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - logged
         logger.warning("steer persistence skipped: {}", exc)
+
+
+def _take_answers(run: LiveRun, calls: dict[str, dict[str, Any]]) -> None:
+    """Take a waiting run's answers, refusing a blocked approval.
+
+    A delegation call whose peer the records cannot produce would
+    re-execute the delegation on approval: refuse with the reason
+    instead. A denial of the same call is not blocked — it ends the call
+    without running it.
+
+    The client answers one card at a time and re-sends the answers it has
+    so far, so the run waits for the LAST card: a partial batch must not
+    resume the pass and deny the calls still on screen.
+    """
+    blocked = run.blocked_approval(calls)
+    if blocked is not None:
+        raise ResumeBlockedError(blocked)
+    run.answer(calls)
+
+
+async def _answer_parked(
+    sessions: SessionManager,
+    *,
+    session_id: str | None,
+    run: LiveRun | None,
+    deferred: DeferredToolResults,
+    agent: str,
+    model_id: str,
+    build_agent: Any,
+) -> tuple[Any, str | None]:
+    """Take an answer for a parked run - live, held by a parent, or rebuilt.
+
+    An answer arriving at a peer's own session has no live run to give
+    it to there: the peer's run is owned by its delegation. When the
+    parent's live run still holds the peer parked, the answer belongs to
+    it - it resumes the peer through the delegation, so the peer's gated
+    call executes and the parent's delegation resolves with it.
+    Otherwise the run is rebuilt from the record (a restart left the
+    park behind), or the answer is stale.
+
+    :param sessions: Session manager (active selection + workspace root).
+    :param session_id: The session the answer names.
+    :param run: The session's live run, when it has one.
+    :param deferred: The parsed answers.
+    :param agent: Registry name for the resumed run.
+    :param model_id: Model the resumed run continues on.
+    :param build_agent: Builds the agent for a turn.
+    :return: The run to follow and ``None``.
+    :raises StaleAnswerError: When nothing is parked to answer.
+    :raises ResumeBlockedError: When an answer approves a delegation whose
+        peer neither the handles nor the records can produce.
+    """
+    if run is None:
+        # The peer's run is owned by its delegation, so there is no live
+        # run under the peer's own id to take the answer here. The
+        # parent's run holds the parked peer and resumes it through the
+        # delegation; that is where the answer belongs while it lives.
+        holder = holder_of(session_id)
+        if holder is not None:
+            _take_answers(holder, _answers_from_deferred(deferred))
+            return holder, None
+    if run is None or run.state != "waiting":
+        # No live run: the process restarted while this turn was
+        # parked, or another process owns it. The conversation's own
+        # record carries the calls it is waiting on, so the answer
+        # resumes a run from there rather than being told the run
+        # died — which is what a restart used to do to a card.
+        resumed = await _resume_parked_turn(
+            sessions,
+            session_id=session_id,
+            deferred=deferred,
+            agent=agent,
+            model_id=model_id,
+            build_agent=build_agent,
+        )
+        if resumed is not None:
+            return resumed
+        # Nothing is parked to answer: say so plainly instead of
+        # failing the request, so the client can expire the card.
+        raise StaleAnswerError("the run this answer belongs to has ended")
+    calls = _answers_from_deferred(deferred)
+    _take_answers(run, calls)
+    return run, None
 
 
 async def _durable_step(
@@ -746,37 +851,22 @@ async def _durable_step(
         started a fresh one, else ``None``.
     :raises StaleAnswerError: When the body answers a run that is no longer
         parked, or carries nothing to send.
+    :raises ResumeBlockedError: When an answer approves a delegation whose
+        peer neither the handles nor the records can produce.
     """
     deferred = _deferred_from_body(body)
     run = live_run_for(session_id)
 
     if deferred is not None:
-        if run is None or run.state != "waiting":
-            # No live run: the process restarted while this turn was
-            # parked, or another process owns it. The conversation's own
-            # record carries the calls it is waiting on, so the answer
-            # resumes a run from there rather than being told the run
-            # died — which is what a restart used to do to a card.
-            resumed = await _resume_parked_turn(
-                sessions,
-                session_id=session_id,
-                deferred=deferred,
-                agent=agent,
-                model_id=model_id,
-                build_agent=build_agent,
-            )
-            if resumed is not None:
-                return resumed
-            # Nothing is parked to answer: say so plainly instead of
-            # failing the request, so the client can expire the card.
-            raise StaleAnswerError("the run this answer belongs to has ended")
-        calls = _answers_from_deferred(deferred)
-        # The client answers one card at a time and re-sends the answers it
-        # has so far, so the run waits for the LAST card: a partial batch
-        # must not resume the pass and deny the calls still on screen.
-        if not run.answer(calls):
-            return run, None
-        return run, None
+        return await _answer_parked(
+            sessions,
+            session_id=session_id,
+            run=run,
+            deferred=deferred,
+            agent=agent,
+            model_id=model_id,
+            build_agent=build_agent,
+        )
 
     text = _latest_user_text(body)
     if not text:
@@ -889,6 +979,31 @@ async def _durable_step(
                 )
         except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - logged
             logger.warning("tool-call close-out skipped: {}", exc)
+    # The user's message reaches the record at send, before the pass
+    # runs: a pass that dies mid-stream (or the backend dying with it)
+    # would otherwise leave it only in the browser — ``_persist`` runs
+    # at pass end and ``_persist_failure`` only on a handled failure.
+    # The pass builds its own copy of the prompt when it starts, and
+    # that copy is never equal to this one (its own timestamp): the
+    # record's chain rebuilds from the first divergence, so the later
+    # full-pass write replaces this message with the pass's copy and it
+    # lands once. The write goes to the record's chain, not to
+    # ``run.conversation.messages``: the pass must not see the message
+    # twice. The transcript is left to the pass-end write, which
+    # carries the pass's copy. Failure-isolated like every other store
+    # write — a store hiccup must not end the turn that is about to run.
+    from pydantic_ai.messages import ModelRequest, UserPromptPart
+
+    user_message = ModelRequest(parts=[UserPromptPart(content=text)])
+    base = (
+        list(run.conversation.messages) if run.conversation is not None else []
+    )
+    try:
+        await conversation_store.record_turn(
+            store, session_id, [*base, user_message]
+        )
+    except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - logged
+        logger.warning("send-time message persist skipped: {}", exc)
     # The session's own choice is recorded here, at the turn that made it:
     # its agent and the model each agent in the tree runs on. The map is
     # what a resume restores, so a session reopened later runs what it ran.
@@ -1249,19 +1364,29 @@ async def _busy_peer_detail(request: Request) -> str | None:
     Answered before any adoption happens, so a refused send changes
     nothing about the session at all.
 
+    An approval or question answer is not a new turn: it resumes the
+    peer's parked call through the parent's run, so it passes the gate
+    and reaches the routing in ``_durable_step``. A new message carries
+    no answered part and is still refused.
+
     :param request: The inbound chat request.
     :return: The refusal detail, or ``None`` when the target is free.
     """
     try:
+        raw = await request.body()
         body = await request.json()
     except Exception:  # ruff: ignore[catch-exception-or-base-exception] - an unreadable body falls through to the normal path
         return None
-    raw = body.get("sessionId") if isinstance(body, dict) else None
-    if not isinstance(raw, str) or not raw.strip():
+    session = body.get("sessionId") if isinstance(body, dict) else None
+    if not isinstance(session, str) or not session.strip():
+        return None
+    if _deferred_from_body(raw) is not None:
+        # The body carries decisions for parked calls: an answer, not a
+        # new turn, so it must reach _durable_step to be routed.
         return None
     from berg_agents.coordination.subagents import busy_delegation
 
-    busy = busy_delegation(raw.strip())
+    busy = busy_delegation(session.strip())
     if busy is None:
         return None
     return _busy_peer_message(busy)
@@ -1685,8 +1810,11 @@ async def _resume_peer_session(
     A peer session stores its own spec in the record's metadata and has
     no delegated peers. The parked calls are the peer's own gated calls.
     """
-    record = await store.read_record(session_id)
-    spec = record.metadata.get("spec") if record and record.metadata else None
+    # The record's metadata carries the peer's rebuild spec. A view that
+    # cannot be read falls back the same way a missing record did.
+    view = await store.record_view(session_id)
+    metadata = view["metadata"] if view else {}
+    spec = metadata.get("spec")
     spec = spec if isinstance(spec, dict) and spec else {"name": "peer"}
 
     # Get the peer's parked calls - these are the peer's own gated calls
@@ -1703,17 +1831,17 @@ async def _resume_peer_session(
             logger.warning("guard reset on durable resume skipped: {}", exc)
 
     # Build the peer's agent from the session's spec
-    spec = record.metadata.get("spec") if record and record.metadata else None
-    spec = spec if isinstance(spec, dict) and spec else {"name": "peer"}
     try:
         from berg_agents.coordination.subagents import berg_agent_factory
 
         peer_agent = berg_agent_factory(
             spec, session_id=session_id, root_dir=root_dir
         )
-    except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - an unrebuildable peer keeps the parent parked
+    except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - the answer fails visibly instead of dropping the card
         logger.warning("peer rebuild failed for {}: {}", session_id, exc)
-        return None
+        raise ResumeBlockedError(
+            f"the delegated peer could not be rebuilt: {exc}"
+        ) from exc
 
     approvals: dict[str, Any] = {}
     peer_calls: dict[str, Any] = {}
@@ -1747,60 +1875,6 @@ async def _resume_peer_session(
         return None
     register_live_run(run)
     return run, None
-
-
-async def _run_peer_pass(
-    run: LiveRun, agent: Any, model_id: str, kwargs: dict[str, Any]
-) -> None:
-    """Drive a single peer pass to completion, mirroring _run but for a peer resume."""
-    from pydantic_ai.messages import DeferredToolRequests
-
-    while not run.cancelled:
-        await run._apply_working_history()
-        run.state = "running"
-
-        try:
-            async with agent.run_stream_events(**kwargs) as events:
-                run._active_run = getattr(events, "run", None)
-                async for event in events:
-                    result = getattr(event, "result", None)
-                    if result is not None:
-                        break
-                    run.push(event)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - recorded
-            run.state = "failed"
-            await run._persist_failure(
-                _failure_detail(exc, model_id, run.session_id),
-                list(run._full_history or run.history or []),
-                exc,
-            )
-            run.detail = _failure_detail(exc, model_id, run.session_id)
-            logger.exception("peer resumed turn FAILED: {}", run.detail)
-            run.outcome = {
-                "kind": "run",
-                "detail": run.detail,
-                "success": False}
-            await run._settle()
-            run._done.set()
-            return
-
-        output = getattr(result, "output", None)
-        if isinstance(output, DeferredToolRequests):
-            if not await run._await_park(
-                agent, result, pending_calls(output), kwargs
-            ):
-                break
-            # Peer parked again - continue the loop
-            continue
-
-        await run._finish_pass(result)
-        run.state = "done"
-        run.outcome = None
-        await run._settle()
-        run._done.set()
-        return
 
 
 async def _resume_parked_turn_locked(
@@ -1839,18 +1913,13 @@ async def _resume_parked_turn_locked(
 
     # Detect peer session: peer sessions store their own spec in metadata
     # and have a subtitle "peer of {parent}". They have no delegated peers.
-    record = await store.read_record(session_id)
+    # The adapter exposes the record as a view, never the raw record.
+    view = await store.record_view(session_id)
     is_peer_session = (
-        record is not None
-        and isinstance(record.metadata, dict)
-        and record.metadata.get("spec") is not None
+        view is not None and view["metadata"].get("spec") is not None
     )
 
-    from berg_agents.ui.live_run import (
-        match_parked_peers,
-        parked_peer_calls,
-        pending_calls,
-    )
+    from berg_agents.ui.live_run import match_parked_peers, parked_peer_calls
 
     parent_pending = pending_calls(parked)
     if not parent_pending:
@@ -1971,20 +2040,24 @@ async def _resume_parent_session(
             peer_agent = berg_agent_factory(
                 spec, session_id=session_id, root_dir=root_dir
             )
-        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - an unrebuildable peer keeps the parent parked
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - the answer fails visibly instead of dropping the card
             logger.warning(
                 "peer rebuild failed for {}: {}", pair["conversation_id"], exc
             )
-            return None
+            raise ResumeBlockedError(
+                f"the delegated peer could not be rebuilt: {exc}"
+            ) from exc
         try:
             peer_conv = await store.conversation(pair["conversation_id"])
-        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - without the peer the parent cannot resume
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - the answer fails visibly instead of dropping the card
             logger.warning(
-                "peer record read skipped for {}: {}",
+                "peer record unreadable for {}: {}",
                 pair["conversation_id"],
                 exc,
             )
-            return None
+            raise ResumeBlockedError(
+                f"the delegated peer's record is unreadable: {exc}"
+            ) from exc
         peer_map[delegation_id] = {
             "handle": None,
             "agent": peer_agent,
@@ -1999,33 +2072,6 @@ async def _resume_parent_session(
     agent_obj = await build_agent(
         session_id=session_id, agent=agent, model_id=model_id, root_dir=root_dir
     )
-    if not run.resume_from_park(
-        agent=agent_obj,
-        model_id=model_id,
-        agent_name=agent or DEFAULT_AGENT,
-        peers=peer_map,
-        rest={
-            cid: dict(call)
-            for cid, call in parent_pending.items()
-            if cid not in delegated
-        },
-        predelivered=predelivered,
-        answers=calls,
-    ):
-        return None
-    return run, None
-    run.root_dir = root_dir
-    run.conversation = conversation
-    # root_dir, explicitly. Without it `_assemble` falls back to "." and the
-    # run's LocalWorkspace pins the server process's cwd, which agrees with
-    # `settings.root_dir` only because the server is started from the project
-    # root - a cwd accident, not a rule. The gated rebuild at line 1415 passes
-    # it; these two must too, or the same turn pins its workspace differently
-    # on its first pass and its second.
-    agent_obj = await build_agent(
-        session_id=session_id, agent=agent, model_id=model_id, root_dir=root_dir
-    )
-    run.deps = await _turn_deps(sessions, session_id, model_id)
     if not run.resume_from_park(
         agent=agent_obj,
         model_id=model_id,
@@ -2107,11 +2153,7 @@ async def _resume_finished_peer_session(
     decision keeps the session skipped; the user answers it as usual.
     """
     from berg_agents.durable_management import conversation_store
-    from berg_agents.ui.live_run import (
-        match_parked_peers,
-        parked_peer_calls,
-        pending_calls,
-    )
+    from berg_agents.ui.live_run import match_parked_peers, parked_peer_calls
 
     store = conversation_store.get_store(root_dir)
     conversation = await store.conversation(sid)
@@ -2615,6 +2657,13 @@ def register_chat_routes(
                     "waiting",
                     "stale": True},
             )
+        except ResumeBlockedError as exc:
+            # The peer behind this approval cannot be produced: the card
+            # says why, instead of the answer re-executing the delegation.
+            # The detail is a reason built here, safe to send to the
+            # browser; the run stays parked for a denial or a stop.
+            logger.warning("resume blocked for the parked peer: {}", exc)
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
         if minted is not None:
             # The run's task id is the session's address from here on: the
             # client adopts it from the response header, and the transcript

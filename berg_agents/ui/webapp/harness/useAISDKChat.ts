@@ -54,7 +54,8 @@ import {
   createHitlResponders,
   expireStaleApprovals,
   pendingApprovalsFrom,
-  questionBatchFrom} from "./hitl";
+  questionBatchFrom,
+  reopenUndeliveredApprovals} from "./hitl";
 import { storeSessionId } from "./sessionIdentity";
 
 import { API_BASE } from "@/envConfig";
@@ -101,6 +102,12 @@ export interface UseAISDKChatReturn {
   respondToApproval: (id: string, approved: boolean, reason?: string) => void;
   /** Answer every pending approval at once (batch convenience). */
   respondToAllApprovals: (approved: boolean, reason?: string) => Promise<void>;
+  /** Notice shown near the approval card after an answer POST failed or
+      the park went stale; null while there is nothing to show. Scoped to
+      the session whose card produced it. */
+  approvalNotice: { detail: string } | null;
+  /** Dismiss the approval notice. */
+  dismissApprovalNotice: () => void;
   /** Replace a paused call's args (edit before approving). */
   editApprovalArgs: (id: string, args: unknown) => void;
   /** Withdraw a per-item decision before the batch resumes. */
@@ -349,6 +356,14 @@ export function useAISDKChat(): UseAISDKChatReturn {
     liveMessagesRef.current = uiMessages;
   }, [uiMessages]);
 
+  // The approval answer's failure notice, scoped to the session whose
+  // card produced it: switching sessions retires the notice without an
+  // effect racing the switch.
+  const [approvalNotice, setApprovalNotice] = useState<{
+    detail: string;
+    session: string | null;
+  } | null>(null);
+
   // The approval answer posted directly, when the SDK's own channel cannot
   // carry it. It reads both refs inside the callback body — never during
   // render, because a click runs it long after — which is what
@@ -375,24 +390,67 @@ export function useAISDKChat(): UseAISDKChatReturn {
       ),
       trigger: "submit-message" as const,
       sessionId: id};
+    let resp: Response;
     try {
-      const resp = await fetch(`${API_BASE}/api/chat/stream`, {
+      resp = await fetch(`${API_BASE}/api/chat/stream`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body)});
-      if (resp.status === 409) {
-        // The server no longer holds this park (a stop, or the run
-        // ended elsewhere): the card can never be answered, so it
-        // stops offering the buttons instead of looking actionable.
-        console.warn("[useAISDKChat] approval no longer held by the run");
-        setUIMessages((prev) => expireStaleApprovals(prev));
-      }
     } catch (err) {
-      // The answer did not land. The card stays open and the run stays
-      // parked - nothing is rejected on the user's behalf - so the notice
-      // below explains it rather than the run losing the decision.
+      // The POST never landed. The SDK's own channel may still carry the
+      // answer (a live stream delivers it for free), so nothing is
+      // claimed here: the card stays as it is and the next answer
+      // retries.
       console.warn("[useAISDKChat] direct approval answer failed", err);
+      return;
     }
+    if (resp.ok) {
+      setApprovalNotice(null);
+      return;
+    }
+    // The server refused the answer. Read its reason: error bodies carry
+    // a `detail` string, and a park the server no longer holds is marked
+    // `stale` (the busy-peer refusal and StaleAnswerError both answer
+    // 409 with the marker).
+    let detail = "";
+    let stale = false;
+    try {
+      const data = (await resp.json()) as {
+        detail?: unknown;
+        stale?: unknown;
+      };
+      if (typeof data?.detail === "string" && data.detail) {
+        detail = data.detail;
+      }
+      stale = data?.stale === true;
+    } catch {
+      // A non-JSON error body (a proxy's 502 page): no detail to show.
+    }
+    if (
+      stale ||
+      resp.status === 404 ||
+      resp.status === 409 ||
+      resp.status === 410
+    ) {
+      // The server no longer holds this park (a stop, the run ended
+      // elsewhere, or this is the duplicate half of the every-approve
+      // double-post): the card can never be answered, so it stops
+      // offering the buttons instead of looking actionable. Deliberately
+      // no notice here - the double-post answers 409 on every healthy
+      // approval, so a notice on that race would fire constantly. The
+      // expired card is the stale signal.
+      console.warn("[useAISDKChat] approval no longer held by the run");
+      setUIMessages((prev) => expireStaleApprovals(prev));
+      return;
+    }
+    // A real failure: the answer did not land and the run is still
+    // parked. Reopen the decisions so the card is answerable again - the
+    // retry is one click, not an undo per item - and show the server's
+    // reason (or the generic one) beside the card.
+    setUIMessages((prev) => reopenUndeliveredApprovals(prev));
+    setApprovalNotice({
+      detail: detail || "Approval failed — try again",
+      session: id});
   }, [setUIMessages]);
 
   const isStreaming = status === "streaming" || status === "submitted";
@@ -671,6 +729,7 @@ export function useAISDKChat(): UseAISDKChatReturn {
     const text = input;
     setInput("");
     setFailureNotice(null);
+    setApprovalNotice(null);
     lastSentTextRef.current = text;
     resetRecovery();
     void sdkSendMessage({ text });
@@ -682,6 +741,7 @@ export function useAISDKChat(): UseAISDKChatReturn {
     if (!content.trim() || isStreaming) return;
     setInput((prev) => (prev.trim() === content.trim() ? "" : prev));
     setFailureNotice(null);
+    setApprovalNotice(null);
     lastSentTextRef.current = content;
     resetRecovery();
     await sdkSendMessage({ text: content });
@@ -695,7 +755,28 @@ export function useAISDKChat(): UseAISDKChatReturn {
     const text = lastSentTextRef.current;
     if (!text || isStreaming) return;
     setFailureNotice(null);
+    setApprovalNotice(null);
     resetRecovery();
+    // An ended turn kept the user's message on screen; resending it as a
+    // fresh message would show it twice. When the message is still in
+    // the tail of the list, the resend replaces it (the SDK's
+    // edit-the-message flow); otherwise it goes out as a new send, as
+    // before.
+    const trailing = uiMessages
+      .slice(-2)
+      .find(
+        (m) =>
+          m.role === "user" &&
+          (m.parts ?? []).some((p) => p.type === "text" && p.text === text),
+      );
+    if (trailing) {
+      void sdkSendMessage({ text, messageId: trailing.id }).catch(() => {
+        // The replace failed (the message left the list in between):
+        // send it as a fresh message instead.
+        void sdkSendMessage({ text });
+      });
+      return;
+    }
     void sdkSendMessage({ text });
   };
 
@@ -707,6 +788,7 @@ export function useAISDKChat(): UseAISDKChatReturn {
     if (!content.trim()) return;
     setInput("");
     setFailureNotice(null);
+    setApprovalNotice(null);
     await sdkSendMessage({ text: content });
   };
 
@@ -784,6 +866,13 @@ export function useAISDKChat(): UseAISDKChatReturn {
     approvalBatch,
     respondToApproval,
     respondToAllApprovals,
+    // Scoped to the session whose card produced it: a notice from an
+    // earlier session retires with the switch, not with a dismissal.
+    approvalNotice:
+      approvalNotice && approvalNotice.session === sessionId
+        ? { detail: approvalNotice.detail }
+        : null,
+    dismissApprovalNotice: () => setApprovalNotice(null),
     editApprovalArgs,
     revertApproval,
     questionBatch,

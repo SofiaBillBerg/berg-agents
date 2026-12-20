@@ -905,6 +905,9 @@ def _assemble(
     )
     from berg_agents.capabilities.runaway_guard import RunawayGuard
     from berg_agents.capabilities.shared_context_tools import SharedContextTools
+    from berg_agents.capabilities.tool_argument_correction import (
+        ToolArgumentCorrection,
+    )
     from berg_agents.capabilities.tool_search import tool_search_capability
     from berg_agents.capabilities.turn_shape import build_turn_shape_capability
     from berg_agents.capabilities.wall_clock_guard import WallClockGuard
@@ -1363,6 +1366,12 @@ def _assemble(
             handler=_defer_to_user, id="chat-handle_deferred_tool_calls"
         )
     )
+    # The argument-correction guardrail: a tool call whose arguments fail
+    # validation is answered with a retry naming the tool's expected
+    # arguments and what the model sent, instead of the raw validation
+    # dump the small local models read poorly. Fires at the first failure,
+    # inside the retry budget, on every agent built here.
+    agent_kwargs["capabilities"].append(ToolArgumentCorrection())
     # Shared context: the two tools that keep the shared sections current,
     # as a capability with a toolset of its own so they carry an id a
     # tool filter can name and appear in what this agent declares.

@@ -602,7 +602,12 @@ class LiveRun:
         #: time (see chat.py's steer persistence), so the boundary
         #: drain does not prompt them a second time.
         self._persisted_steers: list[str] = []
-        #: The live AgentRun, so a steer reaches it mid-turn.
+        #: Steers the relay handed to the library's pending-message
+        #: queue, so the boundary drain does not prompt them a second
+        #: time either.
+        self._relayed_steers: list[str] = []
+        #: The live AgentRun of the pass in flight, so a steer reaches
+        #: it mid-turn. None between passes and while parked.
         self._active_run: Any = None
         #: The decisions a resume just took, kept until the pass runs.
         self._answers: dict[str, dict[str, Any]] = {}
@@ -615,6 +620,11 @@ class LiveRun:
         #: Outputs of peers that finished before a durable resume: merged
         #: into the parent's deferred results alongside live-driven ones.
         self._predelivered: dict[str, Any] = {}
+        #: Delegation calls whose peer neither the live handles nor the
+        #: records can produce, by call id: ``{"reason": str,
+        #: "call_ids": frozenset}``. Approving one would re-execute the
+        #: delegation, so the answer is refused with the reason instead.
+        self._blocked_delegations: dict[str, dict[str, Any]] = {}
         #: Which reader owns this run's feed; one run has one feed.
         self._feed_owner: bool | None = None
         #: The running store write, kept so it is not collected mid-flight.
@@ -819,10 +829,17 @@ class LiveRun:
             kwargs["conversation_id"] = self.session_id
         if self.deps is not None:
             kwargs["deps"] = self.deps
+        # Bound before the try: a failure can precede the stream, and
+        # the failure write below reads it.
+        events: Any = None
         try:
             async with agent.run_stream_events(**kwargs) as events:
-                self._active_run = getattr(events, "run", None)
                 async for event in events:
+                    # As in ``_run``: the pass's live run, once the
+                    # background run has attached itself to the handle.
+                    self._active_run = (
+                        self._active_run or _live_run_from_events(events)
+                    )
                     result = getattr(event, "result", None)
                     if result is not None:
                         break
@@ -835,6 +852,7 @@ class LiveRun:
                 _failure_detail(exc, model_id, self.session_id),
                 list(self._full_history or self.history or []),
                 exc,
+                run_partial=self._failed_run_partial(events, exc),
             )
             self.detail = _failure_detail(exc, model_id, self.session_id)
             # Logged for the same reason the live path logs it: a resumed
@@ -848,6 +866,9 @@ class LiveRun:
             await self._settle()
             self._done.set()
             return
+        finally:
+            # The pass is over: its run cannot take a steer any more.
+            self._active_run = None
         await self._finish_pass(result)
         self.state = "done"
         self.outcome = None
@@ -925,6 +946,9 @@ class LiveRun:
             # Read the choice again before each pass: the user may have
             # picked another model while this run was parked or working.
             await self._refresh_recorded_model()
+            # Bound before the try: a failure can precede the stream,
+            # and the failure write below reads it.
+            events: Any = None
             try:
                 # The native event stream: every event this pass produces
                 # is pushed as it arrives, so the browser follows the turn
@@ -933,8 +957,14 @@ class LiveRun:
                 # pass's outcome — the same events and result a recorded
                 # run would have produced.
                 async with agent.run_stream_events(current, **kwargs) as events:
-                    self._active_run = getattr(events, "run", None)
                     async for event in events:
+                        # The pass's live run, once the background run
+                        # has started and attached itself to the handle:
+                        # the steer relay's target. Re-checked per event
+                        # until it resolves.
+                        self._active_run = (
+                            self._active_run or _live_run_from_events(events)
+                        )
                         result = getattr(event, "result", None)
                         if result is not None:
                             break
@@ -945,12 +975,16 @@ class LiveRun:
                 self.state = "failed"
                 # The turn that just died is written before anything else:
                 # this is the only moment its messages exist anywhere but
-                # the browser, and losing them is the disappearance.
+                # the browser, and losing them is the disappearance. An
+                # exception that carries no conversation leaves the
+                # partials only in the stream handle, which still holds
+                # what the pass streamed before it died.
                 await self._persist_failure(
                     _failure_detail(exc, model_id, self.session_id),
                     list(self._full_history or history or []),
                     exc,
                     prompt,
+                    run_partial=self._failed_run_partial(events, exc),
                 )
                 # Named, not bare: see _failure_detail. The exception's
                 # own text is kept verbatim and what was being attempted
@@ -971,6 +1005,10 @@ class LiveRun:
                     "detail": self.detail,
                     "success": False}
                 break
+            finally:
+                # The pass is over: its run cannot take a steer any
+                # more, and the next pass brings its own handle.
+                self._active_run = None
             output = getattr(result, "output", None)
             if isinstance(output, DeferredToolRequests):
                 # Park until the user decides (see ``_await_park``).
@@ -1274,12 +1312,43 @@ class LiveRun:
         except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - logged
             logger.warning("session persist skipped: {}", exc)
 
+    @staticmethod
+    def _failed_run_partial(
+        events: Any, exc: BaseException
+    ) -> list[Any] | None:
+        """The messages a failed pass had accumulated, for the failure write.
+
+        An ``AgentRunError`` carries the run's conversation; a
+        conversation-less exception (the ``UserError`` class — a
+        deferred-output error, an "Unknown model") carries nothing, and
+        the pass's streamed text and tool calls would be lost with it.
+        The event-stream handle still holds the messages the pass
+        produced at the moment it died, even after the failure has
+        unwound the stream.
+
+        :param events: The pass's event-stream handle, when the failure
+            reached one; ``None`` when it did not.
+        :param exc: The exception that ended the pass.
+        :return: The pass's new messages, or ``None`` when the exception
+            carries a conversation (the conversation is the fuller
+            source) or the handle cannot answer.
+        """
+        if getattr(exc, "conversation", None) is not None:
+            return None
+        if events is None:
+            return None
+        try:
+            return list(events.new_messages())
+        except Exception:  # ruff: ignore[catch-exception-or-base-exception] - no partials beats a second failure
+            return None
+
     async def _persist_failure(
         self,
         detail: str,
         prior: list[Any],
         exc: BaseException | None = None,
         prompt: str = "",
+        run_partial: list[Any] | None = None,
     ) -> None:
         """Write the turn that failed, so a reload still shows it.
 
@@ -1294,8 +1363,14 @@ class LiveRun:
         run's ``conversation``, including the response it was cut off in
         the middle of with ``state='interrupted'``. That is the turn as it
         actually happened, so it is what gets stored, and the failure note
-        is appended to it rather than replacing it. Only an exception that
-        carries no conversation falls back to rebuilding the user's
+        is appended to it rather than replacing it.
+
+        An exception that carries no conversation (the ``UserError``
+        class) leaves the pass's partials only in the run handle:
+        ``run_partial`` — the pass's own accumulated messages — is what
+        gets stored instead, so the streamed text and tool calls survive
+        the failure rather than existing only in the browser. Only when
+        neither source has anything falls back to rebuilding the user's
         message from the prompt and closing with the note.
 
         Failure-isolated. A store hiccup here must not mask the
@@ -1306,6 +1381,9 @@ class LiveRun:
         :param exc: The exception that ended the turn, when it may carry
             the run's conversation.
         :param prompt: The user's message, for the fallback.
+        :param run_partial: The pass's own accumulated messages, for an
+            exception that carries no conversation (see
+            ``_failed_run_partial``).
         """
         from pydantic_ai.messages import ModelRequest, UserPromptPart
 
@@ -1317,30 +1395,55 @@ class LiveRun:
         # always win; the partial only contributes its own tail.
         conversation = getattr(exc, "conversation", None) if exc else None
         partial = list(getattr(conversation, "messages", None) or [])
-        pre_pass = list(self.history or [])
-        if partial and _starts_with(partial, pre_pass):
-            messages = [
-                *prior,
-                *partial[len(pre_pass) :],
-                _failed_turn_note(detail)]
-        elif partial:
-            logger.info(
-                "turn failed after a compaction; persisting the recorded "
-                "history plus the failure note, not the compacted view"
-            )
-            messages = list(prior)
-            if prompt:
-                messages.append(
-                    ModelRequest(parts=[UserPromptPart(content=prompt)])
-                )
-            messages.append(_failed_turn_note(detail))
+        if not partial and run_partial:
+            # The exception carries no conversation: the pass's own
+            # accumulated messages are all that records what it streamed
+            # before it died. They are the pass's NEW messages, so they
+            # follow ``prior`` directly, as ``_finish_pass`` would write
+            # them; the compaction artifacts are not among them, so
+            # there is no compacted view to weigh against the originals.
+            # When the send-time write put the user's message in the
+            # record ahead of this pass, this write diverges there and
+            # replaces it with the pass's own copy — the message lands
+            # once either way.
+            messages = [*prior, *run_partial, _failed_turn_note(detail)]
         else:
-            messages = list(prior)
-            if prompt:
-                messages.append(
-                    ModelRequest(parts=[UserPromptPart(content=prompt)])
+            # The partial extends the view the failed pass was seeded
+            # with: ``self.history`` once a previous pass built it, the
+            # recorded originals on a turn's first pass (where
+            # ``history`` is empty, and offsetting the partial by it
+            # stored the originals twice). Neither prefix means the
+            # view was rewritten — the compaction branch below.
+            pre_pass = list(self.history or [])
+            if partial and pre_pass and _starts_with(partial, pre_pass):
+                messages = [
+                    *prior,
+                    *partial[len(pre_pass) :],
+                    _failed_turn_note(detail)]
+            elif partial and _starts_with(partial, prior):
+                messages = [
+                    *prior,
+                    *partial[len(prior) :],
+                    _failed_turn_note(detail)]
+            elif partial:
+                logger.info(
+                    "turn failed after a compaction; persisting the "
+                    "recorded history plus the failure note, not the "
+                    "compacted view"
                 )
-            messages.append(_failed_turn_note(detail))
+                messages = list(prior)
+                if prompt:
+                    messages.append(
+                        ModelRequest(parts=[UserPromptPart(content=prompt)])
+                    )
+                messages.append(_failed_turn_note(detail))
+            else:
+                messages = list(prior)
+                if prompt:
+                    messages.append(
+                        ModelRequest(parts=[UserPromptPart(content=prompt)])
+                    )
+                messages.append(_failed_turn_note(detail))
         try:
             from berg_agents.durable_management import (
                 conversation_store,
@@ -1423,7 +1526,7 @@ class LiveRun:
         from pydantic_ai.messages import DeferredToolResults
 
         await self._finish_pass(result)
-        self._parked_peers = _adopt_deferred_peers(
+        self._parked_peers = await _adopt_deferred_peers(
             self, agent, result, parent_pending
         )
         self._parked_rest = {
@@ -1620,6 +1723,9 @@ class LiveRun:
         }
         self.pending = {}
         self._answers = taken
+        # A taken answer resolves the park: whatever the records could
+        # not produce stops blocking this run's answer rounds.
+        self._blocked_delegations = {}
         # A decision on a guard-paused call is the user stepping in,
         # approve or deny alike: the unattended stretch ends here, so
         # the next call does not re-pause on the stale count.
@@ -1631,6 +1737,36 @@ class LiveRun:
         self.resumed.set()
         return True
 
+    def blocked_approval(self, calls: dict[str, dict[str, Any]]) -> str | None:
+        """Why this batch cannot be taken, when it approves an unbuildable
+        delegation.
+
+        A delegation call whose peer the records cannot produce would
+        re-execute the delegation on approval. The batch is refused with
+        the reason instead; a denial of the same call passes through — it
+        ends the call without running it.
+
+        :param calls: The answers the client sent, keyed by call id — the
+            delegation id or any of the peer's own call ids.
+        :return: The refusal reason, or ``None`` when nothing blocked is
+            being approved.
+        """
+        if not self._blocked_delegations:
+            return None
+        for key, answer in calls.items():
+            # A question's result is not a decision; a denial ends the
+            # call without executing it. Only approvals re-execute.
+            if answer.get("kind") == "answer" or not answer.get("approved"):
+                continue
+            for task_id, blocked in self._blocked_delegations.items():
+                if key != task_id and key not in blocked.get("call_ids", ()):
+                    continue
+                return str(
+                    blocked.get("reason")
+                    or "the delegated peer cannot be resumed"
+                )
+        return None
+
     def steer(self, text: str) -> bool:
         """Hand a mid-turn message to the model, on its next step.
 
@@ -1639,8 +1775,10 @@ class LiveRun:
         request, so the words land between steps instead of waiting for a
         pass boundary - which, one pydantic-ai pass being the entire
         agent loop, meant after the last of the turn's tool calls. The
-        run's own list is the one the TRANSCRIPT shows, drained at the
-        next boundary, so the conversation records what was said.
+        run's own list is the one the TRANSCRIPT and the status strip
+        show, and it is the fallback delivery: steers the relay could not
+        take ride it to the next pass boundary. The two are exclusive -
+        a steer the relay delivered is not prompted again at a boundary.
 
         :param text: The user's words.
         :return: Whether this run can still take them.
@@ -1671,11 +1809,16 @@ class LiveRun:
         # PendingMessageDrainCapability drains it into the NEXT model
         # request, so the model reads the steer between its steps rather
         # than at a pass boundary - which, one pass being the whole agent
-        # loop, meant after the last of the turn's tool calls.
+        # loop, meant after the last of the turn's tool calls. A steer
+        # the relay took is remembered, so the boundary drain does not
+        # prompt it a second time; one it could not take (no live run,
+        # or one that ended before the steer arrived) stays for the
+        # boundary to carry.
         run = self._active_run
         if run is not None and hasattr(run, "enqueue"):
             try:
-                run.enqueue(text)
+                if run.enqueue(text) is not None:
+                    self._relayed_steers.append(text)
             except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - logged
                 logger.warning("steer not delivered mid-turn: {}", exc)
         self._steers.append(text)
@@ -1780,12 +1923,22 @@ class LiveRun:
     # -- status ------------------------------------------------------------
 
     async def status(self) -> dict[str, Any]:
-        """What the run is doing, in the shape the routes answer with."""
+        """What the run is doing, in the shape the routes answer with.
+
+        ``steering`` carries the queued steer texts the model has not
+        read yet — what the steering strip shows. A steer leaves the
+        list when a pass boundary consumes it (``_steer_text``): by
+        then a relayed steer has been delivered into a model request
+        (or recorded at a pause, for the next request after it), and
+        a boundary-drained one lands in the transcript at its real
+        position.
+        """
         return {
             "live": self.state in {"running", "waiting"},
             "state": self.state,
             "detail": self.detail,
             "outcome": self.outcome,
+            "steering": list(self._steers),
             "pending": [
                 {"tool_call_id": call_id, **decision}
                 for call_id, decision in self.pending.items()
@@ -1979,7 +2132,7 @@ def _park_pending(run: LiveRun) -> dict[str, dict[str, Any]]:
     return pending
 
 
-def _adopt_deferred_peers(
+async def _adopt_deferred_peers(
     run: LiveRun, agent: Any, result: Any, parent_pending: dict[str, Any]
 ) -> dict[str, dict[str, Any]]:
     """The parked peers this pass is carrying, by delegation call id.
@@ -1990,6 +2143,13 @@ def _adopt_deferred_peers(
     Adopting the peer here makes its calls the pending ones and its
     resume the answer's target, instead of re-executing the delegation.
 
+    The handles are the first source: they carry the peer's live state.
+    When they come up short — none found, or a call they cannot match —
+    the peer's own record takes over (see ``_adopt_peers_from_records``),
+    so the answer still resumes the peer instead of re-executing. A call
+    neither source can produce is recorded on the run as blocked: its
+    approval is refused with the reason rather than re-executed.
+
     :param run: The parked run (for its session and deps).
     :param agent: The parent agent this pass ran under.
     :param result: The pass result that ended on the deferred calls.
@@ -1998,18 +2158,27 @@ def _adopt_deferred_peers(
     :return: ``{delegation_call_id: parked peer}`` for every delegation
         call whose peer can actually be resumed.
     """
+    run._blocked_delegations = {}
     delegation = {
         cid: dec
         for cid, dec in parent_pending.items()
         if dec.get("tool_name") in _DELEGATION_TOOLS
     }
     if not delegation:
+        logger.debug(
+            "park in session {} carries no delegation calls", run.session_id
+        )
         return {}
-    handles = _deferred_peer_handles(
-        run.session_id, getattr(result, "run_id", None)
-    )
+    run_id = getattr(result, "run_id", None)
+    handles = _deferred_peer_handles(run.session_id, run_id)
     if not handles:
-        return {}
+        logger.warning(
+            "session {} run {}: {} delegation call(s) parked with no "
+            "suspended peer handles; falling back to the peers' records",
+            run.session_id,
+            run_id,
+            len(delegation),
+        )
     adopted: dict[str, dict[str, Any]] = {}
     used: set[int] = set()
     for cid, decision in delegation.items():
@@ -2019,7 +2188,7 @@ def _adopt_deferred_peers(
         peer_agent = _peer_agent_for(agent, handle)
         messages = _peer_messages(handle)
         if peer_agent is None or messages is None:
-            logger.info(
+            logger.warning(
                 "parked peer for call {} cannot be resumed (agent={}, history={})",
                 cid,
                 peer_agent is not None,
@@ -2032,6 +2201,141 @@ def _adopt_deferred_peers(
             "agent": peer_agent,
             "pending": pending_calls(handle.deferred_requests),
             "messages": messages}
+    unadopted = {
+        cid: dec for cid, dec in delegation.items() if cid not in adopted
+    }
+    if unadopted:
+        try:
+            adopted.update(await _adopt_peers_from_records(run, unadopted))
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - the park still waits; the calls stay on the parent's pending
+            logger.warning(
+                "peer record adoption failed for {}: {}", run.session_id, exc
+            )
+    return adopted
+
+
+async def _adopt_peers_from_records(
+    run: LiveRun, delegation: dict[str, dict[str, Any]]
+) -> dict[str, dict[str, Any]]:
+    """Record-based adoption for the delegation calls the handles missed.
+
+    A peer's park lives on its own record: the deferred requests and the
+    rebuild spec its recorder wrote. The pairing reuses the durable
+    path's own helpers — ``parked_peer_calls`` reads the records,
+    ``match_parked_peers`` pairs them with the delegation calls — so a
+    peer resumed here continues exactly as a durable resume would.
+
+    A delegation call no record pairs with is checked against the run
+    lineage: with no child run at all, the park is the delegation gate
+    itself, from before its peer existed, and approving it legitimately
+    runs the delegation. With children present, the peer's record is
+    missing or unmatchable — the call is blocked so its approval fails
+    visibly instead of re-executing the delegation.
+
+    :param run: The parked run.
+    :param delegation: The unadopted delegation calls, by call id.
+    :return: ``{delegation_call_id: parked peer}`` for every call whose
+        peer the records can produce.
+    """
+    from berg_agents.durable_management import conversation_store
+
+    try:
+        peer_records = await parked_peer_calls(run.session_id, run.root_dir)
+    except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - treated as no records; the lineage check below decides
+        logger.warning(
+            "peer record scan failed for {}: {}", run.session_id, exc
+        )
+        peer_records = []
+    pairs, unmatched = match_parked_peers(delegation, peer_records)
+    adopted: dict[str, dict[str, Any]] = {}
+    for pair in pairs:
+        delegation_id = pair["delegation_id"]
+        if pair["finished"]:
+            # The peer is not parked on a decision: nothing here can
+            # resume it, and the durable path's predelivery owns that
+            # shape. Leave the delegation call on the parent's pending.
+            logger.warning(
+                "delegated peer for call {} is not parked; leaving the "
+                "delegation call on the parent's pending",
+                delegation_id,
+            )
+            continue
+        metadata = (
+            pair["metadata"] if isinstance(pair["metadata"], dict) else {}
+        )
+        spec = metadata.get("spec")
+        spec = (
+            spec
+            if isinstance(spec, dict) and spec
+            else {"name": pair["agent_name"]}
+        )
+        store = conversation_store.get_store(run.root_dir)
+        try:
+            from berg_agents.coordination.subagents import berg_agent_factory
+
+            peer_agent = berg_agent_factory(
+                spec, session_id=run.session_id, root_dir=run.root_dir
+            )
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - the call blocks; the reason reaches the answer
+            logger.warning(
+                "peer rebuild failed for {}: {}", pair["conversation_id"], exc
+            )
+            run._blocked_delegations[delegation_id] = {
+                "reason": f"the delegated peer could not be rebuilt: {exc}",
+                "call_ids": frozenset(pair["pending"]) | {delegation_id}}
+            continue
+        try:
+            peer_conv = await store.conversation(pair["conversation_id"])
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - the call blocks; the reason reaches the answer
+            logger.warning(
+                "peer record unreadable for {}: {}",
+                pair["conversation_id"],
+                exc,
+            )
+            run._blocked_delegations[delegation_id] = {
+                "reason": f"the delegated peer's record is unreadable: {exc}",
+                "call_ids": frozenset(pair["pending"]) | {delegation_id}}
+            continue
+        adopted[delegation_id] = {
+            "handle": None,
+            # The peer's own session id: with no handle to read it from,
+            # this is what lets an answer arriving at the peer's session
+            # find the run holding it (see ``holder_of``).
+            "conversation_id": pair["conversation_id"],
+            "agent": peer_agent,
+            "messages": list(getattr(peer_conv, "messages", None) or []),
+            "conversation": peer_conv,
+            "pending": pair["pending"]}
+    if unmatched:
+        children: list[dict[str, str]] = []
+        try:
+            from berg_agents.durable_management.conversation_store import (
+                child_runs,
+            )
+
+            children = await child_runs(run.session_id)
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - treated as no children; the calls stay answerable
+            logger.warning(
+                "child run scan failed for {}: {}", run.session_id, exc
+            )
+        for delegation_id in unmatched:
+            if children:
+                logger.warning(
+                    "delegation call {} has no readable peer record but "
+                    "the session spawned peers; the answer will be refused",
+                    delegation_id,
+                )
+                run._blocked_delegations[delegation_id] = {
+                    "reason": (
+                        "the delegated peer's record is missing or unmatchable"
+                    ),
+                    "call_ids": frozenset({delegation_id})}
+            else:
+                logger.debug(
+                    "delegation call {} has no peer yet: the gate park is "
+                    "on the delegation itself",
+                    delegation_id,
+                )
     return adopted
 
 
@@ -2488,13 +2792,28 @@ def _call_args(call: Any) -> Any:
     return args
 
 
+def _live_run_from_events(events: Any) -> Any | None:
+    """The live ``AgentRun`` behind an event-stream handle, or ``None``.
+
+    The handle starts its run lazily, and the run attaches itself to the
+    handle's binding when it starts; the binding is the library's only
+    route to the live run — there is no public accessor, and no ``run``
+    attribute. Before the run starts there is nothing to hand back, and
+    the steer relay falls back to the pass-boundary drain.
+    """
+    binding = getattr(events, "_binding", None)
+    return getattr(binding, "agent_run", None)
+
+
 def _steer_text(run: LiveRun) -> str:
     """Drain the queued steers into the next pass's prompt.
 
     Steers already persisted into the conversation record at send
     time are skipped: they are in the history the next pass continues
     from, and prompting them again would show the model (and the
-    transcript) the same words twice.
+    transcript) the same words twice. So are steers the relay handed
+    to the library's queue: the model reads them from there, at its
+    next step inside the pass that was running when they arrived.
     """
     if not run._steers:
         return ""
@@ -2502,6 +2821,9 @@ def _steer_text(run: LiveRun) -> str:
     for text in run._steers:
         if run._persisted_steers and run._persisted_steers[0] == text:
             run._persisted_steers.pop(0)
+            continue
+        if run._relayed_steers and run._relayed_steers[0] == text:
+            run._relayed_steers.pop(0)
             continue
         fresh.append(text)
     run._steers.clear()
@@ -2663,6 +2985,44 @@ def register(run: LiveRun) -> LiveRun:
     _runs[run.session_id] = run
     _publish_live_set()
     return run
+
+
+def holder_of(peer_session_id: str | None) -> LiveRun | None:
+    """The live run parked on a peer's own session, when this holds one.
+
+    A peer's run is owned by its delegation: while the delegation lives,
+    the parent's run carries the parked peer - its handle, its agent and
+    its pending calls - in ``_parked_peers``. An answer arriving at the
+    peer's OWN session therefore belongs to that parent run: taking it
+    there resumes the peer through the delegation, so the peer's gated
+    call executes and the parent's delegation resolves with it. The
+    standalone record rebuild is the durable case's path, for a parent
+    run this process no longer holds.
+
+    :param peer_session_id: The peer's conversation id.
+    :return: The waiting parent run, or ``None`` when no live run holds it.
+    """
+    if not peer_session_id:
+        return None
+    for run in _runs.values():
+        if run.state != "waiting":
+            continue
+        for parked in run._parked_peers.values():
+            handle = parked.get("handle")
+            if handle is not None:
+                # The same id the busy check reads: a handle that has not
+                # finished names its conversation by chat trace id.
+                child = str(
+                    getattr(handle, "conversation_id", "")
+                    or getattr(handle, "chat_trace_id", "")
+                    or ""
+                )
+            else:
+                # A record-adopted peer carries its conversation id.
+                child = str(parked.get("conversation_id") or "")
+            if child == peer_session_id:
+                return run
+    return None
 
 
 def last_status(session_id: str | None) -> dict[str, Any] | None:

@@ -34,7 +34,7 @@ export function FailureDialog({
   onRetry}: {
   failure: FailureNotice | null;
   onDismiss: () => void;
-  /** Retry the last user text (shown for send-kind failures only). */
+  /** Retry the last user text (send and turn-ended failures). */
   onRetry?: () => void;
 }) {
   const copyDetail = () => {
@@ -96,7 +96,9 @@ export function FailureDialog({
             ? "This turn failed"
             : failure?.kind === "recovery"
               ? "Recovered automatically"
-              : "Send failed"}
+              : failure?.kind === "ended"
+                ? "Turn ended unexpectedly"
+                : "Send failed"}
         </DialogTitle>
       </DialogHeader>
 
@@ -116,7 +118,7 @@ export function FailureDialog({
         <Button variant="secondary" onPress={copyDetail}>
           Copy error
         </Button>
-        {failure?.kind === "send" && onRetry && (
+        {(failure?.kind === "send" || failure?.kind === "ended") && onRetry && (
           <Button variant="secondary" onPress={onRetry}>
             ↻ Retry last
           </Button>

@@ -150,6 +150,8 @@ function ChatContent() {
     steer,
     pendingSteering,
     approvalBatch,
+    approvalNotice,
+    dismissApprovalNotice,
     respondToApproval,
     respondToAllApprovals,
     editApprovalArgs,
@@ -813,6 +815,29 @@ function ChatContent() {
             with undo) until every item is answered, then the backend
             resumes automatically. Approve-all / reject-all remain as
             batch conveniences. */}
+              {/* Approval answer failure - shown beside the card it
+                  belongs to. A failed answer must never leave the user
+                  staring at an unresponsive card: the notice carries the
+                  server's reason (or the generic one) while the reopened
+                  card waits for the retry. A stale park instead expires
+                  the card (no notice: the every-approve double-post
+                  answers 409 on healthy approvals too). */}
+              {approvalNotice && (
+                <div
+                  className="mb-1.5 flex shrink-0 items-center gap-2 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive"
+                  role="alert"
+                >
+                  <span className="flex-1">{approvalNotice.detail}</span>
+                  <button
+                    aria-label="Dismiss approval notice"
+                    className="shrink-0 cursor-pointer text-xs hover:opacity-70"
+                    type="button"
+                    onClick={dismissApprovalNotice}
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              )}
               {approvalBatch.length > 0 && (
                 <Card className="mb-1.5 shrink-0 border-amber-500/50">
                   <CardHeader>

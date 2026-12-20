@@ -51,8 +51,12 @@ import {
 export interface UseServerSessionsDeps {
   /** Base URL of the Berg Agents API. */
   apiBase: string;
-  /** The SDK's message setter - how restored messages enter the chat. */
-  setUIMessages: (messages: UIMessage[]) => void;
+  /** The SDK's message setter - how restored messages enter the chat.
+        The updater form reads the live list at apply time, which is how
+        a reload keeps what the record never confirmed. */
+  setUIMessages: (
+    messages: UIMessage[] | ((prev: UIMessage[]) => UIMessage[]),
+  ) => void;
 }
 
 /** The session handle and the four ways it changes. */
@@ -94,6 +98,86 @@ export interface ServerSessions {
   openSession: (id: string) => Promise<void>;
   /** Start a new server-side session (numbered title from the backend). */
   newServerChat: () => Promise<void>;
+}
+
+/** The text of a message's text parts, concatenated. */
+function messageText(msg: UIMessage): string {
+  let text = "";
+  for (const part of msg.parts ?? []) {
+    if (
+      typeof part === "object" &&
+      part !== null &&
+      (part as { type?: unknown }).type === "text"
+    ) {
+      text += String((part as { text?: unknown }).text ?? "");
+    }
+  }
+  return text;
+}
+
+/** Count of user messages carrying exactly this text. */
+function countUserText(msgs: readonly UIMessage[], text: string): number {
+  let count = 0;
+  for (const m of msgs) {
+    if (m.role === "user" && messageText(m) === text) count += 1;
+  }
+  return count;
+}
+
+/** Suffix duplicate message ids in place so React keys stay unique. */
+function dedupeMessageIds(msgs: Array<{ id?: unknown }>): void {
+  const seen = new Set<string>();
+  for (const m of msgs) {
+    if (typeof m !== "object" || m === null || typeof m.id !== "string") {
+      continue;
+    }
+    let id: string = m.id;
+    if (seen.has(id)) {
+      let n = 2;
+      while (seen.has(`${id}-dup${n}`)) n += 1;
+      id = `${id}-dup${n}`;
+      m.id = id;
+    }
+    seen.add(id);
+  }
+}
+
+/**
+ * Keep the live tail the server's record never confirmed.
+ *
+ * A record replaces the transcript only once it holds what streamed
+ * live: the last user message in the live list, when the record does not
+ * carry it, means the turn died before the server could confirm it (a
+ * mid-stream death writes nothing - the record never got the words).
+ * Carrying is counted, not just matched: the record must hold the text
+ * at least as many times as the live list does up to and including the
+ * tail, so an earlier repeated message does not stand in for a dead
+ * turn's message. Everything from that message on - the user's message
+ * and any partial output streamed under it - is appended after the
+ * record, so a reload can never erase the user's words. When the record
+ * does carry the message, the record wins as it stands.
+ *
+ * The live tail is copied before it joins: the SDK freezes the messages
+ * it hands out, and the id dedupe writes to them.
+ */
+function preserveUnconfirmedTail(
+  live: readonly UIMessage[],
+  record: UIMessage[],
+): UIMessage[] {
+  for (let i = live.length - 1; i >= 0; i--) {
+    const msg = live[i];
+    if (msg.role !== "user") continue;
+    const text = messageText(msg);
+    // Count-aware: an earlier repeated message does not stand in for the
+    // tail; the record must hold the text at least as often as the live
+    // list does up to and including it.
+    const confirmed =
+      countUserText(record, text) >= countUserText(live.slice(0, i + 1), text);
+    return confirmed
+      ? record
+      : [...record, ...live.slice(i).map((m) => ({ ...m }))];
+  }
+  return record;
 }
 
 /**
@@ -192,24 +276,26 @@ export function useServerSessions(deps: UseServerSessionsDeps): ServerSessions {
         msgs as UIMessage[],
         parkedCalls as Parameters<typeof withPendingApprovals>[1],
       );
-      const clean = sanitizeHistory(restored, paused) as unknown as Array<{
-        id?: unknown;
-      }>;
-      const seen = new Set<string>();
-      for (const m of clean) {
-        if (typeof m !== "object" || m === null || typeof m.id !== "string") {
-          continue;
-        }
-        let id: string = m.id;
-        if (seen.has(id)) {
-          let n = 2;
-          while (seen.has(`${id}-dup${n}`)) n += 1;
-          id = `${id}-dup${n}`;
-          m.id = id;
-        }
-        seen.add(id);
+      const clean = sanitizeHistory(restored, paused) as unknown as UIMessage[];
+      dedupeMessageIds(clean);
+      // An in-place reload of the open session (the run watch's failure
+      // path above all): the record replaces what it holds, but a turn
+      // streamed live and never confirmed by the record survives the
+      // replacement - the user's words never disappear without a
+      // server-confirmed replacement. A restore into a DIFFERENT session
+      // replaces wholesale: the live list belongs to a conversation that
+      // is not being reloaded.
+      const sameSession =
+        sessionId != null && sessionId === sessionIdRef.current;
+      if (!sameSession) {
+        setUIMessages(clean);
+        return;
       }
-      setUIMessages(clean as unknown as UIMessage[]);
+      setUIMessages((prev) => {
+        const merged = preserveUnconfirmedTail(prev, clean);
+        dedupeMessageIds(merged);
+        return merged;
+      });
     },
     [apiBase, setUIMessages],
   );
