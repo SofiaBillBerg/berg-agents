@@ -700,12 +700,26 @@ export function useAISDKChat(): UseAISDKChatReturn {
   // effect only ever rejects approvals, it never re-sends.
   const lastSentTextRef = useRef<string | null>(null);
 
+  // A stale-answer 409 means the server no longer holds the card (answered
+  // elsewhere, stopped, or a duplicate half of the every-approve double-post).
+  // The card expiry is the signal; showing the raw JSON as an app error
+  // sends the user to a dead button.
+  const STALE_ANSWER_DETAIL =
+    "the card this answer belongs to is no longer waiting";
+  const isStaleAnswerError = (text: string): boolean =>
+    text.includes(STALE_ANSWER_DETAIL) || text.includes('"stale":true');
+
+  useEffect(() => {
+    if (!error) return;
+    if (!isStaleAnswerError(String(error))) return;
+    setUIMessages((prev) => expireUnheldApprovals(prev, new Set()));
+  }, [error, setUIMessages]);
+
   // A send that never went out loses its words twice over: the box was
   // cleared when the send was issued, and if the turn fails before the
   // message enters the conversation the text is nowhere - not in the
   // transcript, not in the box. The user then retypes a message they
   // already wrote, which reads as the app eating their input. Hand the
-  // text back, but only when it really is lost: an error, no user
   // message carrying it, and an EMPTY box. When the message reached the
   // transcript, restoring would duplicate it; and when the user has
   // already started typing something else, restoring would overwrite
@@ -868,7 +882,7 @@ export function useAISDKChat(): UseAISDKChatReturn {
     handleInputChange,
     handleSend,
     isStreaming,
-    error: error ? String(error) : null,
+    error: error && !isStaleAnswerError(String(error)) ? String(error) : null,
     isConnected: true,
     setMessages,
     clearMessages,
