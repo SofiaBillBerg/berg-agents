@@ -200,6 +200,31 @@ async def _record_run_end(store: Any, child: str, result: Any) -> None:
                 )
 
 
+async def clear_peer_park(root_dir: str | Path | None, child: str) -> None:
+    """Drop a peer's consumed park from its record.
+
+    Called when the resume that took the answers ends without writing its
+    own state - a failed pass, or a peer settled through another surface.
+    Leaving the old requests on the record would offer the answered card
+    again, and answering it would replay the run.
+
+    Failure-isolated: the caller has already reported the outcome, and a
+    stale card is recoverable where a broken turn is not.
+
+    :param root_dir: Workspace root the store resolves under.
+    :param child: The peer's conversation id.
+    """
+    if not child:
+        return
+    try:
+        from berg_agents.durable_management import conversation_store
+
+        store = conversation_store.get_store(root_dir or ".")
+        await store.clear_parked(child)
+    except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - the outcome is already reported
+        logger.warning("peer park clear skipped for {}: {}", child, exc)
+
+
 class PeerSessionRecord(AbstractCapability[Any]):
     """Write the peer's own conversation under the peer's own session id.
 
@@ -246,17 +271,80 @@ class PeerSessionRecord(AbstractCapability[Any]):
             logger.info(
                 "peer session pre-create skipped for {}: {}", child, exc
             )
+        # The spec rides the record so a restart can rebuild this exact
+        # peer; rewritten each pass, it survives config edits between
+        # passes rather than only the first. The delegating session rides
+        # with it, because a peer resumed from its OWN session is rebuilt
+        # with that session as its identity - and its recorder must still
+        # know which session it belongs to.
+        mapping: dict[str, Any] = {"parent_session": self._parent}
         if self._spec is not None:
-            # The spec rides the record so a restart can rebuild this exact
-            # peer; rewritten each pass, it survives config edits between
-            # passes rather than only the first.
-            try:
-                from berg_agents.durable_management import conversation_store
+            mapping["spec"] = self._spec
+        try:
+            from berg_agents.durable_management import conversation_store
 
-                store = conversation_store.get_store(self._root)
-                await store.merge_metadata(child, {"spec": self._spec})
-            except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - never break a delegation
-                logger.info("peer spec not recorded for {}: {}", child, exc)
+            store = conversation_store.get_store(self._root)
+            await store.merge_metadata(child, mapping)
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - never break a delegation
+            logger.info("peer spec not recorded for {}: {}", child, exc)
+
+    async def handle_deferred_tool_calls(
+        self, ctx: RunContext[Any], *, requests: Any
+    ) -> Any:
+        """Write the peer's park onto its record the moment it parks.
+
+        A run that pauses can end either by RETURNING the deferred requests
+        as its output or by RAISING the suspension, and only the first route
+        reaches ``after_run``. Without this write the second route leaves
+        the park on the in-memory task handle alone: the peer's own session
+        shows nothing to answer, the parent's adoption cannot find it, and a
+        restart loses it entirely. The record is where a park is durable, so
+        it is written here, in one record write together with the messages
+        the pause happened on.
+
+        Resolves nothing - every parked call waits for the user.
+
+        :param ctx: The run context; its conversation id is the peer's.
+        :param requests: The calls the run deferred (approvals, external
+            calls, ask-user questions).
+        :return: ``None``, leaving every call pending for the next handler.
+        """
+        child = _conversation_id(ctx)
+        if child and child != self._parent:
+            await self._write(
+                child,
+                list(getattr(ctx, "messages", None) or []),
+                deferred=requests,
+            )
+        return None
+
+    async def on_run_error(
+        self, ctx: RunContext[Any], *, error: BaseException
+    ) -> Any:
+        """Write the pass that failed, when the error carries its conversation.
+
+        A resumed peer that dies after its answer was applied must not leave
+        the answered park on the record: the next read would offer the same
+        card again and answering it would replay the run. The library stamps
+        a failed run's conversation on its ``AgentRunError``, so the state
+        that run reached - advanced past the answered calls - is what lands.
+
+        :param ctx: The run context; its conversation id is the peer's.
+        :param error: The exception that ended the run.
+        :raises BaseException: The same error, always.
+        """
+        child = _conversation_id(ctx)
+        if child and child != self._parent:
+            conversation = getattr(error, "conversation", None)
+            if conversation is not None:
+                await self._write(
+                    child,
+                    list(getattr(conversation, "messages", None) or []),
+                    deferred=getattr(
+                        conversation, "deferred_tool_requests", None
+                    ),
+                )
+        raise error
 
     async def after_run(self, ctx: RunContext[Any], *, result: Any) -> Any:
         """Persist the peer's messages under its own conversation id."""
@@ -296,6 +384,45 @@ class PeerSessionRecord(AbstractCapability[Any]):
         except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a peer outlives its recorder
             logger.warning("peer session not recorded for {}: {}", child, exc)
         return result
+
+    async def _write(
+        self, child: str, messages: list[Any], *, deferred: Any
+    ) -> None:
+        """Put messages and a park on the peer's record in one write.
+
+        Failure-isolated like every other write this recorder makes: a peer
+        whose park cannot be recorded must still finish its delegation, and
+        the next write retries the same record.
+
+        :param child: The peer's conversation id.
+        :param messages: The messages the pass reached.
+        :param deferred: The parked calls, or None when a resume consumed
+            them.
+        """
+        try:
+            from berg_agents.durable_management import conversation_store
+
+            root = Path(self._root)
+            await _ensure_peer_record(
+                root,
+                child,
+                parent_session=self._parent,
+                peer_name=self._peer_name,
+            )
+            store = conversation_store.get_store(root)
+            if messages:
+                await conversation_store.record_turn(
+                    store, child, messages, deferred=deferred
+                )
+            else:
+                # No messages to append: carry the park alone, keeping the
+                # usage the record already accumulated.
+                conversation = await store.conversation(child)
+                if conversation is not None:
+                    conversation.deferred_tool_requests = deferred
+                    await store.save_conversation_state(child, conversation)
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a peer outlives its recorder
+            logger.warning("peer park not recorded for {}: {}", child, exc)
 
     async def _record_agent(self, store: Any, child: str) -> None:
         """Record which agent this session runs as, when it resolves.

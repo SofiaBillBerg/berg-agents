@@ -49,6 +49,11 @@ from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 from pydantic_ai.capabilities import AbstractCapability
+from pydantic_ai.messages import (
+    InstructionCapabilityPart,
+    OperatorSource,
+    OperatorText,
+)
 
 if TYPE_CHECKING:
     from pydantic_ai import ModelRequestContext, RunContext
@@ -65,6 +70,18 @@ _CHECK_IN_REMINDER = (
     "If the direction is uncertain, ask them. If they are not there, stop and "
     "wait - do not keep working alone."
 )
+
+
+@dataclass(kw_only=True)
+class CheckInReminderPart(
+    InstructionCapabilityPart, namespace="berg_runaway_guard"
+):
+    """The guard's check-in advisory, as a typed capability part.
+
+    A kind of its own rather than a bare ``SystemPromptPart``: the
+    framework renders it in the application's voice, and the guard can
+    find it again in history by type instead of by matching text.
+    """
 
 
 @dataclass
@@ -126,20 +143,20 @@ class RunawayGuard(AbstractCapability[Any]):
     ) -> ModelRequestContext:
         """Fire the advisory reminder once per stretch, at the soft threshold.
 
-        Request-scoped (``SystemPromptPart`` enqueued for this request only),
-        so it adds recency without accumulating copies in the history.
+        Request-scoped (the part is enqueued for this request only), so it
+        adds recency without accumulating copies in the history.
         """
         if not self.session_id:
             return request_context
         from berg_agents.durable_management import guard_progress
-        from pydantic_ai.messages import SystemPromptPart
 
         count, nudged = await guard_progress.read(self.session_id)
         if nudged or count < self.limit:
             return request_context
         ctx.enqueue(
-            SystemPromptPart(
-                _CHECK_IN_REMINDER.format(count=count),
+            CheckInReminderPart(
+                content=OperatorText(_CHECK_IN_REMINDER.format(count=count)),
+                source=OperatorSource(),
                 # The reminder is a nudge for the next step only; keeping it
                 # for the rest of the conversation would re-assert "you have
                 # made N calls" long after the count changed.

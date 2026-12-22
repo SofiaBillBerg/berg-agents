@@ -63,6 +63,12 @@ _SAVE_ATTEMPTS = 3
 #: revision just conflicts again.
 _SAVE_BACKOFF_SECONDS = 0.05
 
+#: Sentinel for "leave the recorded deferred state alone" on a record
+#: write. A parked run passes its own requests instead, and a resume that
+#: consumed a park passes ``None``, so the park and the messages it
+#: belongs to are written together.
+KEEP_DEFERRED: Any = object()
+
 #: Session ids must stay narrow (they become filenames/keys). The cap is
 #: sized for a id that names its project: a 32-character unique part, the
 #: ``__`` separator, and a project id (itself capped at 64) — 128 keeps the
@@ -403,7 +409,11 @@ class SessionStore:
         )
 
     async def save(
-        self, *, summary: SessionSummary, messages: list[Any]
+        self,
+        *,
+        summary: SessionSummary,
+        messages: list[Any],
+        deferred: Any = KEEP_DEFERRED,
     ) -> SessionSummary:
         """Commit a session's full message list (one CAS retry).
 
@@ -416,6 +426,11 @@ class SessionStore:
 
         :param summary: The session summary to persist.
         :param messages: The conversation, as model messages.
+        :param deferred: The calls the conversation is waiting on, when the
+            caller has them: a run that ends parked writes its messages and
+            its park in this ONE record write, so no reader ever sees the
+            messages without the decision they belong to. ``KEEP_DEFERRED``
+            leaves the recorded state alone and ``None`` clears it.
         :raises ConversationConflict: When another writer moved the record
             first — the caller retries from a fresh read.
         """
@@ -453,6 +468,12 @@ class SessionStore:
                 updated_at=now,
             )
             expected = str(record.revision)
+        if deferred is not KEEP_DEFERRED:
+            # The park rides the same write as the messages it belongs to:
+            # a reader (or a restart) never sees one without the other.
+            record = dataclasses.replace(
+                record, deferred_tool_requests=deferred
+            )
         tail = _tail_entries(existing, messages)
         record.head_id = (
             tail[-1].id if tail else (existing[-1].id if existing else None)
@@ -1436,7 +1457,9 @@ async def child_runs(session_id: str) -> list[dict[str, str]]:
     return children
 
 
-async def record_turn(store: Any, session_id: str, messages: Any) -> Any | None:
+async def record_turn(
+    store: Any, session_id: str, messages: Any, *, deferred: Any = KEEP_DEFERRED
+) -> Any | None:
     """Persist a completed turn's messages, retrying a write conflict.
 
     A lost write is a data-loss event, so it can never be silent: a
@@ -1455,6 +1478,10 @@ async def record_turn(store: Any, session_id: str, messages: Any) -> Any | None:
     :param store: Conversation store.
     :param session_id: Session identifier.
     :param messages: ``ModelMessage`` list (e.g. ``result.all_messages()``).
+    :param deferred: The park the messages end on, when the caller knows
+        it: written with them in one record write (see
+        :meth:`SessionStore.save`). ``KEEP_DEFERRED`` leaves the recorded
+        park alone; ``None`` clears it.
     :return: Updated summary.
     :raises RuntimeError: When the write cannot be made to land after
         every attempt, naming the session and the attempts spent.
@@ -1487,7 +1514,7 @@ async def record_turn(store: Any, session_id: str, messages: Any) -> Any | None:
         for attempt in range(attempts):
             try:
                 return await store.save(
-                    summary=saved.summary, messages=messages
+                    summary=saved.summary, messages=messages, deferred=deferred
                 )
             except ConversationConflict:
                 if attempt == attempts - 1:

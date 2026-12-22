@@ -33,6 +33,7 @@ from typing import Any
 
 from berg_agents.agent_utilities.agent_card import DEFAULT_AGENT
 from berg_agents.capabilities.ask_user_repair import repair_questions
+from berg_agents.coordination.subagents import settle_peer_handle
 from berg_agents.core.harness import Harness
 from berg_agents.durable_management.gate import StaleAnswerError
 from berg_agents.durable_management.projects import resolve_project
@@ -42,7 +43,6 @@ from berg_agents.ui.delegation_stream import build_delegation_event_stream
 from berg_agents.ui.live_run import (
     LiveRun,
     _fallback_denial,
-    _settle_peer_handle,
     durable_pending_status,
     durable_stop_status,
     holder_of,
@@ -1817,6 +1817,15 @@ async def _resume_peer_session(
     metadata = view["metadata"] if view else {}
     spec = metadata.get("spec")
     spec = spec if isinstance(spec, dict) and spec else {"name": "peer"}
+    # The session this peer was delegated from. The resume runs AS the peer,
+    # so it cannot be inferred from the run's own id; the record names it,
+    # and the manager holding the delegation handle is the fallback for a
+    # record written before it did.
+    from berg_agents.coordination.subagents import delegation_parent
+
+    parent_session = str(metadata.get("parent_session") or "") or (
+        delegation_parent(session_id)
+    )
 
     # Get the peer's parked calls - these are the peer's own gated calls
     peer_pending = pending_calls_func(parked)
@@ -1836,7 +1845,10 @@ async def _resume_peer_session(
         from berg_agents.coordination.subagents import berg_agent_factory
 
         peer_agent = berg_agent_factory(
-            spec, session_id=session_id, root_dir=root_dir
+            spec,
+            session_id=session_id,
+            root_dir=root_dir,
+            parent_session=parent_session,
         )
     except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - the answer fails visibly instead of dropping the card
         logger.warning("peer rebuild failed for {}: {}", session_id, exc)
@@ -2037,7 +2049,7 @@ async def _resume_parent_session(
             )
             # The member finished: a handle this process still holds for
             # it must read as finished too, not keep its old park.
-            _settle_peer_handle(
+            settle_peer_handle(
                 parked_delegation_handle(pair["conversation_id"]),
                 result=text or "The peer completed without a final message.",
             )

@@ -28,13 +28,14 @@ it rather than by reading:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 import weakref
 
 from berg_agents.coordination.bus import BergMessageBus
 from loguru import logger
+from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.toolsets import CombinedToolset
 from subagents_pydantic_ai import DynamicAgentRegistry, SubAgentCapability
 
@@ -191,7 +192,11 @@ def is_peer_factory(factory: Any) -> bool:
 
 
 def berg_agent_factory(
-    config: Any, *, session_id: str = "", root_dir: str | Path | None = None
+    config: Any,
+    *,
+    session_id: str = "",
+    root_dir: str | Path | None = None,
+    parent_session: str = "",
 ) -> Any:
     """Build one peer as a full berg agent.
 
@@ -221,6 +226,10 @@ def berg_agent_factory(
         user's absence is what the guard measures - so the parent's
         session is the honest counter, not an invented one.
     :param root_dir: Workspace root the peer's file tools bind to.
+    :param parent_session: The session that delegated this peer, when it
+        is known separately from ``session_id`` - a peer rebuilt to answer
+        its own park runs AS itself, so its recorder still has to name the
+        session it belongs to.
     :return: A built pydantic-ai agent.
     """
     from berg_agents.agents.build import DEFAULT_AGENT, build_agent
@@ -301,7 +310,10 @@ def berg_agent_factory(
             # The peer's own conversation, written under the peer's own id:
             # a peer session must read as a session, not an empty row.
             *peer_session_recording(
-                requested_name, session_id or "", root_dir, spec=peer_spec
+                requested_name,
+                parent_session or session_id or "",
+                root_dir,
+                spec=peer_spec,
             )],
         # The peer's own tier, so auto-mode and the complexity pool pick
         # for the work it is doing rather than inheriting whatever the
@@ -397,6 +409,95 @@ def berg_team_toolset(subagents: Any, agent_factory: Any = None) -> Any:
         task_fn=subagents.task,
         task_manager=subagents.task_manager,
     )
+
+
+async def dissolve_idle_team(toolset: Any, ctx: Any = None) -> str | None:
+    """Dissolve a team whose members are all idle or finished, if one exists.
+
+    pydantic_deep's team state lives in a closure in its toolset, so a team
+    whose members finished - or whose process restarted - still makes
+    ``spawn_team`` answer "A team is already active". Calling the toolset's
+    own ``dissolve_team`` is the one way to clear that state; this check
+    calls it only when ``check_teammates`` shows no running member, so a
+    live team is never torn down.
+
+    :param toolset: The team toolset (library's or berg's).
+    :param ctx: The run context, when called from a capability hook.
+    :return: The dissolve result when an idle team was cleared, or None.
+    """
+    tools = getattr(toolset, "tools", None)
+    if not tools:
+        return None
+    check = tools.get("check_teammates")
+    dissolve = tools.get("dissolve_team")
+    if check is None or dissolve is None:
+        return None
+    report = str(await check.call_func({}, ctx))
+    if report.strip() == "No team is active.":
+        return None
+    for line in report.splitlines():
+        # "  - name: running" is the only member status that owns work.
+        # Idle, completed and failed members hold no task slot.
+        if line.startswith("- ") and ": running" in line:
+            return None
+    return str(await dissolve.call_func({}, ctx))
+
+
+def arm_idle_team_dissolve(toolset: Any) -> None:
+    """Make ``spawn_team`` clear an idle team before refusing a new one.
+
+    Wraps the toolset's own ``spawn_team.call_func`` in place, so every
+    caller - the model or a direct tool call - goes through one path and
+    no second tool or polling loop is needed. A team with a running member
+    is left untouched and still refuses to be replaced.
+
+    :param toolset: The team toolset to arm.
+    """
+    tools = getattr(toolset, "tools", None)
+    if not tools:
+        return
+    spawn = tools.get("spawn_team")
+    if spawn is None or getattr(spawn, "_berg_idle_armed", False):
+        return
+    original = spawn.call_func
+
+    async def _spawn(args: dict[str, Any], ctx: Any) -> Any:
+        dissolved = await dissolve_idle_team(toolset, ctx)
+        if dissolved is not None:
+            logger.info("idle team dissolved before spawn: {}", dissolved)
+        return await original(args, ctx)
+
+    from contextlib import suppress
+
+    spawn.call_func = _spawn
+    with suppress(AttributeError):
+        spawn._berg_idle_armed = True
+
+
+@dataclass
+class BergIdleTeamCapability(AbstractCapability[Any]):
+    """Arm the team toolset to dissolve an idle team before a new spawn.
+
+    The deep agent builds its own team toolset from the library, so this
+    capability finds it through the run's model request parameters once
+    per run and wraps its ``spawn_team`` in place. A team whose members are
+    all finished, or whose process restarted with no running members, no
+    longer blocks a new team.
+    """
+
+    _armed: bool = field(default=False, init=False)
+
+    async def before_model_request(self, ctx: Any, request_context: Any) -> Any:
+        """Arm the team toolset once, before the model can call ``spawn_team``."""
+        if not self._armed:
+            params = getattr(request_context, "model_request_parameters", None)
+            for tool in getattr(params, "function_tools", None) or ():
+                toolset = getattr(tool, "toolset", None)
+                if getattr(toolset, "id", "") == "deep-team":
+                    arm_idle_team_dissolve(toolset)
+                    self._armed = True
+                    break
+        return request_context
 
 
 def bind_bus(toolset: Any, *, root_dir: str | Path | None = None) -> Any:
@@ -541,6 +642,153 @@ def _task_status(handle: Any) -> str:
     return str(getattr(status, "value", status) or "").lower()
 
 
+def handle_is_settled(handle: Any) -> bool:
+    """Whether a task handle has nothing left to answer or resume.
+
+    Settled means the delegation's outcome is already recorded: a
+    terminal status with no parked calls. A handle still carrying
+    deferred requests is NOT settled however its status reads, and
+    ``deferred`` alone is not settled either - a parked peer still owes
+    the user a decision, and the resume that consumes it is what settles
+    the handle.
+
+    One rule for every reader: the peer driver skips a settled entry
+    instead of replaying it, and the run tree reports it as finished.
+
+    :param handle: The library's ``TaskHandle``.
+    :return: True when the handle carries a final outcome.
+    """
+    if getattr(handle, "deferred_requests", None) is not None:
+        return False
+    return _task_status(handle) in _TERMINAL_TASK_STATUSES
+
+
+def settle_peer_handle(
+    handle: Any,
+    *,
+    result: str | None = None,
+    error: str | None = None,
+    exception: BaseException | None = None,
+) -> None:
+    """Record a resumed peer's terminal outcome on its handle.
+
+    The library's own finish path ran when the peer first suspended, and
+    ``DEFERRED`` is terminal there, so its terminal transition is already
+    spent; the host records the outcome the resume reached directly.
+
+    ``parent_run_id`` is cleared with it. The handle outlives its run as a
+    result record, and the library's run-scoped lookup would otherwise
+    hide it from every later run - including the parent turn that must
+    read what its member produced.
+
+    :param handle: The peer's task handle.
+    :param result: The peer's final output, for a completed resume.
+    :param error: The failure detail, for a failed resume.
+    :param exception: The exception behind ``error``, when there is one.
+    """
+    if handle is None:
+        # Rebuilt from the record by a durable resume: there is no handle
+        # left to mark; the record is already written by the pass itself.
+        return
+    handle.deferred_requests = None
+    # A finished task has no owner left to protect: nothing can be
+    # answered, steered or cancelled through it any more.
+    handle.parent_run_id = None
+    try:
+        from subagents_pydantic_ai.types import TaskStatus
+
+        if error is not None:
+            handle.status = TaskStatus.FAILED
+            handle.error = error
+            handle.exception = exception
+        else:
+            handle.status = TaskStatus.COMPLETED
+            handle.result = result
+    except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - bookkeeping only
+        logger.info("peer handle completion skipped: {}", exc)
+
+
+async def settle_task_handles(manager: Any) -> None:
+    """Bring one task manager's handles in line with the runs they stand for.
+
+    Two drifts, both observed live:
+
+    - A handle is scoped to the run that started it, but a member outlives
+      that run: the next turn of the SAME session is just another run, and
+      the library's run-scoped lookup hid the member from it. That is why
+      ``check_task`` answered "not found" for a task the runs panel listed
+      and ``wait_tasks`` said "not found" for a member it had just listed.
+      The toolset is session-scoped here, so the scope protects nothing and
+      is released, exactly as :func:`settle_peer_handle` releases it for a
+      settled one.
+    - A handle left ``DEFERRED`` after its own record stopped carrying a
+      park. The record is the durable truth and the handle a cache of it,
+      so a member resumed elsewhere is settled from its record instead of
+      reading as still waiting.
+
+    Failure-isolated: an unreadable manager or record is skipped, never
+    raised into the turn.
+
+    :param manager: The library's ``TaskManager`` (or a capability
+        holding one).
+    """
+    task_manager = getattr(manager, "task_manager", manager)
+    handles = getattr(task_manager, "handles", None)
+    if not handles:
+        return
+    for handle in list(handles.values()):
+        try:
+            if getattr(handle, "parent_run_id", None) is not None:
+                handle.parent_run_id = None
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a handle is a cache
+            logger.info("task handle scope release skipped: {}", exc)
+            continue
+        if getattr(handle, "deferred_requests", None) is None:
+            continue
+        await _settle_handle_from_record(handle)
+
+
+async def _settle_handle_from_record(handle: Any) -> None:
+    """Settle one parked handle when its own record no longer parks.
+
+    The record is the durable truth and the handle a cache of it: a peer
+    resumed through another surface (its own session, a restart's durable
+    resume) has advanced its record, and a handle still reading
+    ``DEFERRED`` would keep offering a card nothing can answer.
+
+    Failure-isolated: an unreadable record leaves the handle as it is.
+
+    :param handle: The parked ``TaskHandle`` to check.
+    """
+    try:
+        child = handle_child_id(handle)
+        if not child:
+            return
+        from berg_agents.durable_management import conversation_store
+
+        store = conversation_store.get_store()
+        conversation = await store.conversation(child)
+        if (
+            conversation is None
+            or conversation.deferred_tool_requests is not None
+        ):
+            return
+        from berg_agents.coordination.peer_sessions import final_message_text
+
+        messages = list(getattr(conversation, "messages", None) or [])
+        settle_peer_handle(
+            handle,
+            result=final_message_text(messages)
+            or "The subagent finished without a final message.",
+        )
+    except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a handle is a cache
+        logger.info(
+            "task handle reconcile skipped for {}: {}",
+            getattr(handle, "task_id", ""),
+            exc,
+        )
+
+
 def handle_child_id(handle: Any) -> str:
     """The conversation a task handle's delegated run owns.
 
@@ -558,6 +806,29 @@ def handle_child_id(handle: Any) -> str:
         or getattr(handle, "chat_trace_id", "")
         or ""
     )
+
+
+def delegation_parent(session_id: str) -> str:
+    """The session whose task manager holds a peer's delegation handle.
+
+    A peer resumed from its own session has only its record to say where it
+    came from; the handle that owns its delegation is held by the parent's
+    manager, so the manager's own key is the answer when the record is an
+    older one that never wrote it.
+
+    :param session_id: The peer's own conversation id.
+    :return: The delegating session id, or "" when no manager holds one.
+    """
+    if not session_id:
+        return ""
+    for owning_session, manager in _managers.items():
+        handles = getattr(
+            getattr(manager, "task_manager", None), "handles", None
+        )
+        for handle in (handles or {}).values():
+            if handle_child_id(handle) == session_id:
+                return owning_session
+    return ""
 
 
 def parked_delegation_handle(session_id: str) -> Any | None:
@@ -765,6 +1036,23 @@ class BergSubAgents(SubAgentCapability):
         :return: The name a spec file writes.
         """
         return "BergSubAgents"
+
+    async def before_run(self, ctx: Any) -> None:
+        """Reconcile this session's task handles before the model reads them.
+
+        The handles are what ``check_task``, ``answer_subagent``,
+        ``send_message_to_subagent`` and ``wait_tasks`` resolve, and what
+        the runs panel lists: one handle whose run has ended must stay
+        reachable from this run too, and one whose record no longer parks
+        must not read as waiting. :func:`settle_task_handles` is that one
+        reconcile, for both readers.
+
+        :param ctx: The run context.
+        """
+        try:
+            await settle_task_handles(self._toolset.task_manager)
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a reconcile must not end a run
+            logger.info("task handle reconcile skipped: {}", exc)
 
     def get_toolset(self) -> Any:
         """The coordination toolset, both surfaces, ungated.

@@ -448,11 +448,18 @@ async def _session_runs(sessions: Any, session_id: str) -> dict[str, Any]:
         ``child_session`` so a UI can open the peer's own session, and
         every pending call in the tree with the run it belongs to.
     """
-    from berg_agents.coordination.subagents import live_managers
+    from berg_agents.coordination.subagents import (
+        live_managers,
+        settle_task_handles,
+    )
     from berg_agents.durable_management.step_store import step_store
 
     runs: list[dict[str, Any]] = []
     for manager in live_managers(session_id):
+        # The handle is a cache of the delegation's durable state; reading
+        # it back through the same reconcile the acting path uses is what
+        # keeps the panel from listing a finished member as deferred.
+        await settle_task_handles(manager)
         try:
             handles = manager.task_manager.handles
         except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a manager is optional

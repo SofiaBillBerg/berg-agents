@@ -556,6 +556,14 @@ def _deep_agent_for_one_path(
     if workspace is not None:
         capabilities.remove(workspace)
 
+    from berg_agents.coordination.subagents import BergIdleTeamCapability
+
+    if coordinating:
+        # The deep agent builds its own team toolset in a closure; this
+        # capability finds it on the first model request and arms spawn_team
+        # to dissolve an idle team instead of refusing a new one.
+        capabilities.append(BergIdleTeamCapability())
+
     # Price by the provider and model the user configured, not the wire
     # name pydantic-ai gives an OpenAI-compatible model. The library's
     # CostTracking is switched off for the deep agent and replaced with

@@ -815,6 +815,11 @@ class LiveRun:
 
         await self._apply_working_history()
         self.state = "running"
+        # A steer taken while the run was parked is already in the
+        # conversation (the send persisted it) or rides this pass as its
+        # prompt: draining here is what stops the strip from showing it
+        # forever, and what delivers the one that could not be persisted.
+        steer = _steer_text(self)
 
         kwargs: dict[str, Any] = {
             "output_type": [str, DeferredToolRequests],
@@ -838,7 +843,9 @@ class LiveRun:
         # the failure write below reads it.
         events: Any = None
         try:
-            async with agent.run_stream_events(**kwargs) as events:
+            async with agent.run_stream_events(
+                steer or None, **kwargs
+            ) as events:
                 async for event in events:
                     # As in ``_run``: the pass's live run, once the
                     # background run has attached itself to the handle.
@@ -858,6 +865,9 @@ class LiveRun:
                 list(self._full_history or self.history or []),
                 exc,
                 run_partial=self._failed_run_partial(events, exc),
+                # The answers were applied to this pass; whatever it
+                # reached, the park they belonged to is over.
+                clear_park=bool(self._answers),
             )
             self.detail = _failure_detail(exc, model_id, self.session_id)
             # Logged for the same reason the live path logs it: a resumed
@@ -899,6 +909,7 @@ class LiveRun:
         handle = self.peer_handle
         if handle is None:
             return
+        from berg_agents.coordination.subagents import settle_peer_handle
         from pydantic_ai.messages import DeferredToolRequests
 
         output = getattr(result, "output", None)
@@ -907,7 +918,7 @@ class LiveRun:
         ):
             handle.deferred_requests = output
             return
-        _settle_peer_handle(handle, result=_peer_output_text(output))
+        settle_peer_handle(handle, result=_peer_output_text(output))
 
     def _record_peer_failure(self, exc: BaseException) -> None:
         """Record a standalone peer resume's failure on its handle.
@@ -916,7 +927,9 @@ class LiveRun:
         """
         if self.peer_handle is None:
             return
-        _settle_peer_handle(self.peer_handle, error=self.detail, exception=exc)
+        from berg_agents.coordination.subagents import settle_peer_handle
+
+        settle_peer_handle(self.peer_handle, error=self.detail, exception=exc)
 
     def _run_capabilities(self) -> list[Any]:
         """The capabilities ONE pass runs with.
@@ -1028,6 +1041,7 @@ class LiveRun:
                     exc,
                     prompt,
                     run_partial=self._failed_run_partial(events, exc),
+                    clear_park=bool(self._answers),
                 )
                 # Named, not bare: see _failure_detail. The exception's
                 # own text is kept verbatim and what was being attempted
@@ -1392,6 +1406,7 @@ class LiveRun:
         exc: BaseException | None = None,
         prompt: str = "",
         run_partial: list[Any] | None = None,
+        clear_park: bool = False,
     ) -> None:
         """Write the turn that failed, so a reload still shows it.
 
@@ -1427,6 +1442,9 @@ class LiveRun:
         :param run_partial: The pass's own accumulated messages, for an
             exception that carries no conversation (see
             ``_failed_run_partial``).
+        :param clear_park: Whether the park this pass was resuming is
+            consumed: the answers were applied, so the record must not keep
+            offering the card the failed pass already answered.
         """
         from pydantic_ai.messages import ModelRequest, UserPromptPart
 
@@ -1500,7 +1518,12 @@ class LiveRun:
             )
             store = conversation_store.get_store(root)
             await conversation_store.record_turn(
-                store, self.session_id, messages
+                store,
+                self.session_id,
+                messages,
+                deferred=(
+                    None if clear_park else conversation_store.KEEP_DEFERRED
+                ),
             )
             logger.error(
                 "failed turn persisted for the record: {}", self.session_id
@@ -1575,16 +1598,23 @@ class LiveRun:
         self._parked_rest = {
             cid: dec
             for cid, dec in parent_pending.items()
-            if cid not in self._parked_peers
+            if cid not in self._parked_peers and cid not in self._predelivered
         }
         self.pending = _park_pending(self)
         self.state = "waiting"
         self.detail = "waiting on approval"
         self.resumed.clear()
-        await self.resumed.wait()
+        if self.pending:
+            await self.resumed.wait()
+        else:
+            # Every call left is already decided: a peer that finished
+            # delivers its recorded output as the delegation's result, so
+            # there is nothing to ask and no card to show.
+            self.resumed.set()
         if self.cancelled:
             return False
-        delivered = await self._drive_parked_peers()
+        delivered = await self._drive_parked_peers(self._predelivered)
+        self._predelivered = {}
         if delivered is None:
             return False
         approvals, calls = _parent_resume_results(
@@ -1613,10 +1643,37 @@ class LiveRun:
             resume, or None when the run was cancelled.
         """
         delivered: dict[str, Any] = dict(initial or {})
+        from berg_agents.coordination.peer_sessions import clear_peer_park
+        from berg_agents.coordination.subagents import (
+            handle_is_settled,
+            settle_peer_handle,
+        )
+
         while self._parked_peers:
             if self.cancelled:
                 return None
             for task_id, parked in list(self._parked_peers.items()):
+                handle = parked.get("handle")
+                if handle is not None and handle_is_settled(handle):
+                    # The peer was resumed and settled outside this entry
+                    # (another session answered the same park). Its own
+                    # outcome is the delivery; resuming it again would
+                    # replay an answered run.
+                    del self._parked_peers[task_id]
+                    from pydantic_ai.tools import ToolReturn
+
+                    delivered[task_id] = ToolReturn(_parked_delivery(parked))
+                    continue
+                if not parked["pending"]:
+                    # Nothing to answer: the peer finished, or its park is
+                    # unreadable. Resuming it with no decisions would start
+                    # it over, so the delegation gets what is known and the
+                    # entry is dropped.
+                    del self._parked_peers[task_id]
+                    from pydantic_ai.tools import ToolReturn
+
+                    delivered[task_id] = ToolReturn(_parked_delivery(parked))
+                    continue
                 answers = {
                     cid: self._answers[cid]
                     for cid in parked["pending"]
@@ -1648,9 +1705,16 @@ class LiveRun:
                         delivered[task_id] = ToolReturn(
                             f"subagent failed to resume its work: {error}"
                         )
-                        _settle_peer_handle(
+                        settle_peer_handle(
                             parked["handle"],
                             error=f"subagent failed to resume its work: {error}",
+                        )
+                        # The park was consumed by the resume that failed:
+                        # leaving it on the record would offer the same
+                        # answered card again, and answering it would
+                        # replay the run.
+                        await clear_peer_park(
+                            self.root_dir, _peer_session_id(parked)
                         )
                         continue
                     from pydantic_ai.messages import DeferredToolResults
@@ -1679,9 +1743,12 @@ class LiveRun:
                         delivered[task_id] = ToolReturn(
                             f"subagent failed to resume its work: {error}"
                         )
-                        _settle_peer_handle(
+                        settle_peer_handle(
                             parked["handle"],
                             error=f"subagent failed to resume its work: {error}",
+                        )
+                        await clear_peer_park(
+                            self.root_dir, _peer_session_id(parked)
                         )
                         continue
                 output = getattr(result, "output", None)
@@ -1696,7 +1763,7 @@ class LiveRun:
                 from pydantic_ai.tools import ToolReturn
 
                 delivered[task_id] = ToolReturn(_peer_output_text(output))
-                _settle_peer_handle(
+                settle_peer_handle(
                     parked["handle"], result=_peer_output_text(output)
                 )
             if not self._parked_peers:
@@ -2283,6 +2350,10 @@ async def _adopt_peers_from_records(
     record is missing or unmatchable — the call is blocked so its
     approval fails visibly instead of re-executing the delegation.
 
+    A peer that already finished is staged on ``run._predelivered``: its
+    recorded output is the delegation's result, so the parent resumes
+    without a card instead of offering a decision for work already done.
+
     :param run: The parked run.
     :param delegation: The unadopted delegation calls, by call id.
     :return: ``{delegation_call_id: parked peer}`` for every call whose
@@ -2302,9 +2373,25 @@ async def _adopt_peers_from_records(
     for pair in pairs:
         delegation_id = pair["delegation_id"]
         if pair["finished"]:
-            # The peer is not parked on a decision: nothing here can
-            # resume it, and the durable path's predelivery owns that
-            # shape. Leave the delegation call on the parent's pending.
+            text = str(pair.get("final_text") or "")
+            if text:
+                # The peer already answered: its recorded output IS the
+                # delegation's result. Staged as a delivery, the parent
+                # resumes without a card - the same predelivery the
+                # durable path makes. Approving the card instead would
+                # re-execute the delegation.
+                from pydantic_ai.tools import ToolReturn
+
+                run._predelivered[delegation_id] = ToolReturn(text)
+                logger.info(
+                    "delegated peer for call {} finished; delivering its "
+                    "recorded output",
+                    delegation_id,
+                )
+                continue
+            # Nothing recorded to deliver: the peer's record is empty or
+            # unreadable, so the delegation call stays on the parent's
+            # pending rather than being guessed at.
             logger.warning(
                 "delegated peer for call {} is not parked; leaving the "
                 "delegation call on the parent's pending",
@@ -2716,6 +2803,12 @@ def _repark_peer(parked: dict[str, Any], output: Any, result: Any) -> None:
     """
     parked["pending"] = pending_calls(output)
     parked["messages"] = list(getattr(result, "all_messages", list)())
+    # The re-park's conversation is the one the next answers belong to:
+    # keeping the old one would resume the peer against calls it has
+    # already left behind.
+    conversation = getattr(result, "conversation", None)
+    if conversation is not None:
+        parked["conversation"] = conversation
     handle = parked["handle"]
     if handle is None:
         # Rebuilt from the record by a durable resume: the re-park is
@@ -2732,49 +2825,43 @@ def _repark_peer(parked: dict[str, Any], output: Any, result: Any) -> None:
         handle.conversation_id = conversation_id
 
 
-def _settle_peer_handle(
-    handle: Any,
-    *,
-    result: str | None = None,
-    error: str | None = None,
-    exception: BaseException | None = None,
-) -> None:
-    """Record a resumed peer's terminal outcome on its handle.
+def _parked_delivery(parked: dict[str, Any]) -> str:
+    """What the parent is told when a parked peer has nothing left to answer.
 
-    The library's own finish path ran when the peer first suspended, and
-    ``DEFERRED`` is terminal there, so its terminal transition is already
-    spent; the host records the outcome the resume reached directly.
+    The handle's own outcome first, then whatever final text the entry
+    carries, so a finished peer never reads as a failure and a park nobody
+    can resume is not silently reported as done.
 
-    ``parent_run_id`` is cleared with it. The handle outlives its run as a
-    result record, and the library's run-scoped lookup would otherwise
-    hide it from every later run - including the parent turn that must
-    read what its member produced.
-
-    :param handle: The peer's task handle.
-    :param result: The peer's final output, for a completed resume.
-    :param error: The failure detail, for a failed resume.
-    :param exception: The exception behind ``error``, when there is one.
+    :param parked: One entry of ``LiveRun._parked_peers``.
+    :return: The text delivered as the delegation call's result.
     """
-    if handle is None:
-        # Rebuilt from the record by a durable resume: there is no handle
-        # left to mark; the record is already written by the pass itself.
-        return
-    handle.deferred_requests = None
-    # A finished task has no owner left to protect: nothing can be
-    # answered, steered or cancelled through it any more.
-    handle.parent_run_id = None
-    try:
-        from subagents_pydantic_ai.types import TaskStatus
+    handle = parked.get("handle")
+    if handle is not None:
+        text = getattr(handle, "result", None) or getattr(handle, "error", None)
+        if text:
+            return str(text)
+    return str(parked.get("final_text") or "") or (
+        "The subagent finished without a result."
+    )
 
-        if error is not None:
-            handle.status = TaskStatus.FAILED
-            handle.error = error
-            handle.exception = exception
-        else:
-            handle.status = TaskStatus.COMPLETED
-            handle.result = result
-    except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - bookkeeping only
-        logger.info("peer handle completion skipped: {}", exc)
+
+def _peer_session_id(parked: dict[str, Any]) -> str:
+    """The conversation a parked peer entry belongs to.
+
+    The handle names it while one is held; an entry rebuilt from the record
+    carries the id itself.
+
+    :param parked: One entry of ``LiveRun._parked_peers``.
+    :return: The peer's conversation id, or "" when the entry names none.
+    """
+    handle = parked.get("handle")
+    if handle is not None:
+        from berg_agents.coordination.subagents import handle_child_id
+
+        child = handle_child_id(handle)
+        if child:
+            return child
+    return str(parked.get("conversation_id") or "")
 
 
 def _peer_output_text(output: Any) -> str:
