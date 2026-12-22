@@ -253,3 +253,96 @@ async def test_park_without_delegations_is_untouched() -> None:
         parent_pending=pending,
     )
     assert adopted == {}
+
+
+# A team assignment parks the delegation itself before any member runs:
+# the gate paused ``assign_task``, so the members' records do not exist yet.
+_TEAM_PENDING: dict[str, dict[str, Any]] = {
+    "d1": {
+        "tool_name": "assign_task",
+        "args": {"member_name": "readers", "task_description": "read files"},
+        "kind": "approval"}
+}
+
+
+@pytest.mark.asyncio
+async def test_an_unrelated_child_does_not_block_a_team_gate_park(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A peer from an earlier turn is not evidence about this call.
+
+    The session already delegated to ``general`` in a previous turn, and
+    the team assignment for ``readers`` is now parked at the gate before
+    its member ever ran. Scoping the lineage check to the call's own peer
+    keeps the approval runnable; treating any child as evidence refused
+    it with "missing or unmatchable" forever.
+    """
+    _no_handles(monkeypatch)
+    _peer_records(
+        monkeypatch,
+        [
+            dict(
+                _PEER_RECORD,
+                conversation_id="old__berg-agents",
+                agent_name="general",
+                pending={},
+                finished=True,
+            )
+        ],
+    )
+    _children(
+        monkeypatch,
+        [
+            {
+                "conversation_id": "old__berg-agents",
+                "agent_name": "general",
+                "run_id": "r0",
+                "parent_run_id": "r-prev"}
+        ],
+    )
+
+    run = _run()
+    adopted = await live_run._adopt_deferred_peers(
+        run,
+        agent=None,
+        result=SimpleNamespace(run_id="r1"),
+        parent_pending=_TEAM_PENDING,
+    )
+
+    assert adopted == {}
+    assert run._blocked_delegations == {}
+
+
+@pytest.mark.asyncio
+async def test_a_child_of_the_named_peer_still_blocks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A child named like the call's peer keeps the refusal.
+
+    The team member ``readers`` did run, so its missing record is a
+    failure rather than a gate park: approving would re-execute the
+    assignment.
+    """
+    _no_handles(monkeypatch)
+    _peer_records(monkeypatch, [])
+    _children(
+        monkeypatch,
+        [
+            {
+                "conversation_id": "member__berg-agents",
+                "agent_name": "readers",
+                "run_id": "r2",
+                "parent_run_id": "r1"}
+        ],
+    )
+
+    run = _run()
+    adopted = await live_run._adopt_deferred_peers(
+        run,
+        agent=None,
+        result=SimpleNamespace(run_id="r1"),
+        parent_pending=_TEAM_PENDING,
+    )
+
+    assert adopted == {}
+    assert "missing or unmatchable" in run._blocked_delegations["d1"]["reason"]

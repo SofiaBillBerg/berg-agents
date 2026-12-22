@@ -750,6 +750,47 @@ export function expireStaleApprovals(
 }
 
 /**
+ * Expire the undecided cards the server no longer holds.
+ *
+ * The server's pending list is the authority on what is still parked: a
+ * part still awaiting a decision whose id is not on it can never be
+ * answered - the answer would only come back as a stale 409 - whatever
+ * the run is doing. Only undecided parts are expired: an answered part
+ * that is about to execute keeps its place while the pass runs, and an
+ * answer in flight is already marked responded before this runs.
+ *
+ * @param messages - The messages to rewrite, in place-by-reference.
+ * @param heldIds - The call ids the server still holds.
+ * @returns The input unchanged (same reference) when nothing expired.
+ */
+export function expireUnheldApprovals(
+  messages: readonly UIMessage[],
+  heldIds: ReadonlySet<string>,
+): UIMessage[] {
+  let changed = false;
+  const next = messages.map((m) => {
+    if (m.role !== "assistant" || !Array.isArray(m.parts)) return m;
+    let touched = false;
+    const parts = (m.parts as unknown as Array<Record<string, unknown>>).map(
+      (p) => {
+        if (typeof p !== "object" || p === null) return p;
+        if (p.state !== "approval-requested") return p;
+        const approval = p.approval as { id?: unknown } | undefined;
+        const id = typeof approval?.id === "string" ? approval.id : "";
+        if (!id || heldIds.has(id)) return p;
+        const { approval: _dropped, ...rest } = p as Record<string, unknown>;
+        touched = true;
+        return { ...rest, state: "output-denied" };
+      },
+    );
+    if (!touched) return m;
+    changed = true;
+    return { ...m, parts } as unknown as UIMessage;
+  });
+  return changed ? next : (messages as UIMessage[]);
+}
+
+/**
  * Put decisions back on the wire after an answer POST failed.
  *
  * A failed resume leaves the run parked on the whole batch: one POST

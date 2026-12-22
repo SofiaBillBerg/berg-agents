@@ -53,6 +53,7 @@ import {
   withPendingApprovals,
   createHitlResponders,
   expireStaleApprovals,
+  expireUnheldApprovals,
   pendingApprovalsFrom,
   questionBatchFrom,
   reopenUndeliveredApprovals} from "./hitl";
@@ -545,6 +546,19 @@ export function useAISDKChat(): UseAISDKChatReturn {
             approvalBatchFrom(messages).map((a) => a.id),
           );
           const entries = pending as readonly Record<string, unknown>[];
+          // A card the server no longer holds is dead whatever the run is
+          // doing: expire it, so an answered call cannot come back as an
+          // answerable card (the re-ask users hit after every decision).
+          // The ids cover both keyings - a card may answer by the peer's
+          // own call id or by the parent's delegation id.
+          const heldIds = new Set<string>();
+          for (const call of entries) {
+            for (const key of ["tool_call_id", "parent_tool_call_id"]) {
+              const value = call[key];
+              if (typeof value === "string" && value) heldIds.add(value);
+            }
+          }
+          setUIMessages((prev) => expireUnheldApprovals(prev, heldIds));
           const needsRebuild = entries.some((call) => {
             if (call.kind !== "approval") return false;
             const parentId = call.parent_tool_call_id;

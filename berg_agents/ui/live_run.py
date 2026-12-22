@@ -2226,11 +2226,11 @@ async def _adopt_peers_from_records(
     peer resumed here continues exactly as a durable resume would.
 
     A delegation call no record pairs with is checked against the run
-    lineage: with no child run at all, the park is the delegation gate
-    itself, from before its peer existed, and approving it legitimately
-    runs the delegation. With children present, the peer's record is
-    missing or unmatchable — the call is blocked so its approval fails
-    visibly instead of re-executing the delegation.
+    lineage: with no child run of that peer's name, the park is the
+    delegation gate itself, from before its peer existed, and approving
+    it legitimately runs the delegation. With one present, the peer's
+    record is missing or unmatchable — the call is blocked so its
+    approval fails visibly instead of re-executing the delegation.
 
     :param run: The parked run.
     :param delegation: The unadopted delegation calls, by call id.
@@ -2319,7 +2319,19 @@ async def _adopt_peers_from_records(
                 "child run scan failed for {}: {}", run.session_id, exc
             )
         for delegation_id in unmatched:
-            if children:
+            # Only the call's OWN peer counts: a child of another name is
+            # an earlier delegation of this session, not evidence that
+            # this call already spawned one. Treating it as evidence
+            # blocked the gate park of a team assignment behind an
+            # unrelated peer from a previous turn.
+            name = _call_peer_name(delegation[delegation_id])
+            mine = [
+                child
+                for child in children
+                if not name
+                or str(child.get("agent_name") or "").strip() in {"", name}
+            ]
+            if mine:
                 logger.warning(
                     "delegation call {} has no readable peer record but "
                     "the session spawned peers; the answer will be refused",
@@ -2403,8 +2415,10 @@ def _match_deferred_handle(
     if len(fresh) == 1:
         return fresh[0]
     args = _decision_args(decision)
-    description = str(args.get("description") or "")
-    peer_name = str(args.get("subagent_type") or args.get("name") or "")
+    description = str(
+        args.get("description") or args.get("task_description") or ""
+    )
+    peer_name = _call_peer_name(decision)
     matches = [h for h in fresh if _handle_matches(h, description, peer_name)]
     return matches[0] if len(matches) == 1 else None
 
@@ -2446,6 +2460,25 @@ def _decision_args(decision: dict[str, Any]) -> dict[str, Any]:
             return {}
         return parsed if isinstance(parsed, dict) else {}
     return {}
+
+
+def _call_peer_name(decision: dict[str, Any]) -> str:
+    """The peer a delegation call names, when it names one.
+
+    ``task``/``delegate`` calls name their peer ``subagent_type`` (or
+    ``name``); a team assignment names its member ``member_name``. All
+    three identify the peer that the call's record would carry.
+
+    :param decision: The delegation call's pending entry.
+    :return: The named peer, or "" when the call names none.
+    """
+    args = _decision_args(decision)
+    return str(
+        args.get("subagent_type")
+        or args.get("name")
+        or args.get("member_name")
+        or ""
+    ).strip()
 
 
 def _peer_agent_for(agent: Any, handle: Any) -> Any:
@@ -2898,12 +2931,13 @@ def match_parked_peers(
 
     The peer's park is what parks the parent's delegation call, but no
     id is shared between the two records, so the pairing is by name and
-    creation order: a delegation that names a peer (``subagent_type``)
-    takes the oldest unmatched parked peer of that name; anything else
-    takes the oldest — which is the order the delegations were issued
-    in, so identical simultaneous peers pair the same way. A call left
-    without a peer is one the user can act on directly (a gate park
-    from before its peer existed).
+    creation order: a delegation that names a peer (``subagent_type``,
+    ``name`` or a team assignment's ``member_name``) takes the oldest
+    unmatched parked peer of that name; anything else takes the oldest —
+    which is the order the delegations were issued in, so identical
+    simultaneous peers pair the same way. A call left without a peer is
+    one the user can act on directly (a gate park from before its peer
+    existed).
 
     :param parent_pending: ``pending_calls`` of the parent's deferred.
     :param peers: ``parked_peer_calls`` output, oldest first.
@@ -2917,8 +2951,7 @@ def match_parked_peers(
     for call_id, call in parent_pending.items():
         if (call.get("tool_name") or "") not in _DELEGATION_TOOLS:
             continue
-        args = _decision_args(call)
-        name = str(args.get("subagent_type") or args.get("name") or "").strip()
+        name = _call_peer_name(call)
         index = None
         if name:
             for i, peer in enumerate(remaining):

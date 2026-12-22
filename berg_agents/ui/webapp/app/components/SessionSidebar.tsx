@@ -27,6 +27,7 @@ import {
   RiEditLine,
   RiSettings3Line,
   RiUserLine} from "@remixicon/react";
+import { ChevronDown } from "lucide-react";
 
 import {
   Sidebar,
@@ -41,10 +42,16 @@ import {
   SidebarMenuAction,
   SidebarMenuButton,
   SidebarMenuItem,
+  SidebarMenuSub,
+  SidebarMenuSubButton,
+  SidebarMenuSubItem,
   SidebarSeparator,
   SidebarTrigger} from "@/components/ui/sidebar.tsx";
 import { API_BASE } from "@/envConfig";
 import { useLiveSessions } from "@/harness";
+import {
+  Collapsible,
+  CollapsibleTrigger} from "@/components/ui/collapsible.tsx";
 
 /** One session as the server reports it. */
 interface ServerSession {
@@ -255,8 +262,6 @@ export default function SessionSidebar({
         <SidebarHeader>
           <div className="flex items-center justify-between gap-1 px-2 py-1.5">
             <span className="text-sm font-semibold">Sessions</span>
-            {/* The rail's own collapse control: without one the rail can be
-              hidden only by resizing it to nothing. */}
             <SidebarTrigger className="ml-auto" />
             <button
               aria-label="New chat"
@@ -274,132 +279,141 @@ export default function SessionSidebar({
             onChange={(event) => setQuery(event.target.value)}
           />
         </SidebarHeader>
-
         <SidebarContent>
-          <SidebarGroup>
-            <SidebarGroupLabel>
-              {isLoading ? "Loading…" : `${sessions.length} sessions`}
-            </SidebarGroupLabel>
-            <SidebarGroupContent>
-              <SidebarMenu>
-                {sessions.map((session) => {
-                  const active = session.id === sessionId;
-                  const isWaiting = waiting.has(session.id);
-                  const isLive = !isWaiting && live.has(session.id);
-                  const renaming = renamingId === session.id;
-                  return (
-                    <SidebarMenuItem key={session.id}>
-                      {renaming ? (
-                        /* Rename in the rail: the generated titles are all
+          <Collapsible className={"group/collapsible"} defaultExpanded={false}>
+            <SidebarGroup>
+              <SidebarGroupLabel elementType={CollapsibleTrigger}>
+                {isLoading ? "Loading…" : `${sessions.length} sessions`}
+                <ChevronDown className="ml-auto transition-transform group-data-expanded/collapsible:rotate-180" />
+              </SidebarGroupLabel>
+              <SidebarGroupContent>
+                <SidebarMenuSub>
+                  {sessions.map((session) => {
+                    const active = session.id === sessionId;
+                    const isWaiting = waiting.has(session.id);
+                    const isLive = !isWaiting && live.has(session.id);
+                    const renaming = renamingId === session.id;
+                    return (
+                      <SidebarMenuSubItem key={session.id}>
+                        {renaming ? (
+                          /* Rename in the rail: the generated titles are all
                          `project - date`, so without this a user cannot
                          tell two sessions apart or find one again. */
-                        <div className="flex items-center gap-1 px-1 py-0.5">
-                          <input
-                            autoFocus
-                            className="h-7 min-w-0 flex-1 rounded border bg-transparent px-2 text-xs outline-none focus-visible:ring-1"
-                            value={draft}
-                            onChange={(e) => setDraft(e.target.value)}
-                            onClick={(e) => e.stopPropagation()}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter")
+                          <div className="flex items-center gap-1 px-1 py-0.5">
+                            <input
+                              autoFocus
+                              className="h-7 min-w-0 flex-1 rounded border bg-transparent px-2 text-xs outline-none focus-visible:ring-1"
+                              value={draft}
+                              onChange={(e) => setDraft(e.target.value)}
+                              onClick={(e) => e.stopPropagation()}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter")
+                                  void commitRename(session.id);
+                                if (e.key === "Escape") setRenamingId(null);
+                              }}
+                            />
+                            <button
+                              aria-label="Save title"
+                              className="rounded p-1 text-muted-foreground hover:text-foreground"
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
                                 void commitRename(session.id);
-                              if (e.key === "Escape") setRenamingId(null);
-                            }}
-                          />
-                          <button
-                            aria-label="Save title"
-                            className="rounded p-1 text-muted-foreground hover:text-foreground"
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void commitRename(session.id);
-                            }}
+                              }}
+                            >
+                              <RiCheckLine size={14} />
+                            </button>
+                          </div>
+                        ) : (
+                          <SidebarMenuButton
+                            isActive={active}
+                            tooltip={`${rowLabel(session)}\n${session.id}${isWaiting ? "\nWaiting on you" : isLive ? "\nRunning now" : "\nReady"}`}
+                            onClick={() => onOpen(session.id)}
                           >
-                            <RiCheckLine size={14} />
-                          </button>
-                        </div>
-                      ) : (
-                        <SidebarMenuButton
-                          isActive={active}
-                          tooltip={`${rowLabel(session)}\n${session.id}${isWaiting ? "\nWaiting on you" : isLive ? "\nRunning now" : "\nReady"}`}
-                          onClick={() => onOpen(session.id)}
-                        >
-                          {/* Live marker: waiting (needs the user) beats
+                            {/* Live marker: waiting (needs the user) beats
                             working beats resting. */}
-                          <span
-                            aria-label={
-                              isWaiting
-                                ? "Waiting on you"
-                                : isLive
-                                  ? "Running now"
-                                  : "Ready"
-                            }
-                            className={`size-1.5 shrink-0 rounded-full ${isWaiting ? "bg-warning" : isLive ? "bg-success" : "bg-muted-foreground/40"}`}
-                            role="status"
-                          />
-                          <span className="min-w-0 flex-1 truncate text-left">
-                            {rowLabel(session)}
-                          </span>
-                          <span className="shrink-0 text-[10px] text-muted-foreground">
-                            {ago(session.updated_at)}
-                          </span>
-                        </SidebarMenuButton>
-                      )}
-                      <SidebarMenuAction
-                        showOnHover
-                        onClick={(e: React.MouseEvent) => {
-                          e.stopPropagation();
-                          setDraft(rowLabel(session));
-                          setRenamingId(session.id);
-                        }}
-                      >
-                        <RiEditLine size={12} />
-                        <span className="sr-only">Rename session</span>
-                      </SidebarMenuAction>
-                    </SidebarMenuItem>
-                  );
-                })}
-                {/* The runs this session started, nested under it: each
+                            <span
+                              aria-label={
+                                isWaiting
+                                  ? "Waiting on you"
+                                  : isLive
+                                    ? "Running now"
+                                    : "Ready"
+                              }
+                              className={`size-1.5 shrink-0 rounded-full ${isWaiting ? "bg-warning" : isLive ? "bg-success" : "bg-muted-foreground/40"}`}
+                              role="status"
+                            />
+                            <span className="min-w-0 flex-1 truncate text-left">
+                              {rowLabel(session)}
+                            </span>
+                            <span className="shrink-0 text-[10px] text-muted-foreground">
+                              {ago(session.updated_at)}
+                            </span>
+                          </SidebarMenuButton>
+                        )}
+                        <SidebarMenuAction
+                          showOnHover
+                          onClick={(e: React.MouseEvent) => {
+                            e.stopPropagation();
+                            setDraft(rowLabel(session));
+                            setRenamingId(session.id);
+                          }}
+                        >
+                          <RiEditLine size={12} />
+                          <span className="sr-only">Rename session</span>
+                        </SidebarMenuAction>
+                      </SidebarMenuSubItem>
+                    );
+                  })}
+                  <SidebarSeparator />
+                  {/* The runs this session started, nested under it: each
                   one opens the peer's OWN session, which is the whole
                   point - following a run into the conversation it is
                   having, not reading a summary of it. */}
-                {sessionId && runs.length > 0 && (
-                  <div className="mt-1 border-l border-border/60 pl-2">
-                    <p className="px-1 py-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
-                      Runs this session started
-                    </p>
-                    {runs.map((run) => (
-                      <button
-                        key={run.task_id || run.run_id || run.child_session}
-                        className="flex w-full items-center gap-1.5 rounded px-1.5 py-1 text-left text-xs hover:bg-muted"
-                        title={`${run.agent}: ${run.description}\n${run.child_session}`}
-                        type="button"
-                        onClick={() => {
-                          if (run.child_session) onOpen(run.child_session);
-                        }}
-                      >
-                        <span
-                          className={`size-1.5 shrink-0 rounded-full ${run.status === "running" ? "bg-success" : "bg-muted-foreground/40"}`}
-                          role="status"
-                        />
-                        <span className="min-w-0 flex-1 truncate">
-                          {run.agent || "peer"}
-                        </span>
-                        <span className="shrink-0 text-[10px] text-muted-foreground">
-                          {run.status}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-                {!isLoading && sessions.length === 0 && (
-                  <p className="px-2 py-1.5 text-xs text-muted-foreground">
-                    No sessions yet.
-                  </p>
-                )}
-              </SidebarMenu>
-            </SidebarGroupContent>
-          </SidebarGroup>
+
+                  <SidebarMenuSubItem>
+                    {sessionId && runs.length > 0 && (
+                      <div className="mt-1 border-l border-border/60 pl-2">
+                        <SidebarGroupLabel elementType={CollapsibleTrigger}>
+                          <p className="px-1 py-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                            Runs this session started
+                          </p>
+                          <ChevronDown className="ml-auto transition-transform group-data-expanded/collapsible:rotate-180" />
+                        </SidebarGroupLabel>
+                        {runs.map((run) => (
+                          <SidebarMenuSubButton
+                            key={run.task_id || run.run_id || run.child_session}
+                            aria-label={`${run.agent}: ${run.description}\n${run.child_session}`}
+                            className="flex w-full items-center gap-1.5 rounded px-1.5 py-1 text-left text-xs hover:bg-muted"
+                            type="button"
+                            onClick={() => {
+                              if (run.child_session) onOpen(run.child_session);
+                            }}
+                          >
+                            <span
+                              className={`size-1.5 shrink-0 rounded-full ${run.status === "running" ? "bg-success" : "bg-muted-foreground/40"}`}
+                              role="status"
+                            />
+                            <span className="min-w-0 flex-1 truncate">
+                              {run.agent || "peer"}
+                            </span>
+                            <span className="shrink-0 text-[10px] text-muted-foreground">
+                              {run.status}
+                            </span>
+                          </SidebarMenuSubButton>
+                        ))}
+                      </div>
+                    )}
+                    {!isLoading && sessions.length === 0 && (
+                      <p className="px-2 py-1.5 text-xs text-muted-foreground">
+                        No sessions yet.
+                      </p>
+                    )}
+                  </SidebarMenuSubItem>
+                </SidebarMenuSub>
+              </SidebarGroupContent>
+            </SidebarGroup>
+          </Collapsible>
         </SidebarContent>
 
         <SidebarSeparator />
