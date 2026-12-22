@@ -61,6 +61,25 @@ class CoordinationGate(AbstractCapability[Any]):
     # A durable identity, the way berg's other gate types carry one.
     # KW_ONLY so the base class's defaulted metadata fields come first.
     id: str | None = field(default=None, kw_only=True)
+    #: Descriptions of assignments already handed to a team member in this
+    #: run, so a ``task`` call duplicating one is refused instead of parking
+    #: a second card for work that is already running.
+    assignments: set[str] = field(default_factory=set, init=False)
+
+    def _record_assignment(self, args: Any) -> None:
+        """Remember a ``assign_task`` description for duplicate detection."""
+        if not isinstance(args, dict):
+            return
+        description = str(args.get("task_description") or "").strip().lower()
+        if description:
+            self.assignments.add(description)
+
+    def _duplicates_assignment(self, args: Any) -> bool:
+        """Whether a ``task`` call repeats an assignment already in flight."""
+        if not isinstance(args, dict):
+            return False
+        description = str(args.get("description") or "").strip().lower()
+        return bool(description) and description in self.assignments
 
     async def before_tool_execute(
         self,
@@ -89,6 +108,19 @@ class CoordinationGate(AbstractCapability[Any]):
         # the framework's own wrapper is the thing this capability replaces.
         if name not in self.tools or getattr(ctx, "tool_call_approved", False):
             return args
+        # An assignment already given to a team member must not be duplicated
+        # by a ``task`` call for the same description: the member is doing it.
+        # Returning a plain refusal (not ApprovalRequired) keeps a second card
+        # off the parent and lets the model read check_teammates instead.
+        if name == "task" and self._duplicates_assignment(args):
+            logger.info("coordination gate: refusing duplicate task call")
+            return (
+                "Error: this work is already assigned to a team member. "
+                "Use check_teammates to follow its progress; do not delegate "
+                "it again."
+            )
+        if name == "assign_task":
+            self._record_assignment(args)
         from pydantic_ai.exceptions import ApprovalRequired
 
         logger.info("coordination gate: {} waits for the user", name)

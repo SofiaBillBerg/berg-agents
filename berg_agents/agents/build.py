@@ -602,10 +602,28 @@ def _deep_agent_for_one_path(
     if agent_kwargs.get("end_strategy") is not None:
         deep_extra["end_strategy"] = agent_kwargs["end_strategy"]
 
+    instructions = agent_kwargs.get("system_prompt")
+    if coordinating:
+        # Keep the team's assignment and the lead's own task tool from
+        # doing the same work twice. The structural guard in
+        # CoordinationGate refuses an exact duplicate; the instruction
+        # covers the near-duplicates a model would otherwise re-delegate.
+        coordination_note = (
+            "When you assign work to a team member with assign_task, that "
+            "member is already running it in the background. Do not delegate "
+            "the same work again with task or start another member for it: "
+            "use check_teammates to follow the assignment, and wait for its "
+            "result before deciding what comes next."
+        )
+        instructions = (
+            f"{instructions}\n\n{coordination_note}"
+            if instructions
+            else coordination_note
+        )
     agent = create_deep_agent(
         model=agent_kwargs["model"],
         deps_type=agent_kwargs["deps_type"],
-        instructions=agent_kwargs.get("system_prompt"),
+        instructions=instructions,
         output_type=output_type,
         model_settings=agent_kwargs.get("model_settings"),
         tool_timeout=agent_kwargs.get("tool_timeout"),
