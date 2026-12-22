@@ -300,6 +300,38 @@ _TEAM_PENDING: dict[str, dict[str, Any]] = {
 
 
 @pytest.mark.asyncio
+async def test_a_finished_peer_is_delivered_not_re_executed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A peer that already answered delivers its output instead of a card.
+
+    Approving the delegation call would run the peer a second time; the
+    recorded final text is the delegation's result, so it is staged as a
+    delivery exactly as the durable path predelivers it.
+    """
+    _no_handles(monkeypatch)
+    _peer_records(
+        monkeypatch,
+        [
+            dict(
+                _PEER_RECORD, pending={}, finished=True, final_text="the answer"
+            )
+        ],
+    )
+
+    run = _run()
+    adopted = await live_run._adopt_deferred_peers(
+        run,
+        agent=None,
+        result=SimpleNamespace(run_id="r1"),
+        parent_pending=_PARENT_PENDING,
+    )
+
+    assert adopted == {}
+    assert run._predelivered["d1"].return_value == "the answer"
+
+
+@pytest.mark.asyncio
 async def test_an_unrelated_child_does_not_block_a_team_gate_park(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -93,7 +93,7 @@ def test_settling_a_handle_carries_the_result_and_ends_its_run_scope() -> None:
     """
     handle = _handle()
 
-    live_run._settle_peer_handle(handle, result="the member's answer")
+    subagents.settle_peer_handle(handle, result="the member's answer")
 
     assert handle.deferred_requests is None
     assert handle.status is TaskStatus.COMPLETED
@@ -106,7 +106,7 @@ def test_settling_a_handle_with_an_error_reads_as_failed() -> None:
     handle = _handle()
     exc = ValueError("bad resume")
 
-    live_run._settle_peer_handle(
+    subagents.settle_peer_handle(
         handle, error="the resume failed", exception=exc
     )
 
@@ -176,7 +176,7 @@ def test_the_delegations_parked_handle_is_found_by_the_peers_session(
 
     assert subagents.parked_delegation_handle(_PEER) is handle
 
-    live_run._settle_peer_handle(handle, result="done")
+    subagents.settle_peer_handle(handle, result="done")
 
     assert subagents.parked_delegation_handle(_PEER) is None
     assert subagents.parked_delegation_handle("") is None
@@ -254,7 +254,7 @@ def test_a_settled_handle_is_no_longer_a_parked_peer(
 
     assert live_run._deferred_peer_handles("parent1", None) == [handle]
 
-    live_run._settle_peer_handle(handle, result="the member's answer")
+    subagents.settle_peer_handle(handle, result="the member's answer")
 
     assert live_run._deferred_peer_handles("parent1", None) == []
 
@@ -293,7 +293,7 @@ async def test_the_runs_tree_reads_a_settled_member_as_finished(
     assert tree["runs"][0]["status"] == "deferred"
     assert tree["runs"][0]["pending"]
 
-    live_run._settle_peer_handle(handle, result="the member's answer")
+    subagents.settle_peer_handle(handle, result="the member's answer")
 
     tree = await sessions_module._session_runs(SimpleNamespace(), "parent1")
 
