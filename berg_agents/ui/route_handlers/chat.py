@@ -42,6 +42,7 @@ from berg_agents.ui.delegation_stream import build_delegation_event_stream
 from berg_agents.ui.live_run import (
     LiveRun,
     _fallback_denial,
+    _settle_peer_handle,
     durable_pending_status,
     durable_stop_status,
     holder_of,
@@ -1863,6 +1864,13 @@ async def _resume_peer_session(
     run.root_dir = root_dir
     run.conversation = conversation
     run.deps = await _turn_deps(sessions, session_id, model_id)
+    # The delegation's handle is where the parent reads this peer's
+    # status. Answering the park here resumes the peer outside that
+    # delegation, so this run owns the outcome and settles the handle
+    # when it ends - otherwise it stays DEFERRED with the answered calls.
+    from berg_agents.coordination.subagents import parked_delegation_handle
+
+    run.peer_handle = parked_delegation_handle(session_id)
     if not run.resume_from_park(
         agent=peer_agent,
         model_id=model_id,
@@ -1994,7 +2002,10 @@ async def _resume_parent_session(
             logger.warning("guard reset on durable resume skipped: {}", exc)
 
     from berg_agents.coordination.peer_sessions import final_message_text
-    from berg_agents.coordination.subagents import berg_agent_factory
+    from berg_agents.coordination.subagents import (
+        berg_agent_factory,
+        parked_delegation_handle,
+    )
     from pydantic_ai.tools import ToolReturn
 
     # A peer parked on its own calls is rebuilt from the record and
@@ -2023,6 +2034,12 @@ async def _resume_parent_session(
                     )
             predelivered[delegation_id] = ToolReturn(
                 text or "The peer completed without a final message."
+            )
+            # The member finished: a handle this process still holds for
+            # it must read as finished too, not keep its old park.
+            _settle_peer_handle(
+                parked_delegation_handle(pair["conversation_id"]),
+                result=text or "The peer completed without a final message.",
             )
             continue
         metadata = (
@@ -2059,7 +2076,10 @@ async def _resume_parent_session(
                 f"the delegated peer's record is unreadable: {exc}"
             ) from exc
         peer_map[delegation_id] = {
-            "handle": None,
+            # A live handle for the peer, when this process still holds
+            # one: the durable resume settles it exactly as the live path
+            # does, instead of leaving the delegation DEFERRED forever.
+            "handle": parked_delegation_handle(pair["conversation_id"]),
             "agent": peer_agent,
             "messages": list(getattr(peer_conv, "messages", None) or []),
             "conversation": peer_conv,

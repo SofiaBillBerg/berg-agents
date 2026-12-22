@@ -272,6 +272,11 @@ function isDelegatedRunCall(call: MessageToolCall) {
  */
 function callPresentation(call: MessageToolCall, isAnimating?: boolean) {
   const state = call.state ?? "";
+  if (state === "expired") {
+    // The run ended before this call was answered: nothing ran and
+    // nobody refused it, so the row says exactly that.
+    return { status: undefined, title: `Not run ${call.tool}` };
+  }
   const status = callStatus(state, isAnimating);
   if (status === "error") {
     return { status, title: `Failed to run ${call.tool}` };

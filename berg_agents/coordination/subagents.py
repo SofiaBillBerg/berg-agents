@@ -31,11 +31,17 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
+import weakref
 
 from berg_agents.coordination.bus import BergMessageBus
 from loguru import logger
 from pydantic_ai.toolsets import CombinedToolset
 from subagents_pydantic_ai import DynamicAgentRegistry, SubAgentCapability
+
+#: The factories :func:`peer_factory` built, so a registry can tell a config
+#: berg compiled from one a foreign factory did. Weak so a discarded agent's
+#: factory is not kept alive by the marker alone.
+_PEER_FACTORIES: weakref.WeakSet[Any] = weakref.WeakSet()
 
 #: Tools that release work, and so pause for the user. Reads and
 #: management (``check_task``, ``list_active_tasks``, ``wait_tasks``)
@@ -169,7 +175,19 @@ def peer_factory(
             config, session_id=session_id or "", root_dir=root
         )
 
+    # Remembered so a registry can tell berg's members from a foreign
+    # factory's: a config compiled by this factory is already a co-agent.
+    _PEER_FACTORIES.add(_factory)
     return _factory
+
+
+def is_peer_factory(factory: Any) -> bool:
+    """Whether a subagent factory is berg's peer factory.
+
+    :param factory: The config's ``agent_factory``, if any.
+    :return: True for one built by :func:`peer_factory`.
+    """
+    return factory in _PEER_FACTORIES
 
 
 def berg_agent_factory(
@@ -510,6 +528,71 @@ def live_managers(session_id: str = "") -> list[Any]:
 _TERMINAL_TASK_STATUSES = frozenset({"completed", "failed", "cancelled"})
 
 
+def _task_status(handle: Any) -> str:
+    """A handle's status as its plain value.
+
+    ``TaskStatus`` is a ``str`` enum, so the member VALUE is what callers
+    compare; str() alone renders the member name on some versions.
+
+    :param handle: The library's ``TaskHandle``.
+    :return: The lowercase status value, or "" when it has none.
+    """
+    status = getattr(handle, "status", "")
+    return str(getattr(status, "value", status) or "").lower()
+
+
+def handle_child_id(handle: Any) -> str:
+    """The conversation a task handle's delegated run owns.
+
+    A handle learns its ``conversation_id`` when the run finishes; while
+    it is running the chat trace id - assigned at creation - names the
+    same conversation. One expression, because the busy check, the runs
+    tree and the settlement of a park answered from the peer's own
+    session must agree on which session a handle belongs to.
+
+    :param handle: The library's ``TaskHandle``.
+    :return: The child conversation id, or "" when it names none.
+    """
+    return str(
+        getattr(handle, "conversation_id", "")
+        or getattr(handle, "chat_trace_id", "")
+        or ""
+    )
+
+
+def parked_delegation_handle(session_id: str) -> Any | None:
+    """The suspended task handle of the delegation that owns a peer session.
+
+    A park answered from the peer's own session resumes the peer outside
+    the delegation, so the delegation's handle - the one place its status
+    lives - would otherwise stay ``DEFERRED`` with the answered calls
+    forever. The standalone resume settles it through this lookup.
+
+    :param session_id: The peer's own conversation id.
+    :return: The handle suspended on a decision, or ``None`` when this
+        process holds none for the peer.
+    """
+    if not session_id:
+        return None
+    for manager in _managers.values():
+        try:
+            handles = getattr(
+                getattr(manager, "task_manager", None), "handles", None
+            )
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a manager is optional
+            logger.info("parked delegation handle read skipped: {}", exc)
+            continue
+        for handle in (handles or {}).values():
+            if handle_child_id(handle) != session_id:
+                continue
+            if (
+                _task_status(handle) == "deferred"
+                or getattr(handle, "deferred_requests", None) is not None
+            ):
+                return handle
+    return None
+
+
 def busy_delegation(session_id: str) -> Any | None:
     """The delegated task currently holding a child conversation, if any.
 
@@ -534,12 +617,6 @@ def busy_delegation(session_id: str) -> Any | None:
 
     from berg_agents.ui.live_run import get as _live_run_for
 
-    def _status(handle: Any) -> str:
-        status = getattr(handle, "status", "")
-        # StrEnum's str() renders the member name on some versions, so read
-        # the value, falling back to str() for a plain string.
-        return str(getattr(status, "value", status) or "").lower()
-
     for owning_session, manager in _managers.items():
         handles = getattr(
             getattr(manager, "task_manager", None), "handles", None
@@ -557,14 +634,10 @@ def busy_delegation(session_id: str) -> Any | None:
             # A handle learns its conversation id only when the run
             # finishes; while it is running the chat trace id - assigned at
             # creation - names the same conversation.
-            child = str(
-                getattr(handle, "conversation_id", "")
-                or getattr(handle, "chat_trace_id", "")
-                or ""
-            )
+            child = handle_child_id(handle)
             if child != session_id:
                 continue
-            if _status(handle) in _TERMINAL_TASK_STATUSES:
+            if _task_status(handle) in _TERMINAL_TASK_STATUSES:
                 continue
             task = (
                 tasks.get(getattr(handle, "task_id", None)) if tasks else None
@@ -587,6 +660,58 @@ def shared_registry() -> DynamicAgentRegistry:
     if _REGISTRY is None:
         _REGISTRY = DynamicAgentRegistry()
     return _REGISTRY
+
+
+class BergCoordinationRegistry(DynamicAgentRegistry):
+    """The subagent registry that keeps team members berg co-agents.
+
+    pydantic_deep's team toolset compiles each member with its own
+    factory, so a member run would carry none of berg's capabilities - no
+    session record of its own, no approval gate, no console. Every member
+    is registered here, so a config compiled by a factory that is not
+    berg's is rebuilt through berg's peer factory before it is stored: a
+    team member is a co-agent like any other peer, with its own session
+    and its own gate.
+    """
+
+    def __init__(
+        self,
+        *,
+        session_id: str = "",
+        root_dir: str | Path | None = None,
+        factory: Any = None,
+    ) -> None:
+        """Bind the registry to the session its members run under.
+
+        :param session_id: The session team members are accountable to.
+        :param root_dir: Workspace root their tools bind to.
+        :param factory: The peer factory; defaults to the session's own.
+        """
+        super().__init__()
+        self._peer_factory = factory or peer_factory(session_id, root_dir)
+
+    def register(self, config: Any, agent: Any) -> None:
+        """Register a subagent, rebuilding a foreign-factory one as a peer.
+
+        :param config: The subagent config being registered.
+        :param agent: The agent its compiler produced.
+        """
+        factory = (
+            config.get("agent_factory") if isinstance(config, dict) else None
+        )
+        if factory is not None and not is_peer_factory(factory):
+            # The config was compiled by a factory that is not berg's
+            # (pydantic_deep's team members are): rebuild it through berg's
+            # so the member is a peer with a session of its own.
+            try:
+                agent = self._peer_factory(config)
+            except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - the library's agent still runs
+                logger.warning(
+                    "team member rebuild skipped for {}: {}",
+                    config.get("name"),
+                    exc,
+                )
+        super().register(config, agent)
 
 
 @dataclass

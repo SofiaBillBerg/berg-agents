@@ -499,6 +499,7 @@ def _deep_agent_for_one_path(
     from berg_agents.agents.monitor_queue import shared_message_queue
     from berg_agents.coordination.bus import BergMessageBus
     from berg_agents.coordination.subagents import (
+        BergCoordinationRegistry,
         berg_default_model,
         berg_model_ids,
         berg_roster_configs,
@@ -514,7 +515,13 @@ def _deep_agent_for_one_path(
     # That is what the flags are for - not a second Agent(...) branch.
     coordinating = profile.delegation and not inside_delegation
 
-    registry = shared_registry()
+    # A coordinating agent gets the registry that upgrades a team member to a
+    # berg peer; everything else keeps the process-wide one.
+    registry = (
+        BergCoordinationRegistry(session_id=session_id or "", root_dir=root_dir)
+        if coordinating
+        else shared_registry()
+    )
     factory = peer_factory(session_id or "", root_dir)
     toolsets = list(agent_kwargs.get("toolsets") or [])
     if coordinating:

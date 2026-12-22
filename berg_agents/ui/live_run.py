@@ -615,6 +615,11 @@ class LiveRun:
         #: delegation call id. Empty unless the library carried a peer's
         #: own park up into this run (see ``_adopt_deferred_peers``).
         self._parked_peers: dict[str, dict[str, Any]] = {}
+        #: The parent's task handle for this peer, set when the run resumes a
+        #: peer session on its own. Its park was answered outside the
+        #: delegation, so this run is the only place the outcome exists and
+        #: it settles the handle when it ends.
+        self.peer_handle: Any = None
         #: The parent's own pending calls that no parked peer claims.
         self._parked_rest: dict[str, dict[str, Any]] = {}
         #: Outputs of peers that finished before a durable resume: merged
@@ -863,6 +868,7 @@ class LiveRun:
                 "kind": "run",
                 "detail": self.detail,
                 "success": False}
+            self._record_peer_failure(exc)
             await self._settle()
             self._done.set()
             return
@@ -870,10 +876,47 @@ class LiveRun:
             # The pass is over: its run cannot take a steer any more.
             self._active_run = None
         await self._finish_pass(result)
+        self._record_peer_outcome(result)
         self.state = "done"
         self.outcome = None
         await self._settle()
         self._done.set()
+
+    def _record_peer_outcome(self, result: Any) -> None:
+        """Record a standalone peer resume's outcome on its delegation handle.
+
+        A park answered from the peer's own session resumes the peer
+        outside the delegation, so nothing else moves the handle the
+        parent's task manager kept: it stayed ``DEFERRED`` with the
+        answered calls, the runs panel kept offering a card nothing could
+        answer, and ``check_task``/``wait_tasks`` could not report the
+        member's result. The resume's own result is where the outcome
+        exists, so it is written here. A peer that parks again keeps its
+        handle deferred, carrying the new calls the next answer decides.
+
+        :param result: The resumed pass's result.
+        """
+        handle = self.peer_handle
+        if handle is None:
+            return
+        from pydantic_ai.messages import DeferredToolRequests
+
+        output = getattr(result, "output", None)
+        if isinstance(output, DeferredToolRequests) and (
+            output.approvals or output.calls
+        ):
+            handle.deferred_requests = output
+            return
+        _settle_peer_handle(handle, result=_peer_output_text(output))
+
+    def _record_peer_failure(self, exc: BaseException) -> None:
+        """Record a standalone peer resume's failure on its handle.
+
+        :param exc: The failure that ended the pass.
+        """
+        if self.peer_handle is None:
+            return
+        _settle_peer_handle(self.peer_handle, error=self.detail, exception=exc)
 
     def _run_capabilities(self) -> list[Any]:
         """The capabilities ONE pass runs with.
@@ -1605,7 +1648,10 @@ class LiveRun:
                         delivered[task_id] = ToolReturn(
                             f"subagent failed to resume its work: {error}"
                         )
-                        _settle_peer_handle(parked["handle"])
+                        _settle_peer_handle(
+                            parked["handle"],
+                            error=f"subagent failed to resume its work: {error}",
+                        )
                         continue
                     from pydantic_ai.messages import DeferredToolResults
                     from pydantic_ai.tools import ToolReturn
@@ -1633,7 +1679,10 @@ class LiveRun:
                         delivered[task_id] = ToolReturn(
                             f"subagent failed to resume its work: {error}"
                         )
-                        _settle_peer_handle(parked["handle"])
+                        _settle_peer_handle(
+                            parked["handle"],
+                            error=f"subagent failed to resume its work: {error}",
+                        )
                         continue
                 output = getattr(result, "output", None)
                 from pydantic_ai.messages import DeferredToolRequests
@@ -1647,7 +1696,9 @@ class LiveRun:
                 from pydantic_ai.tools import ToolReturn
 
                 delivered[task_id] = ToolReturn(_peer_output_text(output))
-                _settle_peer_handle(parked["handle"])
+                _settle_peer_handle(
+                    parked["handle"], result=_peer_output_text(output)
+                )
             if not self._parked_peers:
                 break
             # Something is still parked on a peer: show its current calls
@@ -2681,24 +2732,47 @@ def _repark_peer(parked: dict[str, Any], output: Any, result: Any) -> None:
         handle.conversation_id = conversation_id
 
 
-def _settle_peer_handle(handle: Any) -> None:
-    """Record a resumed peer's completion on its handle.
+def _settle_peer_handle(
+    handle: Any,
+    *,
+    result: str | None = None,
+    error: str | None = None,
+    exception: BaseException | None = None,
+) -> None:
+    """Record a resumed peer's terminal outcome on its handle.
 
-    The library's own finish path ran when the peer first suspended, so
-    its terminal transition is already spent; the host records the
-    outcome the resume reached directly.
+    The library's own finish path ran when the peer first suspended, and
+    ``DEFERRED`` is terminal there, so its terminal transition is already
+    spent; the host records the outcome the resume reached directly.
+
+    ``parent_run_id`` is cleared with it. The handle outlives its run as a
+    result record, and the library's run-scoped lookup would otherwise
+    hide it from every later run - including the parent turn that must
+    read what its member produced.
 
     :param handle: The peer's task handle.
+    :param result: The peer's final output, for a completed resume.
+    :param error: The failure detail, for a failed resume.
+    :param exception: The exception behind ``error``, when there is one.
     """
     if handle is None:
         # Rebuilt from the record by a durable resume: there is no handle
         # left to mark; the record is already written by the pass itself.
         return
     handle.deferred_requests = None
+    # A finished task has no owner left to protect: nothing can be
+    # answered, steered or cancelled through it any more.
+    handle.parent_run_id = None
     try:
         from subagents_pydantic_ai.types import TaskStatus
 
-        handle.status = TaskStatus.COMPLETED
+        if error is not None:
+            handle.status = TaskStatus.FAILED
+            handle.error = error
+            handle.exception = exception
+        else:
+            handle.status = TaskStatus.COMPLETED
+            handle.result = result
     except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - bookkeeping only
         logger.info("peer handle completion skipped: {}", exc)
 

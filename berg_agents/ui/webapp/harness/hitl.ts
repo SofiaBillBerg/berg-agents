@@ -739,7 +739,13 @@ export function expireStaleApprovals(
         }
         const { approval: _dropped, ...rest } = p as Record<string, unknown>;
         touched = true;
-        return { ...rest, state: "output-denied" };
+        // An unanswered call on a dead run was never denied - the run
+        // ended first (a timeout, a stop, a crash). A state of its own
+        // keeps the row honest instead of claiming a refusal nobody made.
+        return {
+          ...rest,
+          state: "expired",
+          output: "The run ended before this call was answered."};
       },
     );
     if (!touched) return m;

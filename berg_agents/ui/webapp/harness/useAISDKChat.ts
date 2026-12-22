@@ -435,13 +435,15 @@ export function useAISDKChat(): UseAISDKChatReturn {
     ) {
       // The server no longer holds this park (a stop, the run ended
       // elsewhere, or this is the duplicate half of the every-approve
-      // double-post): the card can never be answered, so it stops
-      // offering the buttons instead of looking actionable. Deliberately
-      // no notice here - the double-post answers 409 on every healthy
-      // approval, so a notice on that race would fire constantly. The
-      // expired card is the stale signal.
+      // double-post): an undecided card can never be answered, so it
+      // stops offering the buttons instead of looking actionable. A card
+      // that already carries a decision is left as decided - on the
+      // healthy double-post the first POST applied it, and repainting it
+      // as denied would show the opposite of what the user chose.
+      // Deliberately no notice: the double-post answers 409 on every
+      // healthy approval, so one would fire constantly.
       console.warn("[useAISDKChat] approval no longer held by the run");
-      setUIMessages((prev) => expireStaleApprovals(prev));
+      setUIMessages((prev) => expireUnheldApprovals(prev, new Set()));
       return;
     }
     // A real failure: the answer did not land and the run is still

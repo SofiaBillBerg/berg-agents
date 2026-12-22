@@ -255,6 +255,40 @@ async def test_park_without_delegations_is_untouched() -> None:
     assert adopted == {}
 
 
+def test_a_team_member_is_rebuilt_as_a_berg_peer() -> None:
+    """A member compiled by a foreign factory is stored as berg's peer.
+
+    pydantic_deep's team toolset compiles members with its own factory.
+    The registry berg hands that toolset rebuilds such a config through
+    berg's peer factory, so the member runs with berg's capabilities; a
+    config already compiled by berg's factory is left alone.
+    """
+    peer = object()
+    registry = subagents.BergCoordinationRegistry(
+        session_id="s1__berg-agents",
+        root_dir="/tmp/berg-test",
+        factory=lambda config: peer,
+    )
+    registry.register(
+        {
+            "name": "member",
+            "description": "a team member",
+            "agent_factory": lambda c: object()},
+        object(),
+    )
+    assert registry.get("member") is peer
+
+    own = object()
+    registry.register(
+        {
+            "name": "other",
+            "description": "a berg peer",
+            "agent_factory": subagents.peer_factory("s1__berg-agents")},
+        own,
+    )
+    assert registry.get("other") is own
+
+
 # A team assignment parks the delegation itself before any member runs:
 # the gate paused ``assign_task``, so the members' records do not exist yet.
 _TEAM_PENDING: dict[str, dict[str, Any]] = {
