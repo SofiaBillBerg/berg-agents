@@ -1625,23 +1625,24 @@ class LiveRun:
         )
         return True
 
-    async def _drive_parked_peers(
-        self, initial: dict[str, Any] | None = None
-    ) -> dict[str, Any] | None:
-        """Resume each parked peer on the user's answers, until it answers.
+    def _drop_parked_pending(self, task_id: str) -> None:
+        """Clear the parent's card for a settled delegation.
 
-        Each peer continues from the message history its handle carries,
-        with the decisions for its own calls. A peer that parks again (a
-        second gated call) re-parks this run on its new calls and waits
-        for the next answers; a peer that finishes delivers its output as
-        the delegation call's result, which the parent resume merges in -
-        the parent pass never re-executes the delegation.
+        The parent's pending carries both a synthesized ``task`` entry for
+        the delegation and (while parked) the peer's own calls, each with
+        ``parent_tool_call_id``. Once the peer settles, every one of those
+        cards is dead; leaving them makes status report an answerable card
+        for work that already finished.
 
-        :param initial: ToolReturns for peers that finished before a
-            durable resume started; merged in as if they had just finished.
-        :return: ``{parent_tool_call_id: ToolReturn}`` for the parent
-            resume, or None when the run was cancelled.
+        :param task_id: The delegation call id being settled.
         """
+        self.pending = {
+            cid: dec
+            for cid, dec in self.pending.items()
+            if dec.get("parent_tool_call_id") != task_id and cid != task_id
+        }
+
+    async def _drive_parked_peers(self, initial: Any = None) -> Any:
         delivered: dict[str, Any] = dict(initial or {})
         from berg_agents.coordination.peer_sessions import clear_peer_park
         from berg_agents.coordination.subagents import (
@@ -1660,6 +1661,7 @@ class LiveRun:
                     # outcome is the delivery; resuming it again would
                     # replay an answered run.
                     del self._parked_peers[task_id]
+                    self._drop_parked_pending(task_id)
                     from pydantic_ai.tools import ToolReturn
 
                     delivered[task_id] = ToolReturn(_parked_delivery(parked))
@@ -1670,6 +1672,7 @@ class LiveRun:
                     # it over, so the delegation gets what is known and the
                     # entry is dropped.
                     del self._parked_peers[task_id]
+                    self._drop_parked_pending(task_id)
                     from pydantic_ai.tools import ToolReturn
 
                     delivered[task_id] = ToolReturn(_parked_delivery(parked))
@@ -1700,6 +1703,7 @@ class LiveRun:
                     parked["_resume_failures"] = failures
                     if failures > 1:
                         del self._parked_peers[task_id]
+                        self._drop_parked_pending(task_id)
                         from pydantic_ai.tools import ToolReturn
 
                         delivered[task_id] = ToolReturn(
@@ -1740,6 +1744,7 @@ class LiveRun:
                     )
                     if error is not None:
                         del self._parked_peers[task_id]
+                        self._drop_parked_pending(task_id)
                         delivered[task_id] = ToolReturn(
                             f"subagent failed to resume its work: {error}"
                         )
@@ -1760,6 +1765,7 @@ class LiveRun:
                     _repark_peer(parked, output, result)
                     continue
                 del self._parked_peers[task_id]
+                self._drop_parked_pending(task_id)
                 from pydantic_ai.tools import ToolReturn
 
                 delivered[task_id] = ToolReturn(_peer_output_text(output))
@@ -1767,6 +1773,10 @@ class LiveRun:
                     parked["handle"], result=_peer_output_text(output)
                 )
             if not self._parked_peers:
+                # Every peer settled: clear the remaining parent cards so
+                # status never offers an approval for finished work, and
+                # hand control back to the parent pass with the deliveries.
+                self.pending = {}
                 break
             # Something is still parked on a peer: show its current calls
             # and wait for the next answers.
@@ -2244,6 +2254,18 @@ def _park_pending(run: LiveRun) -> dict[str, dict[str, Any]]:
     :return: ``{tool_call_id: decision}`` for every call still waiting.
     """
     pending = dict(run._parked_rest)
+    # A delegation call whose peer is now parked on its own gated calls is
+    # replaced by those calls: showing both would offer two answers for the
+    # same work (the delegation card would re-execute the member).
+    delegated_ids = {
+        dec.get("parent_tool_call_id")
+        for parked in run._parked_peers.values()
+        for dec in parked["pending"].values()
+    }
+    delegated_ids.update(run._parked_peers.keys())
+    pending = {
+        cid: dec for cid, dec in pending.items() if cid not in delegated_ids
+    }
     for task_id, parked in run._parked_peers.items():
         for cid, decision in parked["pending"].items():
             pending[cid] = {**decision, "parent_tool_call_id": task_id}
@@ -3149,9 +3171,12 @@ async def merged_pending_calls(
     pairs, _ = match_parked_peers(parent_pending, peers)
     merged = dict(parent_pending)
     for pair in pairs:
+        # A finished peer's delegation is no longer parked; keeping the
+        # parent's card would leave a stale approval that re-executes the
+        # delegation if answered.
+        merged.pop(pair["delegation_id"], None)
         if pair["finished"]:
             continue
-        merged.pop(pair["delegation_id"], None)
         for cid, decision in pair["pending"].items():
             merged[cid] = {
                 **decision,

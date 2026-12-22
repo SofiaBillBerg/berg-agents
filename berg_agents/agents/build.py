@@ -633,14 +633,18 @@ def _deep_agent_for_one_path(
         include_teams=coordinating,
         include_checkpoints=False,
         # The one queue monitor events steer into; the turn's deps carry
-        # the same instance (see agents/monitor_queue.py).
-        message_queue=shared_message_queue(),
+        # the same instance (see agents/monitor_queue.py). Per session,
+        # so one session's steering never lands in another's run.
+        message_queue=shared_message_queue(session_id or ""),
         # No entry-point console: berg's ConsoleCapability owns the file
         # tools for every agent (see _assemble).
         include_filesystem=False,
         include_execute=False,
         interrupt_on={},
-        include_todo=False,
+        # Teams coordinate over the shared todo list: assigning a task
+        # creates a SharedTodoItem and finishing closes it, which is how
+        # the lead can see member progress instead of losing the thread.
+        include_todo=coordinating,
         include_plan=False,
         include_memory=False,
         include_skills=False,

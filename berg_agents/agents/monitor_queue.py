@@ -16,14 +16,15 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://gnu.org/licenses/agpl-3.0.html>.
 
-"""The one message queue monitors steer into.
+"""The message queues monitors steer into, one per session.
 
 A monitor's sink reads ``ctx.deps.message_queue``; the deep agent's
 ``MessageQueueCapability`` drains the queue it was constructed with,
 before each model request. Both must be the same instance or monitor
-events buffer unheard. Agents are built once per session and cached,
-turns are rebuilt per request, so the queue lives here process-wide:
-one instance, shared by capability and deps alike.
+events buffer unheard - and the instance must be scoped to the session,
+or steering one session delivers into every other live session. Agents
+are built once per session and cached, so a per-session queue lives here
+process-wide: one instance per session, shared by capability and deps.
 """
 
 from __future__ import annotations
@@ -31,16 +32,19 @@ from __future__ import annotations
 from typing import Any
 
 
-def shared_message_queue() -> Any:
-    """The process-wide message queue, built on first use.
+def shared_message_queue(session_id: str = "") -> Any:
+    """The message queue for one session, built on first use.
 
-    :return: The shared ``MessageQueue`` instance.
+    :param session_id: The session the queue belongs to; an empty id
+        falls back to the legacy process-wide slot.
+    :return: The ``MessageQueue`` instance for that session.
     """
     holder = shared_message_queue.__dict__
-    queue = holder.get("_queue")
+    queues = holder.setdefault("_queues", {})
+    queue = queues.get(session_id)
     if queue is None:
         from pydantic_deep.features.message_queue import MessageQueue
 
         queue = MessageQueue()
-        holder["_queue"] = queue
+        queues[session_id] = queue
     return queue

@@ -2257,8 +2257,9 @@ async def _turn_deps(
         chat_model=chosen,
         # The same queue the built agent drains: monitor events steer
         # through deps.message_queue into that drain (see
-        # agents/monitor_queue.py).
-        message_queue=shared_message_queue(),
+        # agents/monitor_queue.py). One queue per session, so steering
+        # one session cannot land in another.
+        message_queue=shared_message_queue(session_id),
     )
 
 
