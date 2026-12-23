@@ -406,10 +406,15 @@ button:disabled {
    must resolve against a parent that HAS one - so the wrapper is h-full
    and the rail is bounded to it with its own internal scroll. Without the
    bound the 26-session list makes the rail 880px tall inside a 577px
-   window and the message input falls below the fold. */
+   window and the message input falls below the fold.
+   The bound subtracts the 44px navbar (the container sits at top-11):
+   height: 100% alone resolves against the viewport for this fixed
+   element, so the rail ran 44px past the bottom of the window and its
+   footer (Settings, Plugins) fell below the fold - measured footer
+   bottom at viewport+44. Unlayered, so it beats Tailwind's utilities. */
 [data-slot="sidebar-container"] {
-  height: 100%;
-  max-height: 100%;
+  height: calc(100% - 44px);
+  max-height: calc(100% - 44px);
 }
 
 /* The rail wrapper, not just the container. The sidebar primitive sets

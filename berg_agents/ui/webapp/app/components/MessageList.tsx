@@ -42,6 +42,12 @@ import {
 import useSWR from "swr";
 
 import { MarkdownRenderer } from "./MarkdownRenderer.tsx";
+import { ToolCallDetail } from "./ToolOutput.tsx";
+import {
+  callPresentation,
+  callStatus,
+  isTerminalTool,
+  toolLineDescription} from "./toolOutput.ts";
 
 import { useLiveSessions } from "@/harness";
 import { API_BASE } from "@/envConfig";
@@ -60,7 +66,6 @@ import {
   MessageAvatar,
   MessageContent,
   MessageHeader} from "@/components/ui/message";
-import { CodeBlock, CodeBlockContent } from "@/components/ui/code-block";
 import {
   Item,
   ItemActions,
@@ -180,8 +185,7 @@ function ToolLineIcon({ tool, isPlugin }: { tool: string; isPlugin: boolean }) {
   // Delegation-shaped calls spawn a sub-agent; the robot icon already
   // reads as "an agent ran", and phase 3 gives them the Subagent pattern.
   if (tool.endsWith("_task")) return <RiRobotLine />;
-  if (tool.startsWith("run_") || tool.includes("command"))
-    return <RiTerminalLine />;
+  if (isTerminalTool(tool)) return <RiTerminalLine />;
   if (tool.includes("edit") || tool.includes("write"))
     return <RiFileEditLine />;
   if (tool.includes("dir") || tool.includes("list") || tool.includes("folder"))
@@ -191,28 +195,11 @@ function ToolLineIcon({ tool, isPlugin }: { tool: string; isPlugin: boolean }) {
   return <RiToolsLine />;
 }
 
-/**
- * The status one tool call's row carries: the state-to-status mapping
- * from the Tool pattern (ui.shadcn.com/docs/ai-elements/aria/tool),
- * shared by every row shape so a plain tool line and a subagent row
- * read the same states the same way.
- *
- * @param props - The call's raw state string and the streaming flag
- * @returns The row's status
+/*
+ * The status/title mapping one tool call's row carries lives with its
+ * sibling derivations in ./toolOutput.ts (callStatus, callPresentation),
+ * shared with the tool-result cards so the surfaces cannot drift.
  */
-function callStatus(state: string, isAnimating?: boolean) {
-  // Denied is a plain row: the title says so, no status needed.
-  if (state === "output-denied") return undefined;
-  if (state.includes("error")) return "error" as const;
-  // A pending approval is not a step the agent took; the buttons live in
-  // the turn's approval surface, so the line only marks the wait.
-  if (state === "approval-requested") return "pending" as const;
-  if (state === "output-available") return undefined;
-  // In flight: running while the turn streams. A call whose output has
-  // not landed after the turn stopped is waiting on something outside
-  // the stream — pending work, not a failure.
-  return isAnimating ? ("running" as const) : ("pending" as const);
-}
 
 /**
  * Which agent a delegation-shaped call ran, for the subagent row's
@@ -261,45 +248,19 @@ function isDelegatedRunCall(call: MessageToolCall) {
   return Boolean(call.children) || call.tool === "start_agent";
 }
 
-/**
- * How one tool call reads on its line: the state-to-status and
- * state-to-title mapping from the Tool pattern. Status is carried by
- * the title's wording as well as its color, so the state is legible
- * without relying on color.
- *
- * @param props - The call and whether the turn still streams
- * @returns The line's status and title
+/*
+ * callPresentation (imported from ./toolOutput.ts) titles a terminal
+ * call by its command and a non-zero exit by its code; every other call
+ * keeps the Tool pattern's state-to-title mapping.
  */
-function callPresentation(call: MessageToolCall, isAnimating?: boolean) {
-  const state = call.state ?? "";
-  if (state === "expired") {
-    // The run ended before this call was answered: nothing ran and
-    // nobody refused it, so the row says exactly that.
-    return { status: undefined, title: `Not run ${call.tool}` };
-  }
-  const status = callStatus(state, isAnimating);
-  if (status === "error") {
-    return { status, title: `Failed to run ${call.tool}` };
-  }
-  if (state === "output-denied") {
-    return { status, title: `Denied ${call.tool}` };
-  }
-  if (state === "approval-requested") {
-    return { status, title: `Waiting for approval: ${call.tool}` };
-  }
-  if (state === "output-available") {
-    return { status, title: `Ran ${call.tool}` };
-  }
-  if (status === "running") {
-    return { status, title: `Running ${call.tool}` };
-  }
-  return { status, title: `Waiting for ${call.tool}` };
-}
 
 /**
  * One tool call as a Trace row, per the Tool pattern: a plain row while
- * the call runs, a collapsible row — output in a code block — once its
- * output lands, and a plain "Denied" row when it was refused.
+ * the call runs, a collapsible row — input and output in code blocks,
+ * or a stack trace for a failed stack — once its output lands, and a
+ * plain "Denied" row when it was refused. A terminal call titles itself
+ * by its command and opens while it runs once output arrives (the
+ * Terminal pattern); the reader's click wins after that.
  *
  * @param props - The call, the streaming flag, and the plugin tool set
  * @returns The call's Trace row
@@ -314,18 +275,19 @@ function ToolLine({
   /** Tool names that belong to a plugin surface (drives the icon). */
   pluginTools: ReadonlySet<string>;
 }) {
+  const [open, setOpen] = useState<boolean | undefined>(undefined);
   const isPlugin = pluginTools.has(call.tool);
   const { status, title } = callPresentation(call, isAnimating);
-  // The input arguments are the row's description: one line, so the row
-  // keeps its shape and the full body still opens with the output.
-  const summary = (call.input ?? "").replace(/\s+/g, " ").trim();
+  // The row's description names what the call acted on (a path, a query),
+  // never a raw JSON fragment; a terminal's command is in its title.
+  const summary = toolLineDescription(call);
   const line = (
     <TraceLine status={status}>
       <TraceIcon>
         <ToolLineIcon isPlugin={isPlugin} tool={call.tool} />
       </TraceIcon>
       <TraceTitle>{title}</TraceTitle>
-      {summary !== "" && (
+      {summary !== undefined && (
         <TraceDescription>
           {summary.length > 80 ? `${summary.slice(0, 80)}…` : summary}
         </TraceDescription>
@@ -336,14 +298,13 @@ function ToolLine({
   // Nothing to open yet: the row is the whole component.
   if (detail === "") return line;
   return (
-    <TraceCollapsible>
+    <TraceCollapsible
+      isExpanded={open ?? status === "running"}
+      onExpandedChange={setOpen}
+    >
       <TraceCollapsibleTrigger>{line}</TraceCollapsibleTrigger>
       <TraceCollapsibleContent>
-        <CodeBlock size="sm">
-          <CodeBlockContent wrap className="max-h-64">
-            {detail}
-          </CodeBlockContent>
-        </CodeBlock>
+        <ToolCallDetail call={call} status={status} />
       </TraceCollapsibleContent>
     </TraceCollapsible>
   );

@@ -20,12 +20,17 @@
 
 import React, { useEffect, useRef } from "react";
 
-import { Button } from "@/components/ui/button";
-import { Textarea } from "@/components/ui/textarea";
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupButton,
+  InputGroupTextarea} from "@/components/ui/input-group";
 
 /**
  * Props for the InputBar component. Prop names and semantics are frozen -
- * `App.tsx` passes all of these and must not change.
+ * `App.tsx` passes all of these and must not change. The one addition is
+ * `modelSelector`, an optional slot rendered in the input group's bottom
+ * addon (the agent/model quick switch lives there, not in the header).
  */
 export interface InputBarProps {
   /** Current input text (controlled by the parent view). */
@@ -46,6 +51,8 @@ export interface InputBarProps {
    *  against the caret - the slash palette. App owns it; InputBar attaches
    *  it, so neither has to reach into the other's DOM. */
   inputRef?: React.RefObject<HTMLTextAreaElement | null>;
+  /** The agent/model quick switch, rendered in the bottom addon. */
+  modelSelector?: React.ReactNode;
 }
 
 /**
@@ -65,7 +72,8 @@ function InputBar({
   onStop,
   onKeyDown,
   placeholder = "Type a message...",
-  inputRef}: InputBarProps) {
+  inputRef,
+  modelSelector}: InputBarProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   // The caller's ref when it has one, so a caller-anchored surface and
   // this component's own auto-resize share one element handle. The hook
@@ -95,11 +103,11 @@ function InputBar({
   }, [input, streaming]);
 
   return (
-    <div className="input-bar">
-      <Textarea
+    <InputGroup>
+      <InputGroupTextarea
         ref={attachTextarea}
         aria-label="Message input"
-        className="w-full flex-1 resize-none overflow-hidden"
+        className="overflow-hidden"
         id="message-input"
         name="message"
         placeholder={
@@ -110,35 +118,41 @@ function InputBar({
         onChange={(event) => setInput(event.target.value)}
         onKeyDown={onKeyDown}
       />
-      <span
-        title={
-          streaming
-            ? "Stop the current response and send this instead"
-            : "Send message"
-        }
-      >
-        <Button
-          className="min-h-11 shrink-0"
-          isDisabled={!input.trim()}
-          variant="default"
-          onPress={onSend}
+      {/* The Model Selector pattern's home: quick switches in the bottom
+          addon, send at the end of the same row. */}
+      <InputGroupAddon align="block-end">
+        {modelSelector}
+        {streaming && onStop && (
+          <span title="Cancel the in-flight response">
+            <InputGroupButton
+              className="border border-amber-500/60 text-amber-600 hover:bg-amber-500/10"
+              size="sm"
+              variant="outline"
+              onPress={onStop}
+            >
+              ⏹ Stop
+            </InputGroupButton>
+          </span>
+        )}
+        <span
+          className="ml-auto"
+          title={
+            streaming
+              ? "Stop the current response and send this instead"
+              : "Send message"
+          }
         >
-          {streaming ? "↩ Send" : "Send"}
-        </Button>
-      </span>
-
-      {streaming && onStop && (
-        <span title="Cancel the in-flight response">
-          <Button
-            className="min-h-11 shrink-0 border border-amber-500/60 text-amber-600 hover:bg-amber-500/10"
-            variant="outline"
-            onPress={onStop}
+          <InputGroupButton
+            isDisabled={!input.trim()}
+            size="sm"
+            variant="default"
+            onPress={onSend}
           >
-            ⏹ Stop
-          </Button>
+            {streaming ? "↩ Send" : "Send"}
+          </InputGroupButton>
         </span>
-      )}
-    </div>
+      </InputGroupAddon>
+    </InputGroup>
   );
 }
 

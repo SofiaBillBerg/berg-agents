@@ -165,9 +165,9 @@ export function AskUserQuestionnaire({
   }
 
   return (
-    <div className="rounded-lg border bg-card p-4 shadow-xs">
+    <div className="rounded-lg border bg-card p-3 shadow-xs">
       <Questionnaire
-        className="w-full space-y-4"
+        className="w-full space-y-3"
         items={questionnaireItems}
         onSubmit={handleSubmit}
       >
@@ -222,7 +222,7 @@ export function AskUserQuestionnaire({
           </QuestionnaireItem>
         ))}
 
-        <QuestionnaireActions className="flex flex-wrap items-center justify-between gap-2 pt-2">
+        <QuestionnaireActions className="flex flex-wrap items-center justify-between gap-2 pt-1.5">
           <Button
             size="sm"
             type="button"

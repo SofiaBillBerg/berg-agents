@@ -21,6 +21,23 @@
 "use client";
 
 import { useState } from "react";
+import { RiRobotLine, RiTerminalLine, RiToolsLine } from "@remixicon/react";
+
+import { ToolCallDetail } from "./ToolOutput.tsx";
+import {
+  callPresentation,
+  isTerminalTool,
+  toolLineDescription} from "./toolOutput.ts";
+
+import {
+  Trace,
+  TraceCollapsible,
+  TraceCollapsibleContent,
+  TraceCollapsibleTrigger,
+  TraceDescription,
+  TraceIcon,
+  TraceLine,
+  TraceTitle} from "@/components/ui/trace";
 
 export interface ToolCardProps {
   /** Name of the tool (e.g. 'read_file', 'write_file') */
@@ -38,11 +55,11 @@ export interface ToolCardProps {
 }
 
 /**
- * Compact collapsible row for one tool call and its result.
- * Collapsed it is a single slim line (label + status + two small
- * buttons) so stacked calls take ~15% of the old card space.
- * Expanded output scrolls inside a capped box so one big result
- * can never push the conversation out of view.
+ * One tool result as a Trace row - the same rendering the transcript's
+ * tool lines use (ui.shadcn.com/docs/ai-elements/aria/tool): a slim
+ * title line collapsed, the input and output in code blocks (a stack
+ * trace for a failed stack) opened. A terminal result titles itself by
+ * its command and by its exit code when the command failed.
  */
 export const ToolCard = ({
   tool,
@@ -52,72 +69,55 @@ export const ToolCard = ({
   state,
   onToggle}: ToolCardProps) => {
   const [open, setOpen] = useState(expanded ?? false);
-  const [copied, setCopied] = useState(false);
-
-  const toggle = () => {
-    setOpen((prev) => !prev);
-    onToggle?.();
-  };
 
   const outputText =
-    typeof output === "string" ? output : JSON.stringify(output, null, 2);
+    output === undefined
+      ? undefined
+      : typeof output === "string"
+        ? output
+        : JSON.stringify(output, null, 2);
 
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(outputText);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch {
-      // Clipboard unavailable (permissions, insecure context) - no-op.
-    }
-  };
+  const call = { tool, input, output: outputText, state };
+  const { status, title } = callPresentation(call);
+  const summary = toolLineDescription(call);
+  const icon = isTerminalTool(tool) ? (
+    <RiTerminalLine />
+  ) : tool.endsWith("_task") ? (
+    <RiRobotLine />
+  ) : (
+    <RiToolsLine />
+  );
+  const line = (
+    <TraceLine status={status}>
+      <TraceIcon>{icon}</TraceIcon>
+      <TraceTitle>{title}</TraceTitle>
+      {summary !== undefined && (
+        <TraceDescription>
+          {summary.length > 80 ? `${summary.slice(0, 80)}…` : summary}
+        </TraceDescription>
+      )}
+    </TraceLine>
+  );
+  const hasDetail =
+    (input !== undefined && input.trim() !== "") ||
+    (outputText !== undefined && outputText.trim() !== "");
+  if (!hasDetail) return <Trace>{line}</Trace>;
 
   return (
-    <div className="rounded-md border border-border bg-surface-soft/50">
-      <div className="flex items-center gap-2 px-2 py-1">
-        <span className="font-mono text-xs truncate" title={tool}>
-          🔧 {tool}
-        </span>
-        {state && (
-          <span className="text-[11px] text-muted-foreground shrink-0">
-            · {state}
-          </span>
-        )}
-        <span className="flex-1" />
-        <button
-          aria-label={open ? `Hide ${tool} details` : `Show ${tool} details`}
-          className="text-[11px] text-muted-foreground hover:text-foreground cursor-pointer shrink-0"
-          type="button"
-          onClick={toggle}
-        >
-          {open ? "Hide" : "Show"}
-        </button>
-        {output !== undefined && (
-          <button
-            aria-label={`Copy ${tool} output`}
-            className="text-[11px] text-muted-foreground hover:text-foreground cursor-pointer shrink-0"
-            type="button"
-            onClick={copy}
-          >
-            {copied ? "Copied!" : "Copy"}
-          </button>
-        )}
-      </div>
-      {open && (
-        <div className="flex flex-col gap-1 px-2 pb-1.5">
-          {input && (
-            <pre className="font-mono bg-surface-soft p-1.5 rounded text-[11px] overflow-auto max-h-[50vh] whitespace-pre-wrap">
-              {input}
-            </pre>
-          )}
-          {output !== undefined && (
-            <pre className="font-mono bg-surface-soft p-1.5 rounded text-[11px] overflow-auto max-h-[50vh] whitespace-pre-wrap">
-              {outputText}
-            </pre>
-          )}
-        </div>
-      )}
-    </div>
+    <Trace>
+      <TraceCollapsible
+        isExpanded={open}
+        onExpandedChange={(next) => {
+          setOpen(next);
+          onToggle?.();
+        }}
+      >
+        <TraceCollapsibleTrigger>{line}</TraceCollapsibleTrigger>
+        <TraceCollapsibleContent>
+          <ToolCallDetail call={call} status={status} />
+        </TraceCollapsibleContent>
+      </TraceCollapsible>
+    </Trace>
   );
 };
 

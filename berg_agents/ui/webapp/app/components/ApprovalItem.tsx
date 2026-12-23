@@ -77,8 +77,8 @@ export function ApprovalItem({
   );
 
   return (
-    <div className="flex max-h-[85vh] flex-col gap-1.5 overflow-hidden rounded-md border border-border p-2">
-      <div className="flex shrink-0 items-center gap-2 font-mono text-sm">
+    <div className="flex max-h-[70vh] flex-col gap-1 overflow-hidden rounded-md border border-border p-1.5">
+      <div className="flex shrink-0 items-center gap-1.5 font-mono text-xs">
         <span>🔧 {approval.toolName}</span>
         {approval.decided ? (
           <Badge variant={approval.reason ? "destructive" : "secondary"}>
@@ -94,8 +94,8 @@ export function ApprovalItem({
           aria-expanded={!collapsed}
           aria-label={collapsed ? "Expand arguments" : "Collapse arguments"}
           className="ml-auto"
-          size="sm"
-          variant="secondary"
+          size="xs"
+          variant="ghost"
           onPress={() => setCollapsed((c) => !c)}
         >
           {collapsed ? "▾ Expand" : "▴ Collapse"}
@@ -103,7 +103,7 @@ export function ApprovalItem({
       </div>
 
       {approval.reason && (
-        <div className="shrink-0 text-xs text-muted-foreground">
+        <div className="shrink-0 text-[10px] text-muted-foreground">
           Reason: {approval.reason}
         </div>
       )}
@@ -111,7 +111,7 @@ export function ApprovalItem({
       {/* The body is the only part that scrolls, and it is capped against
           the viewport rather than allowed to grow the card. */}
       {!collapsed && (
-        <div className="no-scrollbar max-h-[50vh] min-h-0 overflow-y-auto px-0.5">
+        <div className="no-scrollbar max-h-[40vh] min-h-0 overflow-y-auto px-0.5">
           {body}
         </div>
       )}
@@ -120,7 +120,7 @@ export function ApprovalItem({
           scrolling to reach the buttons. */}
       <div className="shrink-0">
         {editing ? (
-          <div className="flex gap-2">
+          <div className="flex gap-1.5">
             <Button size="sm" variant="default" onPress={saveEdit}>
               💾 Save args
             </Button>
@@ -136,7 +136,7 @@ export function ApprovalItem({
             </Button>
           </div>
         ) : approval.decided ? (
-          <div className="flex gap-2">
+          <div className="flex gap-1.5">
             <Button
               size="sm"
               variant="secondary"
@@ -146,7 +146,7 @@ export function ApprovalItem({
             </Button>
           </div>
         ) : (
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap gap-1.5">
             <Button
               size="sm"
               variant="secondary"

@@ -23,9 +23,10 @@ import React from "react";
 import useSWR from "swr";
 import {
   RiAddLine,
+  RiApps2Line,
   RiCheckLine,
+  RiDeleteBinLine,
   RiEditLine,
-  RiSettings3Line,
   RiUserLine} from "@remixicon/react";
 import { ChevronDown } from "lucide-react";
 
@@ -61,6 +62,8 @@ interface ServerSession {
   updated_at: string;
   model: string | null;
   agent?: string | null;
+  /** The session that spawned this one; empty for a root session. */
+  parent?: string | null;
 }
 
 const SESSIONS_KEY = `${API_BASE}/api/sessions?limit=60`;
@@ -166,6 +169,11 @@ export interface SessionSidebarProps {
   /** Rail width in px, and the setter the drag handle drives. */
   width: number;
   onWidthChange: (width: number) => void;
+  /** Plugins catalog open state and setter (moved from header). */
+  showCatalog: boolean;
+  setShowCatalog: React.Dispatch<React.SetStateAction<boolean>>;
+  /** Clears the open side surface, so the catalog owns the side alone. */
+  setSideSurfaceId: React.Dispatch<React.SetStateAction<string | null>>;
 }
 
 /** Sessions, live, in one rail: open any of them without leaving chat. */
@@ -175,7 +183,10 @@ export default function SessionSidebar({
   onNew,
   settings,
   width,
-  onWidthChange}: SessionSidebarProps) {
+  onWidthChange,
+  showCatalog,
+  setShowCatalog,
+  setSideSurfaceId}: SessionSidebarProps) {
   const [query, setQuery] = React.useState("");
   const { data, isLoading, mutate } = useSWR<ServerSession[]>(
     SESSIONS_KEY,
@@ -256,16 +267,209 @@ export default function SessionSidebar({
     [draft, mutate],
   );
 
+  /** Delete a session from the rail, with the browser's own confirmation.
+   *
+   * The record is the server's; deleting the session this window is in
+   * would leave the transcript pointing at nothing, so that case starts a
+   * fresh chat instead of leaving a dead conversation open.
+   */
+  const deleteSession = React.useCallback(
+    async (id: string) => {
+      if (!window.confirm("Delete this session? This cannot be undone.")) {
+        return;
+      }
+      await fetch(`${API_BASE}/api/sessions/${encodeURIComponent(id)}`, {
+        method: "DELETE"});
+      await mutate();
+      if (id === sessionId) onNew();
+    },
+    [mutate, onNew, sessionId],
+  );
+
+  // A delegated peer's session names its lead on the record (`parent`,
+  // written when the record is created); the older sessions predate that
+  // field and carry "peer of <parent id>" as their subtitle instead, so
+  // that spelling is read as a fallback. Fold the flat list into roots
+  // and their children so a lead's sessions sit under it, not beside it.
+  const { roots, childrenByParent } = React.useMemo(() => {
+    const byId = new Map(sessions.map((session) => [session.id, session]));
+    const childrenByParent = new Map<string, ServerSession[]>();
+    const childIds = new Set<string>();
+    for (const session of sessions) {
+      const legacy = /^peer of (\S+)/.exec(session.subtitle ?? "");
+      const parent = (session.parent || legacy?.[1] || "").trim();
+      if (!parent || parent === session.id || !byId.has(parent)) continue;
+      const list = childrenByParent.get(parent) ?? [];
+      list.push(session);
+      childrenByParent.set(parent, list);
+      childIds.add(session.id);
+    }
+    const roots = sessions.filter((session) => !childIds.has(session.id));
+    return { roots, childrenByParent };
+  }, [sessions]);
+
+  // Which lead rows are expanded. Collapsed by default: the member
+  // sessions are the detail, the lead is the thing a user scans for.
+  const [expandedLeads, setExpandedLeads] = React.useState<Set<string>>(
+    () => new Set(),
+  );
+  const toggleLead = React.useCallback((id: string) => {
+    setExpandedLeads((previous) => {
+      const next = new Set(previous);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+
+  /** One session row, with the sessions it spawned nested beneath it.
+   *
+   * A row is the same at every depth: live marker, label, age, rename and
+   * delete on hover. A lead whose delegated peers have their own sessions
+   * gets a chevron that expands them in place, collapsed by default -
+   * the lead is what a user scans for, the members are the detail.
+   */
+  const renderSessionRow = (
+    session: ServerSession,
+    depth: number,
+  ): React.ReactNode => {
+    const active = session.id === sessionId;
+    const isWaiting = waiting.has(session.id);
+    const isLive = !isWaiting && live.has(session.id);
+    const renaming = renamingId === session.id;
+    const children = childrenByParent.get(session.id) ?? [];
+    const hasChildren = children.length > 0;
+    const expanded = expandedLeads.has(session.id);
+    return (
+      <SidebarMenuSubItem key={session.id}>
+        {renaming ? (
+          /* Rename in the rail: the generated titles are all
+             `project - date`, so without this a user cannot tell two
+             sessions apart or find one again. */
+          <div className="flex items-center gap-1 px-1 py-0.5">
+            <input
+              autoFocus
+              className="h-7 min-w-0 flex-1 rounded border bg-transparent px-2 text-xs outline-none focus-visible:ring-1"
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onClick={(e) => e.stopPropagation()}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void commitRename(session.id);
+                if (e.key === "Escape") setRenamingId(null);
+              }}
+            />
+            <button
+              aria-label="Save title"
+              className="rounded p-1 text-muted-foreground hover:text-foreground"
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                void commitRename(session.id);
+              }}
+            >
+              <RiCheckLine size={14} />
+            </button>
+          </div>
+        ) : (
+          <div className="flex items-center" style={{ paddingLeft: depth * 4 }}>
+            {hasChildren ? (
+              <button
+                aria-expanded={expanded}
+                aria-label={expanded ? "Collapse sessions" : "Expand sessions"}
+                className="shrink-0 rounded p-0.5 text-muted-foreground hover:text-foreground"
+                type="button"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  toggleLead(session.id);
+                }}
+              >
+                <ChevronDown
+                  className={`size-3 transition-transform ${expanded ? "" : "-rotate-90"}`}
+                />
+              </button>
+            ) : (
+              <span aria-hidden="true" className="size-3 shrink-0" />
+            )}
+            <SidebarMenuButton
+              className="min-w-0 flex-1"
+              isActive={active}
+              tooltip={`${rowLabel(session)}\n${session.id}${isWaiting ? "\nWaiting on you" : isLive ? "\nRunning now" : "\nReady"}`}
+              onClick={() => onOpen(session.id)}
+            >
+              {/* Live marker: waiting (needs the user) beats working
+                  beats resting. */}
+              <span
+                aria-label={
+                  isWaiting
+                    ? "Waiting on you"
+                    : isLive
+                      ? "Running now"
+                      : "Ready"
+                }
+                className={`size-1.5 shrink-0 rounded-full ${isWaiting ? "bg-warning" : isLive ? "bg-success" : "bg-muted-foreground/40"}`}
+                role="status"
+              />
+              <span className="min-w-0 flex-1 truncate text-left">
+                {rowLabel(session)}
+              </span>
+              <span className="shrink-0 text-[10px] text-muted-foreground">
+                {ago(session.updated_at)}
+              </span>
+            </SidebarMenuButton>
+          </div>
+        )}
+        <SidebarMenuAction
+          showOnHover
+          className="group-hover/menu-sub-item:opacity-100"
+          onClick={(e: React.MouseEvent) => {
+            e.stopPropagation();
+            setDraft(rowLabel(session));
+            setRenamingId(session.id);
+          }}
+        >
+          <RiEditLine size={12} />
+          <span className="sr-only">Rename session</span>
+        </SidebarMenuAction>
+        <SidebarMenuAction
+          showOnHover
+          className="right-7 group-hover/menu-sub-item:opacity-100 hover:text-destructive"
+          onClick={(e: React.MouseEvent) => {
+            e.stopPropagation();
+            void deleteSession(session.id);
+          }}
+        >
+          <RiDeleteBinLine size={12} />
+          <span className="sr-only">Delete session</span>
+        </SidebarMenuAction>
+        {hasChildren && expanded && (
+          <SidebarMenuSub className="mx-1.5">
+            {children.map((child) => renderSessionRow(child, depth + 1))}
+          </SidebarMenuSub>
+        )}
+      </SidebarMenuSubItem>
+    );
+  };
+
   return (
     <div className="relative h-full min-h-0">
-      <Sidebar className="h-full border-r" collapsible="icon">
+      {/* No height utility here: the primitive's fixed container sizes
+          itself below the 44px navbar (top-11 + h-[calc(100vh-44px)]),
+          and an h-full merged after it would win the conflict and push
+          the footer 44px past the bottom of the window. */}
+      <Sidebar className="border-r" collapsible="icon">
         <SidebarHeader>
           <div className="flex items-center justify-between gap-1 px-2 py-1.5">
-            <span className="text-sm font-semibold">Sessions</span>
+            {/* Text does not fit a rail collapsed to icons: hiding the
+                label and the new-chat button (instead of letting them
+                shrink) is what keeps the header at the trigger's own
+                width when collapsed. */}
+            <span className="text-sm font-semibold group-data-[collapsible=icon]:hidden">
+              Sessions
+            </span>
             <SidebarTrigger className="ml-auto" />
             <button
               aria-label="New chat"
-              className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+              className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground group-data-[collapsible=icon]:hidden"
               title="New chat"
               type="button"
               onClick={onNew}
@@ -274,6 +478,7 @@ export default function SessionSidebar({
             </button>
           </div>
           <SidebarInput
+            className="group-data-[collapsible=icon]:hidden"
             placeholder="Search sessions"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
@@ -288,83 +493,7 @@ export default function SessionSidebar({
               </SidebarGroupLabel>
               <SidebarGroupContent>
                 <SidebarMenuSub>
-                  {sessions.map((session) => {
-                    const active = session.id === sessionId;
-                    const isWaiting = waiting.has(session.id);
-                    const isLive = !isWaiting && live.has(session.id);
-                    const renaming = renamingId === session.id;
-                    return (
-                      <SidebarMenuSubItem key={session.id}>
-                        {renaming ? (
-                          /* Rename in the rail: the generated titles are all
-                         `project - date`, so without this a user cannot
-                         tell two sessions apart or find one again. */
-                          <div className="flex items-center gap-1 px-1 py-0.5">
-                            <input
-                              autoFocus
-                              className="h-7 min-w-0 flex-1 rounded border bg-transparent px-2 text-xs outline-none focus-visible:ring-1"
-                              value={draft}
-                              onChange={(e) => setDraft(e.target.value)}
-                              onClick={(e) => e.stopPropagation()}
-                              onKeyDown={(e) => {
-                                if (e.key === "Enter")
-                                  void commitRename(session.id);
-                                if (e.key === "Escape") setRenamingId(null);
-                              }}
-                            />
-                            <button
-                              aria-label="Save title"
-                              className="rounded p-1 text-muted-foreground hover:text-foreground"
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void commitRename(session.id);
-                              }}
-                            >
-                              <RiCheckLine size={14} />
-                            </button>
-                          </div>
-                        ) : (
-                          <SidebarMenuButton
-                            isActive={active}
-                            tooltip={`${rowLabel(session)}\n${session.id}${isWaiting ? "\nWaiting on you" : isLive ? "\nRunning now" : "\nReady"}`}
-                            onClick={() => onOpen(session.id)}
-                          >
-                            {/* Live marker: waiting (needs the user) beats
-                            working beats resting. */}
-                            <span
-                              aria-label={
-                                isWaiting
-                                  ? "Waiting on you"
-                                  : isLive
-                                    ? "Running now"
-                                    : "Ready"
-                              }
-                              className={`size-1.5 shrink-0 rounded-full ${isWaiting ? "bg-warning" : isLive ? "bg-success" : "bg-muted-foreground/40"}`}
-                              role="status"
-                            />
-                            <span className="min-w-0 flex-1 truncate text-left">
-                              {rowLabel(session)}
-                            </span>
-                            <span className="shrink-0 text-[10px] text-muted-foreground">
-                              {ago(session.updated_at)}
-                            </span>
-                          </SidebarMenuButton>
-                        )}
-                        <SidebarMenuAction
-                          showOnHover
-                          onClick={(e: React.MouseEvent) => {
-                            e.stopPropagation();
-                            setDraft(rowLabel(session));
-                            setRenamingId(session.id);
-                          }}
-                        >
-                          <RiEditLine size={12} />
-                          <span className="sr-only">Rename session</span>
-                        </SidebarMenuAction>
-                      </SidebarMenuSubItem>
-                    );
-                  })}
+                  {roots.map((session) => renderSessionRow(session, 0))}
                   <SidebarSeparator />
                   {/* The runs this session started, nested under it: each
                   one opens the peer's OWN session, which is the whole
@@ -417,26 +546,38 @@ export default function SessionSidebar({
         </SidebarContent>
 
         <SidebarSeparator />
-        <SidebarFooter>
-          {/* Rendered ALWAYS, with its own trigger. Gating it behind a
-            second toggle made the rail's button open an empty panel: the
-            drawer's own Settings button was the real one, two clicks
-            away, which is exactly what "does nothing" looked like. */}
+        <SidebarFooter className="shrink-0">
+          {/* The agent/model drawer IS the settings surface; the separate
+              "Agent & model" menu item was a duplicate. Plugins lives here
+              from the header so the top bar only carries quick switches.
+              Nothing here hides when the rail collapses to icons: the
+              drawer trigger becomes an icon button and the menu buttons
+              shrink to icons with tooltips, so every item stays reachable
+              in both states (hiding the whole footer is what made Plugins
+              unfindable). */}
           {settings}
           <SidebarMenu>
             <SidebarMenuItem>
-              <SidebarMenuButton tooltip="Agent & model settings">
-                <RiSettings3Line size={14} />
-                <span>Agent & model</span>
-              </SidebarMenuButton>
-            </SidebarMenuItem>
-            <SidebarMenuItem>
               <SidebarMenuButton
                 isDisabled={!sessionId}
+                tooltip="This session"
                 onClick={() => onOpen(sessionId ?? "")}
               >
                 <RiUserLine size={14} />
                 <span>This session</span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+            <SidebarMenuItem>
+              <SidebarMenuButton
+                aria-label={showCatalog ? "Hide plugins" : "Show plugins"}
+                tooltip="Plugins"
+                onPress={() => {
+                  setShowCatalog((prev) => !prev);
+                  setSideSurfaceId(null);
+                }}
+              >
+                <RiApps2Line size={14} />
+                <span>Plugins</span>
               </SidebarMenuButton>
             </SidebarMenuItem>
           </SidebarMenu>

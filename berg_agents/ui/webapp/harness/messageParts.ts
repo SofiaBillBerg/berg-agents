@@ -313,7 +313,12 @@ export function readMessageParts(msg: UIMessage): MessageParts {
         }
       }
       let output: string | undefined;
-      const raw = (p as { output?: unknown }).output;
+      // A failed call carries its error as `errorText`, not `output`
+      // (the AI SDK's output-error shape): reading only `output` left
+      // every failure a title with no detail to open.
+      const raw =
+        (p as { output?: unknown }).output ??
+        (p as { errorText?: unknown }).errorText;
       if (raw !== undefined && raw !== null) {
         try {
           output = typeof raw === "string" ? raw : JSON.stringify(raw, null, 2);

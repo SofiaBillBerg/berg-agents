@@ -37,6 +37,7 @@ import {
   DrawerHeader,
   DrawerTitle,
   DrawerTrigger} from "@/components/ui/drawer";
+import { useSidebar } from "@/components/ui/sidebar.tsx";
 import {
   Select,
   SelectEmpty,
@@ -319,6 +320,11 @@ export function AgentSettingsDrawer({ sessionId }: AgentSettingsDrawerProps) {
     setDiscoverable,
     save} = useAgentSettings(sessionId);
   const [open, setOpen] = React.useState(false);
+  // This drawer lives in the sidebar footer, so its trigger follows the
+  // rail: a labelled button expanded, an icon button collapsed to the
+  // rail's icon width. Hiding it when collapsed hid settings entirely.
+  const { state: sidebarState } = useSidebar();
+  const iconOnly = sidebarState === "collapsed";
   const rows = draft.rows;
   // The panel's width, draggable from its left edge. Read once on mount
   // rather than on every open: a width chosen last week is still the one
@@ -372,14 +378,24 @@ export function AgentSettingsDrawer({ sessionId }: AgentSettingsDrawerProps) {
     >
       <DrawerTrigger
         render={
-          <Button
-            aria-label="Agent and model settings"
-            className="border border-primary text-primary hover:bg-primary/10"
-            size="sm"
-          >
-            <RiSettings3Line aria-hidden="true" className="size-3.5" />
-            Settings
-          </Button>
+          iconOnly ? (
+            <Button
+              aria-label="Agent and model settings"
+              size="icon-sm"
+              variant="ghost"
+            >
+              <RiSettings3Line aria-hidden="true" className="size-4" />
+            </Button>
+          ) : (
+            <Button
+              aria-label="Agent and model settings"
+              className="border border-primary text-primary hover:bg-primary/10"
+              size="sm"
+            >
+              <RiSettings3Line aria-hidden="true" className="size-3.5" />
+              Settings
+            </Button>
+          )
         }
       />
       <DrawerContent
