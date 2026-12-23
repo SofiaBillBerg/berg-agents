@@ -28,7 +28,7 @@ import type React from "react";
 
 /** Props the host passes to any surface component. */
 export interface SurfaceProps {
-  /** Side-panel (docked) or canvas (wide) presentation. */
+  /** Side-panel (dragged width) or canvas (wide) presentation. */
   view: "panel" | "canvas";
   /** Bump to force a refetch (e.g. after an agent tool call). */
   refreshKey: number;
@@ -38,7 +38,13 @@ export interface SurfaceProps {
   onToggleView?: () => void;
   /** Report a headline count for the host tool-bar badge. */
   onCount?: (n: number) => void;
-  /** Layout classes from the host (e.g. width). */
+  /**
+   * True when the surface fills the drawer the host mounted for it: the
+   * surface should be a full-height column with its own header and
+   * scroll body rather than a bordered card floating in a flex row.
+   */
+  drawer?: boolean;
+  /** Layout classes from the host. */
   className?: string;
   /** Inline style from the host. */
   style?: React.CSSProperties;

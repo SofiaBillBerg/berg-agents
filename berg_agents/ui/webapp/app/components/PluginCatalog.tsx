@@ -56,10 +56,11 @@ const SECTION_TITLE: Record<string, string> = {
 /**
  * The plugin catalogue: what is loaded, and the switch for each one.
  *
- * A dialog rather than a side panel - enabling a plugin is a quick trip
- * that should not take the transcript's width away. Non-modal so the
- * chat stays visible and clickable behind it; the body scrolls inside
- * a bounded height because the list can be long.
+ * A centred dialog rather than a side panel - enabling a plugin is a
+ * quick trip that should not take the transcript's width away. It is
+ * dismissable by pressing elsewhere, pressing Escape, or using its own
+ * close button; the body scrolls inside a bounded height because the
+ * list can be long.
  */
 export function PluginCatalog({ open, onOpenChange }: PluginCatalogProps) {
   const {
@@ -103,10 +104,6 @@ export function PluginCatalog({ open, onOpenChange }: PluginCatalogProps) {
       aria-label="Plugins"
       className="max-h-[80vh] max-w-2xl grid-rows-[auto_minmax(0,1fr)] overflow-hidden"
       isOpen={open}
-      // Non-modal: no backdrop blur and no aria-hidden on the page, so
-      // the transcript stays readable behind the catalogue. This is a
-      // look-at-a-list dialog, not a decision that must be answered.
-      trapFocus={false}
       onOpenChange={onOpenChange}
     >
       <DialogHeader className="flex flex-row items-center gap-2">

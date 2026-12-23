@@ -51,28 +51,16 @@ import {
 import { API_BASE } from "@/envConfig";
 import { useLiveSessions } from "@/harness";
 import {
+  SESSIONS_KEY,
+  fetchSessions,
+  sessionRowLabel as rowLabel,
+  type SessionListItem} from "@/app/hooks/useSessionParent";
+import {
   Collapsible,
   CollapsibleTrigger} from "@/components/ui/collapsible.tsx";
 
-/** One session as the server reports it. */
-interface ServerSession {
-  id: string;
-  title: string;
-  subtitle: string;
-  updated_at: string;
-  model: string | null;
-  agent?: string | null;
-  /** The session that spawned this one; empty for a root session. */
-  parent?: string | null;
-}
-
-const SESSIONS_KEY = `${API_BASE}/api/sessions?limit=60`;
-
-const fetchSessions = async (url: string) => {
-  const resp = await fetch(url);
-  if (!resp.ok) throw new Error(`sessions: HTTP ${resp.status}`);
-  return (await resp.json()).sessions as ServerSession[];
-};
+/** One session as the server reports it (the shared list item shape). */
+type ServerSession = SessionListItem;
 
 /** Revalidate on focus and on any live-set change; no fixed timer —
  * a session that starts working announces it over the shared
@@ -80,22 +68,8 @@ const fetchSessions = async (url: string) => {
 const CATALOG_SWR_OPTIONS = {
   revalidateOnFocus: true} as const;
 
-/**
- * What a row shows: the session's own title once it has been renamed, and
- * the first user message until then.
- *
- * The two fields hold different things - `title` starts as the generated
- * `project - date` and `subtitle` is the first user message - so showing
- * the subtitle over the title made a rename in the history page invisible
- * here. A renamed title is the user's own words and wins.
- *
- * @param session - The session to label.
- * @returns The label for its row.
- */
-function rowLabel(session: ServerSession): string {
-  const generated = /^[\w.-]+ · \d{4}-\d{2}-\d{2}$/.test(session.title);
-  return generated ? session.subtitle || session.title : session.title;
-}
+/* The row label is sessionRowLabel from the shared session-list hook,
+ * imported as rowLabel below. */
 
 /**
  * How long ago a session moved, in words a list can show.
@@ -291,9 +265,10 @@ export default function SessionSidebar({
   // field and carry "peer of <parent id>" as their subtitle instead, so
   // that spelling is read as a fallback. Fold the flat list into roots
   // and their children so a lead's sessions sit under it, not beside it.
-  const { roots, childrenByParent } = React.useMemo(() => {
+  const { roots, childrenByParent, parentByChild } = React.useMemo(() => {
     const byId = new Map(sessions.map((session) => [session.id, session]));
     const childrenByParent = new Map<string, ServerSession[]>();
+    const parentByChild = new Map<string, string>();
     const childIds = new Set<string>();
     for (const session of sessions) {
       const legacy = /^peer of (\S+)/.exec(session.subtitle ?? "");
@@ -302,10 +277,11 @@ export default function SessionSidebar({
       const list = childrenByParent.get(parent) ?? [];
       list.push(session);
       childrenByParent.set(parent, list);
+      parentByChild.set(session.id, parent);
       childIds.add(session.id);
     }
     const roots = sessions.filter((session) => !childIds.has(session.id));
-    return { roots, childrenByParent };
+    return { roots, childrenByParent, parentByChild };
   }, [sessions]);
 
   // Which lead rows are expanded. Collapsed by default: the member
@@ -321,6 +297,56 @@ export default function SessionSidebar({
       return next;
     });
   }, []);
+
+  // Follow the open session: when the selection changes to a session that
+  // sits in a tree, expand that tree (its lead chain, and itself when it
+  // has children) so the active row is visible inside a 60-session list
+  // instead of hidden under collapsed chevrons. Applied during render
+  // (React's "adjust state when a prop changes" pattern) rather than in an
+  // effect, so the list is expanded by the same paint the selection lands.
+  // The key includes the parentage maps' size, so a session opened before
+  // its tree data loaded still expands once the data arrives. Only on
+  // change: a tree the reader collapses by hand while staying put stays
+  // collapsed.
+  const followKey = sessionId
+    ? `${sessionId}|${parentByChild.size}|${(childrenByParent.get(sessionId) ?? []).length}`
+    : null;
+  const [appliedFollowKey, setAppliedFollowKey] = React.useState<string | null>(
+    null,
+  );
+  if (sessionId !== null && followKey !== appliedFollowKey) {
+    setAppliedFollowKey(followKey);
+    const toExpand = new Set<string>();
+    let cursor: string | undefined = parentByChild.get(sessionId);
+    const seen = new Set<string>();
+    while (cursor && !seen.has(cursor)) {
+      seen.add(cursor);
+      toExpand.add(cursor);
+      cursor = parentByChild.get(cursor);
+    }
+    if ((childrenByParent.get(sessionId) ?? []).length > 0) {
+      toExpand.add(sessionId);
+    }
+    if (toExpand.size > 0) {
+      setExpandedLeads((previous) => {
+        const next = new Set(previous);
+        for (const id of toExpand) next.add(id);
+        return next;
+      });
+    }
+  }
+
+  // Scroll the active row into view once its tree is expanded and the
+  // rows have rendered, so opening a nested session lands the reader on
+  // that row rather than the top of the list.
+  const rowRefs = React.useRef(new Map<string, HTMLElement | null>());
+  React.useEffect(() => {
+    if (!sessionId) return;
+    const frame = requestAnimationFrame(() => {
+      rowRefs.current.get(sessionId)?.scrollIntoView({ block: "nearest" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [sessionId, expandedLeads, sessions]);
 
   /** One session row, with the sessions it spawned nested beneath it.
    *
@@ -340,8 +366,30 @@ export default function SessionSidebar({
     const children = childrenByParent.get(session.id) ?? [];
     const hasChildren = children.length > 0;
     const expanded = expandedLeads.has(session.id);
+    // This row's lead chain contains the open session: the row itself is
+    // not active, but its tree is the one being worked in, so it carries
+    // a quiet highlight beside the active row's own.
+    const descendantActive =
+      !active &&
+      sessionId !== null &&
+      (() => {
+        let cursor: string | undefined = parentByChild.get(sessionId);
+        const seen = new Set<string>();
+        while (cursor && !seen.has(cursor)) {
+          if (cursor === session.id) return true;
+          seen.add(cursor);
+          cursor = parentByChild.get(cursor);
+        }
+        return false;
+      })();
     return (
-      <SidebarMenuSubItem key={session.id}>
+      <SidebarMenuSubItem
+        key={session.id}
+        ref={(el: HTMLLIElement | null) => {
+          if (el) rowRefs.current.set(session.id, el);
+          else rowRefs.current.delete(session.id);
+        }}
+      >
         {renaming ? (
           /* Rename in the rail: the generated titles are all
              `project - date`, so without this a user cannot tell two
@@ -391,7 +439,7 @@ export default function SessionSidebar({
               <span aria-hidden="true" className="size-3 shrink-0" />
             )}
             <SidebarMenuButton
-              className="min-w-0 flex-1"
+              className={`min-w-0 flex-1 ${descendantActive ? "bg-sidebar-accent/70 text-sidebar-foreground" : ""}`}
               isActive={active}
               tooltip={`${rowLabel(session)}\n${session.id}${isWaiting ? "\nWaiting on you" : isLive ? "\nRunning now" : "\nReady"}`}
               onClick={() => onOpen(session.id)}

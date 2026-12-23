@@ -45,9 +45,11 @@ import ContextGauge from "./components/ContextGauge.tsx";
 import ApprovalItem from "./components/ApprovalItem";
 import ThemeToggle from "./components/ThemeToggle.tsx";
 import AgentSettingsDrawer from "./components/AgentSettingsDrawer.tsx";
+import SurfaceDrawer from "./components/SurfaceDrawer.tsx";
 import SessionSidebar from "./components/SessionSidebar.tsx";
 import DetailsPanel from "./components/DetailsPanel.tsx";
 import { changedFilesFromMessages } from "./components/toolOutput.ts";
+import { useSessionParent } from "./hooks/useSessionParent";
 import ModelSelector from "./components/ModelSelector.tsx";
 import ChatTranscript, {
   CHAT_SCROLL_ID} from "./components/ChatTranscript.tsx";
@@ -267,10 +269,6 @@ function ChatContent() {
     setShowCatalog,
     surfaceView,
     setSurfaceView,
-    sideWidth,
-    setSideWidth,
-    sideDragging,
-    startSideDrag,
     surfaces,
     activeSurface,
     surfaceRefreshKey,
@@ -444,6 +442,11 @@ function ChatContent() {
             pulse: true}
         : { label: "Ready", color: "var(--berg-muted)", pulse: false };
 
+  // The lead that spawned this (peer) session, for the back-link beside
+  // the session title - reaching the lead otherwise means hunting it in
+  // the session list.
+  const lead = useSessionParent(sessionId);
+
   // Files this conversation's landed writes changed, for the Details
   // panel's list. Derived from the rendered messages (see toolOutput).
   const changedFiles = React.useMemo(
@@ -547,16 +550,12 @@ function ChatContent() {
           />
           <SidebarInset className="flex min-h-0 min-w-0 flex-1 flex-col">
             <div className="app-container p-4 w-full max-w-[95vw] mx-auto">
-              {/* Single chrome row: title + sessions + nav + provider + export.
+              {/* Single chrome row: session identity + nav + switches.
             One row only, nothing shrinkable, so the transcript keeps
-            every spare pixel. */}
+            every spare pixel. The app's name lives in the navbar brand;
+            repeating it here as a heading only took the session title's
+            width. */}
               <div className="mb-1 flex items-center gap-1 flex-wrap shrink-0">
-                <h1
-                  className="m-0 whitespace-nowrap text-base font-bold bg-linear-to-r from-[#7d029c] via-[#3b528b] to-[#21908c] bg-clip-text text-transparent"
-                  title="The agent that learns with you."
-                >
-                  Berg Agents Chat
-                </h1>
                 {sessionId ? (
                   <TooltipTrigger>
                     <span
@@ -588,6 +587,21 @@ function ChatContent() {
                     {sessionTitle}
                   </span>
                 ) : null}
+                {lead && (
+                  <TooltipTrigger>
+                    <Button
+                      aria-label="Back to lead session"
+                      size="xs"
+                      variant="ghost"
+                      onPress={() => void openSession(lead.id)}
+                    >
+                      ↑ Lead
+                    </Button>
+                    <Tooltip placement="bottom">
+                      Back to lead session: {lead.title}
+                    </Tooltip>
+                  </TooltipTrigger>
+                )}
                 {/* Status lives inline in the title row so the transcript
               keeps the pixels (was its own row before). */}
                 <span
@@ -914,109 +928,13 @@ function ChatContent() {
                 onDismiss={dismissFailureNotice}
                 onRetry={retryLast}
               />
-              {/* Chat transcript + side surface side by side when open:
-            a panel berg ships itself or a plugin's own component (narrow
-            side-panel by default, wide canvas on toggle), or the host's
-            plugin catalog. The transcript keeps its own flex column so
-            heights match. */}
-              {sideSurfaceId !== null || showCatalog ? (
-                <div className="mb-2 flex min-h-0 flex-1 gap-0">
-                  <div className="flex min-w-0 flex-1 flex-col">
-                    <ChatTranscript
-                      hitlRequest={undefined}
-                      isAnimating={isStreaming}
-                      isExecuting={isStreaming}
-                      sessionId={sessionId ?? undefined}
-                      toolResults={toolResults}
-                      transcript={transcriptWithAnswers}
-                      workingHistory={workingHistory}
-                      onAnswerApproval={respondToApproval}
-                    />
-                  </div>
-                  {/*
-              Drag divider. role=separator + keyboard support so it is
-              reachable without a mouse; aria-valuenow reports the width.
-            */}
-                  <div
-                    aria-orientation="vertical"
-                    aria-valuemax={Math.max(320, 1200)}
-                    aria-valuemin={280}
-                    aria-valuenow={sideWidth}
-                    className={`w-1 shrink-0 cursor-col-resize rounded bg-border transition-colors hover:bg-primary ${
-                      sideDragging ? "bg-primary" : ""
-                    }`}
-                    role="separator"
-                    tabIndex={0}
-                    onKeyDown={(e) => {
-                      if (e.key === "ArrowLeft")
-                        setSideWidth((w) =>
-                          Math.min(
-                            Math.max(320, window.innerWidth - 420),
-                            w + 24,
-                          ),
-                        );
-                      if (e.key === "ArrowRight")
-                        setSideWidth((w) => Math.max(280, w - 24));
-                    }}
-                    onPointerDown={startSideDrag}
-                  />
-                  {sideSurfaceId && activeSurface ? (
-                    NativeSurface ? (
-                      <NativeSurface
-                        key={activeSurface.id}
-                        className={
-                          surfaceView === "canvas" ? "flex-1" : "shrink-0"
-                        }
-                        refreshKey={surfaceRefreshKey}
-                        style={
-                          surfaceView === "canvas"
-                            ? undefined
-                            : { width: sideWidth }
-                        }
-                        view={surfaceView}
-                        onClose={() => setSideSurfaceId(null)}
-                        onCount={setSurfaceCount}
-                        onToggleView={() =>
-                          setSurfaceView((v) =>
-                            v === "panel" ? "canvas" : "panel",
-                          )
-                        }
-                      />
-                    ) : (
-                      <PluginUISurface
-                        key={activeSurface.id}
-                        className={
-                          surfaceView === "canvas" ? "flex-1" : "shrink-0"
-                        }
-                        pluginId={activeSurface.id}
-                        refreshKey={surfaceRefreshKey}
-                        style={
-                          surfaceView === "canvas"
-                            ? undefined
-                            : { width: sideWidth }
-                        }
-                        ui={activeSurface.ui}
-                        view={surfaceView}
-                        onClose={() => setSideSurfaceId(null)}
-                        onCount={setSurfaceCount}
-                        onToggleView={() =>
-                          setSurfaceView((v) =>
-                            v === "panel" ? "canvas" : "panel",
-                          )
-                        }
-                      />
-                    )
-                  ) : (
-                    <PluginCatalog
-                      className="shrink-0"
-                      style={{ width: sideWidth }}
-                      onClose={() => setShowCatalog(false)}
-                    />
-                  )}
-                </div>
-              ) : (
+              {/* Transcript takes the space the side panel leaves; the
+            panel stays open across chats and session switches until the
+            user closes it explicitly. */}
+              <div className="mb-2 flex min-h-0 flex-1 flex-col">
                 <ChatTranscript
                   hitlRequest={undefined}
+                  isAnimating={isStreaming}
                   isExecuting={isStreaming}
                   sessionId={sessionId ?? undefined}
                   toolResults={toolResults}
@@ -1024,31 +942,72 @@ function ChatContent() {
                   workingHistory={workingHistory}
                   onAnswerApproval={respondToApproval}
                 />
-              )}
-              {/* Input bar - always visible at the bottom. shrink-0 so a
-            tall transcript can never squeeze it out of view (the
-            actual cause of the previous "cropped" input). */}
-              <div className="shrink-0 rounded-lg bg-background/95 backdrop-blur">
-                {/* Steering strip sits above the input: these are the messages
-              the agent has not read yet. They move into the transcript the
-              moment the model receives them - never shown in both places. */}
-                <SteeringStrip messages={pendingSteering} />
-                <InputBar
-                  input={input}
-                  inputRef={chatInputRef}
-                  modelSelector={
-                    <ModelSelector sessionId={aiChat.sessionId ?? null} />
-                  }
-                  placeholder="Type a message... (e.g. 'hello' or 'write a Python script')"
-                  setInput={setInput}
-                  streaming={isStreaming}
-                  onKeyDown={onKeyDown}
-                  onSend={handleSendWrapper}
-                  onStop={isStreaming ? stop : undefined}
-                />
+                {/* Input bar - always visible at the bottom. shrink-0
+              so a tall transcript can never squeeze it out of view. */}
+                <div className="shrink-0 rounded-lg bg-background/95 backdrop-blur">
+                  {/* Steering strip sits above the input: these are the
+                messages the agent has not read yet. */}
+                  <SteeringStrip messages={pendingSteering} />
+                  <InputBar
+                    input={input}
+                    inputRef={chatInputRef}
+                    modelSelector={
+                      <ModelSelector sessionId={aiChat.sessionId ?? null} />
+                    }
+                    placeholder="Type a message... (e.g. 'hello' or 'write a Python script')"
+                    setInput={setInput}
+                    streaming={isStreaming}
+                    onKeyDown={onKeyDown}
+                    onSend={handleSendWrapper}
+                    onStop={isStreaming ? stop : undefined}
+                  />
+                </div>
               </div>
+              {/* The plugin catalogue is a quick look-and-toggle list, so
+            it is a non-blurring dialog rather than a surface panel. */}
+              <PluginCatalog
+                open={showCatalog}
+                onOpenChange={(open) => setShowCatalog(open)}
+              />
             </div>
           </SidebarInset>
+          {/* The side panel is a sibling of the chat column, not an
+            overlay: opening it narrows the transcript so both stay
+            usable, and it stays open across chats and session switches
+            until the user closes it explicitly. */}
+          <SurfaceDrawer
+            open={sideSurfaceId !== null && activeSurface !== undefined}
+            view={surfaceView}
+          >
+            {activeSurface &&
+              (NativeSurface ? (
+                <NativeSurface
+                  key={activeSurface.id}
+                  drawer
+                  refreshKey={surfaceRefreshKey}
+                  view={surfaceView}
+                  onClose={() => setSideSurfaceId(null)}
+                  onCount={setSurfaceCount}
+                  onToggleView={() =>
+                    setSurfaceView((v) => (v === "panel" ? "canvas" : "panel"))
+                  }
+                />
+              ) : (
+                <PluginUISurface
+                  key={activeSurface.id}
+                  className="h-full min-h-0 flex-1"
+                  pluginId={activeSurface.id}
+                  refreshKey={surfaceRefreshKey}
+                  ui={activeSurface.ui}
+                  view={surfaceView}
+                  onClose={() => setSideSurfaceId(null)}
+                  onCount={setSurfaceCount}
+                  onToggleView={() =>
+                    setSurfaceView((v) => (v === "panel" ? "canvas" : "panel"))
+                  }
+                />
+              ))}
+          </SurfaceDrawer>
         </div>
       </SidebarProvider>
     </LazyComponentErrorBoundary>

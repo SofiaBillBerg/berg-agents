@@ -19,27 +19,20 @@
  */
 
 /*
- * The side panel that hosts every surface: berg's own Todos and the
- * ones plugins declare.
+ * The right-hand sidebar that hosts every surface: berg's own Todos and
+ * the ones plugins declare.
  *
- * It is a Base-UI drawer anchored to the right, and it is NON-MODAL on
- * purpose (the same posture as the Agents & models settings drawer):
+ * It is a flex sibling of the chat column, not an overlay: opening it
+ * takes width from the transcript, so the user can keep working in the
+ * conversation while the panel stays open. A docked column is also
+ * naturally bounded by the row's height, so its body scrolls inside the
+ * panel instead of spilling past the viewport.
  *
- *   modal="trap-focus"      Tab stays inside the panel while the page
- *                           behind stays scrollable and clickable
- *   disablePointerDismissal an outside press must NOT close it - the
- *                           panel stays open for as long as the user
- *                           wants it, while they chat, switch sessions
- *                           and click around
- *
- * The drawer floats over the right side of the window, so the chat
- * keeps its full width underneath; closing it is an explicit act (its
- * own close button, or the toolbar toggle). It never closes because
- * the user clicked elsewhere, changed session, or pressed Escape.
- *
- * Width is remembered under its own storage key, separate from the
- * settings drawer's, and the chat always keeps a usable column: the
- * panel stops 320px short of the left edge.
+ * It never closes because the user clicked elsewhere, changed session,
+ * or pressed Escape - only its own close button or the toolbar toggle
+ * does that. Width is remembered under its own storage key, separate
+ * from the session rail's, and the chat always keeps a usable column:
+ * the panel stops 320px short of the left edge.
  */
 
 "use client";
@@ -48,10 +41,10 @@ import type { ReactNode } from "react";
 
 import * as React from "react";
 
-import { Drawer, DrawerContent } from "@/components/ui/drawer";
+import { Sidebar } from "@/components/ui/sidebar";
 
 /** Width the panel opens at before the user drags it. */
-const DEFAULT_WIDTH = 420;
+const DEFAULT_WIDTH = 380;
 /** Narrowest the panel may be dragged to - a thin strip is allowed. */
 const MIN_WIDTH = 260;
 /** Pixels of window the transcript always keeps, whatever the drag. */
@@ -79,8 +72,6 @@ function maxWidth(): number {
 export interface SurfaceDrawerProps {
   /** Whether the panel is open. */
   open: boolean;
-  /** Called when the user asks to close it (its own close button/Escape). */
-  onOpenChange: (open: boolean) => void;
   /** Panel (dragged width) vs canvas (85% of the window). */
   view: "panel" | "canvas";
   /** The surface's body. */
@@ -88,16 +79,12 @@ export interface SurfaceDrawerProps {
 }
 
 /**
- * The non-modal right-hand drawer every surface is hosted in.
+ * A right-hand sidebar column hosting the active surface.
  *
  * @param props - Open state, presentation, and the panel body.
- * @returns The drawer.
+ * @returns The panel column, or null when closed.
  */
-export function SurfaceDrawer({
-  open,
-  onOpenChange,
-  view,
-  children}: SurfaceDrawerProps) {
+export function SurfaceDrawer({ open, view, children }: SurfaceDrawerProps) {
   // Read once on mount rather than per open: a width chosen last week is
   // still the one wanted, and reading per-open would fight a drag that
   // is still in flight.
@@ -105,11 +92,13 @@ export function SurfaceDrawer({
   /** Latest width while a drag is in flight, for the pointerup write. */
   const liveWidth = React.useRef(width);
 
+  if (!open) return null;
+
   const windowWidth = typeof window === "undefined" ? 0 : window.innerWidth;
   const effectiveWidth =
     view === "canvas"
       ? Math.min(Math.round(windowWidth * CANVAS_FRACTION), maxWidth())
-      : width;
+      : Math.min(width, maxWidth());
 
   /**
    * Drag the panel's left edge. Dragging LEFT widens it and right
@@ -138,54 +127,48 @@ export function SurfaceDrawer({
     window.addEventListener("pointerup", up);
   };
 
+  // The sidebar primitive reads its width from --sidebar-width on the
+  // element itself, so the inline override keeps the session rail's own
+  // width untouched.
   return (
-    <Drawer
-      // Non-modal, like the settings drawer: keep focus reachable but do
-      // not block the page, and do not close on an outside press - the
-      // panel stays open until the user closes it deliberately.
-      disablePointerDismissal
-      modal={false}
-      open={open}
-      swipeDirection="right"
-      onOpenChange={onOpenChange}
+    <Sidebar
+      className="relative min-h-0 shrink-0 overflow-hidden border-l border-border"
+      collapsible="none"
+      side="right"
+      style={
+        {
+          "--sidebar-width": `${effectiveWidth}px`} as React.CSSProperties
+      }
     >
-      <DrawerContent
-        className="w-[var(--drawer-content-width)]"
-        style={
-          {
-            // The primitive sizes the popup from this variable; the
-            // panel is draggable only because we set it here.
-            "--drawer-content-width": `${effectiveWidth}px`} as React.CSSProperties
-        }
-      >
-        {/* The handle on the panel's free (left) edge. Keyboard
-            reachable as a separator so the width is changeable without
-            a mouse. */}
-        <div
-          aria-label="Resize side panel"
-          aria-orientation="vertical"
-          aria-valuemax={maxWidth()}
-          aria-valuemin={MIN_WIDTH}
-          aria-valuenow={effectiveWidth}
-          className="absolute inset-y-0 left-0 z-10 w-1.5 cursor-col-resize bg-border/40 opacity-0 transition-opacity hover:opacity-100 focus-visible:opacity-100"
-          role="separator"
-          tabIndex={0}
-          title="Drag to resize"
-          onKeyDown={(e) => {
-            if (e.key === "ArrowLeft") {
-              liveWidth.current = Math.min(maxWidth(), effectiveWidth + 24);
-              setWidth(liveWidth.current);
-            }
-            if (e.key === "ArrowRight") {
-              liveWidth.current = Math.max(MIN_WIDTH, effectiveWidth - 24);
-              setWidth(liveWidth.current);
-            }
-          }}
-          onPointerDown={onResizePointerDown}
-        />
-        <div className="flex min-h-0 flex-1 flex-col">{children}</div>
-      </DrawerContent>
-    </Drawer>
+      {/* The handle on the panel's free (left) edge. Keyboard
+          reachable as a separator so the width is changeable without
+          a mouse. */}
+      <div
+        aria-label="Resize side panel"
+        aria-orientation="vertical"
+        aria-valuemax={maxWidth()}
+        aria-valuemin={MIN_WIDTH}
+        aria-valuenow={effectiveWidth}
+        className="absolute inset-y-0 left-0 z-10 w-1.5 cursor-col-resize bg-border/40 opacity-0 transition-opacity hover:opacity-100 focus-visible:opacity-100"
+        role="separator"
+        tabIndex={0}
+        title="Drag to resize"
+        onKeyDown={(e) => {
+          if (e.key === "ArrowLeft") {
+            liveWidth.current = Math.min(maxWidth(), effectiveWidth + 24);
+            setWidth(liveWidth.current);
+          }
+          if (e.key === "ArrowRight") {
+            liveWidth.current = Math.max(MIN_WIDTH, effectiveWidth - 24);
+            setWidth(liveWidth.current);
+          }
+        }}
+        onPointerDown={onResizePointerDown}
+      />
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        {children}
+      </div>
+    </Sidebar>
   );
 }
 

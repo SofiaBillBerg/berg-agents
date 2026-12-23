@@ -32,12 +32,7 @@
 import type { ChatMessage } from "@/harness";
 import type { NativeSurface, PluginInfo } from "@/lib/backendCatalog";
 
-import React, {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState} from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import useSWR from "swr";
 
 import {
@@ -73,14 +68,6 @@ export interface SurfaceMachine {
   /** Panel (narrow) vs canvas (wide) presentation. */
   surfaceView: "panel" | "canvas";
   setSurfaceView: React.Dispatch<React.SetStateAction<"panel" | "canvas">>;
-  /** Width (px) of the docked side surface. */
-  sideWidth: number;
-  /** The surface's width setter (the close path resets it). */
-  setSideWidth: React.Dispatch<React.SetStateAction<number>>;
-  /** True while the divider is being dragged (drives the cursor). */
-  sideDragging: boolean;
-  /** Begin a divider drag (pointer capture). */
-  startSideDrag: (e: React.PointerEvent) => void;
   /** Every surface the backend declared. */
   surfaces: SurfaceEntry[];
   /** The open surface's entry, when one is open. */
@@ -106,7 +93,7 @@ function nativeEntry(surface: NativeSurface): SurfaceEntry {
  * Own the side-surface machine.
  *
  * @param deps - The live transcript.
- * @returns The machine's state and its drag/refresh actions.
+ * @returns The machine's state and its refresh actions.
  */
 export function useSurfaces(deps: UseSurfacesDeps): SurfaceMachine {
   /*eslint @typescript-eslint/no-unused-vars: "off"*/
@@ -115,14 +102,6 @@ export function useSurfaces(deps: UseSurfacesDeps): SurfaceMachine {
   const [sideSurfaceId, setSideSurfaceId] = useState<string | null>(null);
   const [showCatalog, setShowCatalog] = useState(false);
   const [surfaceView, setSurfaceView] = useState<"panel" | "canvas">("panel");
-  /**
-   * Width (px) of the docked side surface. Draggable via the handle
-   * between the transcript and the surface — the fixed 340px clipped
-   * the MCP/skill descriptions so toggles were unreadable.
-   */
-  const [sideWidth, setSideWidth] = useState(340);
-  /** True while the divider is being dragged (drives the cursor). */
-  const [sideDragging, setSideDragging] = useState(false);
   /** Bump to force the open surface to refetch after agent calls. */
   const [surfaceRefreshKey, setSurfaceRefreshKey] = useState(0);
   /** Headline count reported by the open surface (badge). */
@@ -209,43 +188,6 @@ export function useSurfaces(deps: UseSurfacesDeps): SurfaceMachine {
     setSurfaceRefreshKey((k) => k + 1);
   }, [sideSurfaceId, surfaceActivity]);
 
-  // -------------------------------------------------------------------------
-  // Side-surface resize: pointer-capture divider between the transcript
-  // and the docked surface. Width is clamped so the transcript always
-  // keeps a usable column, and reset when the surface closes.
-  // -------------------------------------------------------------------------
-  const sideDragStart = useRef<{ x: number; w: number } | null>(null);
-
-  const onSideDragMove = useCallback((e: PointerEvent) => {
-    const start = sideDragStart.current;
-    if (!start) return;
-    // Dragging left grows the surface (it sits to the right of the
-    // divider), so the delta is inverted.
-    const next = start.w - (e.clientX - start.x);
-    const max = Math.max(320, window.innerWidth - 420);
-    setSideWidth(Math.min(max, Math.max(280, next)));
-  }, []);
-
-  const onSideDragEnd = useCallback(() => {
-    sideDragStart.current = null;
-    setSideDragging(false);
-  }, []);
-
-  useEffect(() => {
-    if (!sideDragging) return;
-    window.addEventListener("pointermove", onSideDragMove);
-    window.addEventListener("pointerup", onSideDragEnd);
-    return () => {
-      window.removeEventListener("pointermove", onSideDragMove);
-      window.removeEventListener("pointerup", onSideDragEnd);
-    };
-  }, [sideDragging, onSideDragMove, onSideDragEnd]);
-
-  const startSideDrag = (e: React.PointerEvent) => {
-    sideDragStart.current = { x: e.clientX, w: sideWidth };
-    setSideDragging(true);
-  };
-
   return {
     sideSurfaceId,
     setSideSurfaceId,
@@ -253,10 +195,6 @@ export function useSurfaces(deps: UseSurfacesDeps): SurfaceMachine {
     setShowCatalog,
     surfaceView,
     setSurfaceView,
-    sideWidth,
-    setSideWidth,
-    sideDragging,
-    startSideDrag,
     surfaces,
     activeSurface,
     surfaceRefreshKey,
