@@ -139,6 +139,10 @@ async def _ensure_peer_record(
         workspace=conversation_store.project_name(root),
         subtitle=_peer_subtitle(parent_session),
         agent=resolvable_agent(peer_name),
+        # The durable parent link the sidebar's tree reads. The subtitle
+        # above is replaced by the peer's first message, so it cannot be
+        # the grouping key.
+        parent=parent_session,
     )
 
 

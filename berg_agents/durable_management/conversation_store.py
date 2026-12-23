@@ -209,6 +209,7 @@ def _conversation_state(record: Any) -> dict[str, Any]:
         if isinstance(metadata.get("agent_models"), dict)
         else {},
         "outcome": str(metadata.get("outcome") or ""),
+        "parent": str(metadata.get("parent") or ""),
         "message_count": int(metadata.get("message_count") or 0)}
 
 
@@ -237,6 +238,10 @@ class SessionSummary:
     #: what DIFFERS is stored — an empty value is never written.
     agent_models: dict[str, str] = dataclasses.field(default_factory=dict)
     outcome: str = ""
+    #: The session that spawned this one, when it is a delegated peer's
+    #: own conversation. The sidebar nests a peer under its lead with it;
+    #: an empty value is a root session.
+    parent: str = ""
     #: The record's revision, carried so a save can CAS against it.
     revision: str = ""
 
@@ -314,6 +319,7 @@ def _summary_from_record(record: Any) -> SessionSummary:
         agent=state["agent"],
         agent_models=state["agent_models"],
         outcome=state["outcome"],
+        parent=state["parent"],
         revision=str(record.revision),
     )
 
@@ -1043,6 +1049,7 @@ def _extra_metadata(record: Any) -> dict[str, Any]:
         "agent",
         "agent_models",
         "outcome",
+        "parent",
         "message_count",
         "stop"}
     return {k: v for k, v in record.metadata.items() if k not in owned}
@@ -1065,6 +1072,7 @@ def _metadata_for(
         "agent": summary.agent,
         "agent_models": dict(getattr(summary, "agent_models", {}) or {}),
         "outcome": summary.outcome,
+        "parent": str(getattr(summary, "parent", "") or ""),
         "message_count": message_count})
     return merged
 
@@ -1144,7 +1152,10 @@ def summary_to_dict(summary: Any) -> dict[str, Any]:
         # here — and the settings drawer reads what it saved back from
         # the PATCH answer rather than needing a second GET.
         "agent_models": dict(getattr(summary, "agent_models", {}) or {}),
-        "outcome": summary.outcome}
+        "outcome": summary.outcome,
+        # The sidebar nests a delegated peer under the session that spawned
+        # it; a root session carries an empty value.
+        "parent": str(getattr(summary, "parent", "") or "")}
 
 
 #: Separator between the unique part of a session id and its project suffix.
@@ -1350,6 +1361,7 @@ async def ensure_session(
     subtitle: str = "",
     model: str | None = None,
     agent: str = "",
+    parent: str = "",
 ) -> Any:
     """Fetch a session, creating it (numbered per project) when missing.
 
@@ -1361,6 +1373,9 @@ async def ensure_session(
     :param agent: Agent the session runs under, recorded at creation. Only
         applied when the session is created; a record that exists keeps its
         own (possibly user-chosen) agent.
+    :param parent: The session that spawned this one, when this is a
+        delegated peer's own session. Recorded at creation so the sidebar
+        can nest it under its lead.
     :return: The existing or new :class:`SessionSummary`.
     """
     try:
@@ -1384,6 +1399,7 @@ async def ensure_session(
         model=model or "",
         agent=agent or "",
         outcome="",
+        parent=parent or "",
     )
     # Seeded with no messages: the record exists from here on, and the
     # first completed turn appends its tail to it.
