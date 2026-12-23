@@ -37,6 +37,7 @@ import { RiDownload2Line, RiDownloadLine } from "@remixicon/react";
 
 import { API_BASE } from "@/envConfig";
 import { useLiveSessions } from "@/harness";
+import { useSessionParent } from "@/app/hooks/useSessionParent";
 import { Button } from "@/components/ui/button";
 
 /** One pending call a run is waiting on, as the runs endpoint reports it. */
@@ -123,6 +124,9 @@ export default function DetailsPanel({
     { refreshInterval: active ? 4000 : 0, revalidateOnFocus: true },
   );
   const runs = data?.runs ?? [];
+  // A co-agent's own session names its lead here, with the door back -
+  // otherwise reaching the lead means hunting it in the session list.
+  const lead = useSessionParent(sessionId);
   // Pending writes name their target in their args; surface those paths
   // with the landed ones so both halves of "what changed" are in one list.
   const pendingPaths = runs.flatMap((run) =>
@@ -141,6 +145,22 @@ export default function DetailsPanel({
 
   return (
     <div className="flex max-h-[45vh] flex-col gap-2 overflow-y-auto rounded-md border border-border bg-card p-2.5">
+      {lead && (
+        <div className="flex items-center gap-1.5 text-xs">
+          <span className="shrink-0 text-muted-foreground">Lead session:</span>
+          <span className="min-w-0 flex-1 truncate font-medium">
+            {lead.title}
+          </span>
+          <Button
+            className="ml-auto shrink-0"
+            size="xs"
+            variant="ghost"
+            onPress={() => onOpenSession(lead.id)}
+          >
+            Open lead →
+          </Button>
+        </div>
+      )}
       <div className="flex flex-col gap-1">
         <SectionTitle>Co-agents &amp; subagents</SectionTitle>
         {sessionId === null ? (

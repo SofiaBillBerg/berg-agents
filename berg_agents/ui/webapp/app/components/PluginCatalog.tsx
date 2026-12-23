@@ -15,7 +15,7 @@
  * GNU Affero General Public License for more details.
  *
  * You should have received a copy of the GNU Affero General Public License
- * along with this program.  If not, see <https://gnu.org/licenses/agpl-3.0.html>.
+ * along with this program.  If not, see <https://www.gnu.org/licenses/agpl-3.0.html>.
  */
 "use client";
 
@@ -26,12 +26,7 @@ import useSWR from "swr";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle} from "@/components/ui/card";
+import { Dialog, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { API_BASE } from "@/envConfig";
 import {
   CATALOG_KEYS,
@@ -39,12 +34,10 @@ import {
   fetchPlugins} from "@/lib/backendCatalog";
 
 export interface PluginCatalogProps {
-  /** Close the surface. */
-  onClose?: () => void;
-  /** Extra layout classes from the parent (width). */
-  className?: string;
-  /** Inline style from the host (e.g. draggable width). */
-  style?: React.CSSProperties;
+  /** Whether the dialog is open. */
+  open: boolean;
+  /** Called when it should close (Escape, backdrop click, the X). */
+  onOpenChange: (open: boolean) => void;
 }
 
 function sectionOf(plugin: PluginInfo): string {
@@ -60,10 +53,15 @@ const SECTION_TITLE: Record<string, string> = {
   mcp: "🌐 MCP servers",
   other: "📦 Other"};
 
-export function PluginCatalog({
-  onClose,
-  className,
-  style}: PluginCatalogProps) {
+/**
+ * The plugin catalogue: what is loaded, and the switch for each one.
+ *
+ * A dialog rather than a side panel - enabling a plugin is a quick trip
+ * that should not take the transcript's width away. Non-modal so the
+ * chat stays visible and clickable behind it; the body scrolls inside
+ * a bounded height because the list can be long.
+ */
+export function PluginCatalog({ open, onOpenChange }: PluginCatalogProps) {
   const {
     data: plugins = [],
     error,
@@ -101,16 +99,22 @@ export function PluginCatalog({
     .filter((s) => s.items.length > 0);
 
   return (
-    <Card
-      className={`mb-2 flex min-h-0 flex-col ${className ?? ""}`}
-      style={style}
+    <Dialog
+      aria-label="Plugins"
+      className="max-h-[80vh] max-w-2xl grid-rows-[auto_minmax(0,1fr)] overflow-hidden"
+      isOpen={open}
+      // Non-modal: no backdrop blur and no aria-hidden on the page, so
+      // the transcript stays readable behind the catalogue. This is a
+      // look-at-a-list dialog, not a decision that must be answered.
+      trapFocus={false}
+      onOpenChange={onOpenChange}
     >
-      <CardHeader className="flex flex-row items-center gap-2 space-y-0">
+      <DialogHeader className="flex flex-row items-center gap-2">
         <div className="min-w-0 flex-1">
-          <CardTitle>🔌 Plugins</CardTitle>
-          <CardDescription>
+          <DialogTitle>🔌 Plugins</DialogTitle>
+          <p className="text-xs text-muted-foreground">
             {isLoading ? "Loading…" : `${plugins.length} loaded`}
-          </CardDescription>
+          </p>
         </div>
         <Button
           aria-label="Refresh plugins"
@@ -122,18 +126,9 @@ export function PluginCatalog({
         >
           ↻
         </Button>
-        {onClose && (
-          <Button
-            aria-label="Close plugins"
-            size="sm"
-            variant="secondary"
-            onPress={onClose}
-          >
-            ✕
-          </Button>
-        )}
-      </CardHeader>
-      <CardContent className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2">
+      </DialogHeader>
+
+      <div className="flex min-h-0 flex-col gap-2 overflow-y-auto pr-1">
         {(error || toggleError) && (
           <p className="text-xs text-destructive">
             {error ? error.message : toggleError}
@@ -202,8 +197,8 @@ export function PluginCatalog({
             No plugins loaded — check the backend log.
           </p>
         )}
-      </CardContent>
-    </Card>
+      </div>
+    </Dialog>
   );
 }
 

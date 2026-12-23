@@ -9,12 +9,6 @@ import useSWR from "swr";
 import { apiFetch } from "@/envConfig";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle} from "@/components/ui/card";
 import { FieldLegend, FieldSet } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -257,16 +251,19 @@ export function TodoSurface({
   };
 
   return (
-    <Card
-      className={`mb-2 flex min-h-0 flex-col ${className ?? ""}`}
+    /* In the drawer the surface IS the panel column: full height, its
+       own header, and one scrolling body. As a card it would add a
+       second frame inside the drawer's frame. */
+    <div
+      className={`flex min-h-0 flex-1 flex-col bg-popover ${className ?? ""}`}
       style={style}
     >
-      <CardHeader className="flex flex-row items-center gap-2 space-y-0">
+      <div className="flex shrink-0 flex-row items-center gap-2 border-b border-border px-3 py-2">
         <div className="min-w-0 flex-1">
-          <CardTitle>📋 Shared Todos</CardTitle>
-          <CardDescription>
+          <h2 className="font-heading text-sm font-medium">📋 Shared Todos</h2>
+          <p className="text-xs text-muted-foreground">
             {loading ? "Loading…" : `${openCount} open · ${todos.length} total`}
-          </CardDescription>
+          </p>
         </div>
         {onToggleView && (
           <Button
@@ -298,9 +295,9 @@ export function TodoSurface({
             ✕
           </Button>
         )}
-      </CardHeader>
+      </div>
 
-      <CardContent className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2">
+      <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-3">
         {error && <p className="text-xs text-destructive">{error}</p>}
 
         <div className="flex gap-1">
@@ -589,8 +586,8 @@ export function TodoSurface({
             ＋ Add todo
           </Button>
         </div>
-      </CardContent>
-    </Card>
+      </div>
+    </div>
   );
 }
 
