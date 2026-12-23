@@ -30,12 +30,9 @@ import type { ChatMessage } from "@/harness";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
-  RiAddLine,
   RiArrowDownLine,
   RiArrowUpLine,
-  RiFlashlightLine,
-  RiHistoryLine} from "@remixicon/react";
-import { useRouter } from "next/navigation";
+  RiFlashlightLine} from "@remixicon/react";
 import { Popover } from "react-aria-components";
 
 import {
@@ -47,11 +44,11 @@ import SteeringStrip from "./components/SteeringStrip.tsx";
 import ContextGauge from "./components/ContextGauge.tsx";
 import ApprovalItem from "./components/ApprovalItem";
 import ThemeToggle from "./components/ThemeToggle.tsx";
-import ProviderSelector from "./components/ProviderSelector.tsx";
 import AgentSettingsDrawer from "./components/AgentSettingsDrawer.tsx";
 import SessionSidebar from "./components/SessionSidebar.tsx";
-import AgentPanel from "./components/AgentPanel.tsx";
-import AgentSelector from "./components/AgentSelector.tsx";
+import DetailsPanel from "./components/DetailsPanel.tsx";
+import { changedFilesFromMessages } from "./components/toolOutput.ts";
+import ModelSelector from "./components/ModelSelector.tsx";
 import ChatTranscript, {
   CHAT_SCROLL_ID} from "./components/ChatTranscript.tsx";
 import FailureDialog from "./components/FailureDialog";
@@ -68,7 +65,6 @@ import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar.tsx";
 import {
   Card,
   CardContent,
-  CardDescription,
   CardHeader,
   CardTitle} from "@/components/ui/card.tsx";
 import { Button } from "@/components/ui/button.tsx";
@@ -133,7 +129,6 @@ class LazyComponentErrorBoundary extends React.Component<
  * Main chat UI - receives state from useAISDKChat and renders the interface.
  */
 function ChatContent() {
-  const router = useRouter();
   const aiChat = useAISDKChat();
   /*eslint @typescript-eslint/no-unused-vars: "off"*/
   const {
@@ -253,6 +248,10 @@ function ChatContent() {
   // -------------------------------------------------------------------------
   /** Show/hide the inline Details & Activity panel. */
   const [showDetails, setShowDetails] = useState(false);
+  // Fold every pending HITL request away to read the history first. The
+  // slim bar that replaces them keeps the counts visible, so a parked run
+  // is never mistaken for a finished one; expanding is one click.
+  const [hitlCollapsed, setHitlCollapsed] = useState(false);
   // The chat input's textarea, so a surface that positions itself
   // against the caret - the slash palette - anchors to the field the
   // user is typing in rather than to the top of the page.
@@ -289,14 +288,6 @@ function ChatContent() {
     const el = document.getElementById(CHAT_SCROLL_ID);
     if (!el) return;
     el.scrollTo({ top: where === "top" ? 0 : el.scrollHeight });
-  };
-
-  /** Park the live chat as a resumable session, then start fresh. */
-  const startNewChat = () => {
-    stop();
-    // NOTE: Server session first (numbered title); local clear only
-    // when the backend is unreachable.
-    void newServerChat().catch(() => clearMessages());
   };
 
   /*
@@ -453,6 +444,65 @@ function ChatContent() {
             pulse: true}
         : { label: "Ready", color: "var(--berg-muted)", pulse: false };
 
+  // Files this conversation's landed writes changed, for the Details
+  // panel's list. Derived from the rendered messages (see toolOutput).
+  const changedFiles = React.useMemo(
+    () => changedFilesFromMessages(messages),
+    [messages],
+  );
+
+  // Export the AGENT, not the conversation: the file is built by walking
+  // the agent this session actually turns under, so it carries the card's
+  // capabilities and the live plugin set that a CLI export from a bare
+  // build cannot see. Lives in the Details panel now, not the header row.
+  const exportAgentSpec = async () => {
+    if (!sessionId) return;
+    try {
+      // "active" lets the backend resolve the selection it already routes
+      // on, so this need not know which agent is chosen.
+      const resp = await fetch(
+        `${API_BASE}/api/agents/active/spec?session=${encodeURIComponent(sessionId)}`,
+      );
+      if (!resp.ok) {
+        throw new Error(`${resp.status}: ${await resp.text()}`);
+      }
+      const text = await resp.text();
+      const blob = new Blob([text], { type: "text/yaml" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "agent-spec.yaml";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch (e) {
+      // The app has no toast surface; a failure is logged rather than
+      // silently swallowed, the same contract as the conversation export.
+      console.error("Agent spec export failed:", e);
+    }
+  };
+
+  // Large transcripts are multi-megabyte blobs: the object URL must
+  // outlive the click, so revocation is deferred (immediate revoke aborts
+  // big downloads). Any failure is logged, never silence.
+  const exportConversation = () => {
+    try {
+      const md = buildExportMarkdown(messages, [], null, null);
+      const blob = new Blob([md], { type: "text/markdown" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `berg-agents-export-${new Date().toISOString().slice(0, 10)}.md`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch (e) {
+      console.error("Conversation export failed:", e);
+    }
+  };
+
   return (
     <LazyComponentErrorBoundary componentName="Chat">
       <Navbar />
@@ -480,7 +530,10 @@ function ChatContent() {
         <div className="flex h-full min-h-0 w-full">
           <SessionSidebar
             sessionId={sessionId}
+            setShowCatalog={setShowCatalog}
+            setSideSurfaceId={setSideSurfaceId}
             settings={<AgentSettingsDrawer sessionId={sessionId ?? null} />}
+            showCatalog={showCatalog}
             width={railWidth}
             onNew={() => void newServerChat()}
             onOpen={(id) => void openSession(id)}
@@ -553,24 +606,10 @@ function ChatContent() {
                   sessionId={aiChat.sessionId ?? null}
                   streaming={aiChat.isStreaming ?? false}
                 />
-                <Button
-                  aria-label="Open sessions (server-side history)"
-                  size="xs"
-                  variant="secondary"
-                  onPress={() => router.push("/history")}
-                >
-                  <RiHistoryLine data-icon="inline-start" />
-                  Sessions
-                </Button>
-                <Button
-                  aria-label="Start a new chat (current chat is saved as a session)"
-                  size="xs"
-                  variant="secondary"
-                  onPress={startNewChat}
-                >
-                  <RiAddLine data-icon="inline-start" />
-                  New chat
-                </Button>
+                {/* No Sessions or New chat buttons here: the sidebar lists
+                    the sessions (and its + starts a new one), and the
+                    navbar's History is the dedicated page. Duplicating
+                    both in the chrome row cost the transcript the width. */}
                 {/* Top and Bottom are navigation for a long transcript — the two
                 least-used controls in the row, so they cost the least space:
                 icons with tooltips, no labels. */}
@@ -627,18 +666,8 @@ function ChatContent() {
                     </Button>
                   );
                 })}
-                <Button
-                  aria-label={showCatalog ? "Hide plugins" : "Show plugins"}
-                  size="sm"
-                  variant="secondary"
-                  onPress={() => {
-                    setShowCatalog((prev) => !prev);
-                    // The catalog owns the right-hand side on its own.
-                    setSideSurfaceId(null);
-                  }}
-                >
-                  🔌 Plugins
-                </Button>
+                {/* Icon-only: the label cost a full text button in a row
+                    whose width belongs to the transcript. */}
                 <span className="flex-1" />
                 <ThemeToggle />
                 {/* Auto-approve is a boolean, so it is a Switch — not a
@@ -657,109 +686,10 @@ function ChatContent() {
                     onChange={toggleAutoApproveEdits}
                   />
                 </label>
-                <AgentSelector sessionId={aiChat.sessionId ?? null} />
-                <ProviderSelector sessionId={aiChat.sessionId ?? null} />
-                {/* The per-agent model choices live in one drawer rather than
-              three process-global pickers: a chat's agents and their
-              models are its own, and one place is where they are set. */}
-                <AgentSettingsDrawer sessionId={aiChat.sessionId ?? null} />
-                {/* Export the AGENT, not the conversation: the file is built by
-              walking the agent this session actually turns under, so it
-              carries the card's capabilities and the live plugin set that
-              a CLI export from a bare build cannot see. */}
-                <span title="Export this agent as an editable YAML spec">
-                  <Button
-                    aria-label="Export this agent as a spec"
-                    className="w-fit border border-primary text-primary hover:bg-primary/10"
-                    size="sm"
-                    variant={"outline"}
-                    onPress={async () => {
-                      if (!sessionId) return;
-                      try {
-                        // "active" lets the backend resolve the selection it
-                        // already routes on, so this button need not know which
-                        // agent is chosen.
-                        const resp = await fetch(
-                          `${API_BASE}/api/agents/active/spec?session=${encodeURIComponent(sessionId)}`,
-                        );
-                        if (!resp.ok) {
-                          throw new Error(
-                            `${resp.status}: ${await resp.text()}`,
-                          );
-                        }
-                        const text = await resp.text();
-                        const blob = new Blob([text], { type: "text/yaml" });
-                        const url = URL.createObjectURL(blob);
-                        const link = document.createElement("a");
-                        link.href = url;
-                        link.download = "agent-spec.yaml";
-                        document.body.appendChild(link);
-                        link.click();
-                        link.remove();
-                        window.setTimeout(
-                          () => URL.revokeObjectURL(url),
-                          60_000,
-                        );
-                      } catch (e) {
-                        // The app has no toast surface; a failure is logged
-                        // rather than silently swallowed, which is the same
-                        // contract as the conversation export beside it.
-                        console.error("Agent spec export failed:", e);
-                      }
-                    }}
-                  >
-                    ⬇ Agent spec
-                  </Button>
-                </span>
-                <span title="Download this conversation as a Markdown file">
-                  <Button
-                    aria-label="Export conversation as markdown"
-                    className="w-fit border border-primary text-primary hover:bg-primary/10"
-                    size="sm"
-                    variant={"outline"}
-                    onPress={() => {
-                      // Large transcripts are multi-megabyte blobs: the
-                      // object URL must outlive the click, so revocation is
-                      // deferred (immediate revoke aborts big downloads).
-                      // Any failure surfaces as a toast, never silence.
-                      try {
-                        const md = buildExportMarkdown(
-                          messages,
-                          [],
-                          null,
-                          null,
-                        );
-                        const blob = new Blob([md], { type: "text/markdown" });
-                        const url = URL.createObjectURL(blob);
-                        const link = document.createElement("a");
-                        link.href = url;
-                        link.download = `berg-agents-export-${new Date().toISOString().slice(0, 10)}.md`;
-                        document.body.appendChild(link);
-                        link.click();
-                        link.remove();
-                        window.setTimeout(
-                          () => URL.revokeObjectURL(url),
-                          60_000,
-                        );
-                        const sizeKb = Math.max(
-                          1,
-                          Math.round(blob.size / 1024),
-                        );
-                      } catch (e) {
-                        /*
-    /!**!/              const toastId = toast.danger("Export failed", {
-                    description: String(e),
-                    timeout: 0,
-                    actionProps: {
-                      children: "Dismiss",
-                      onPress: () => toast.close(toastId)}});
-*/
-                      }
-                    }}
-                  >
-                    ⬇ Export
-                  </Button>
-                </span>
+                {/* The agent/model quick switch lives in the prompt input's
+                    bottom addon (ModelSelector), not in this row. */}
+                {/* The exports live in the Details & Activity panel
+                    (DetailsPanel), not in this row. */}
               </div>
               {/* Activity details - one inline toggle line (no card chrome),
             so it costs almost no vertical space when collapsed. */}
@@ -775,13 +705,14 @@ function ChatContent() {
                 </Button>
                 {showDetails && (
                   <div className="mt-1">
-                    <AgentPanel compact activeAgent={null} agents={agents} />
-
-                    {chatError && (
-                      <div className="text-red-500 mt-4">
-                        Error: {String(chatError)}
-                      </div>
-                    )}
+                    <DetailsPanel
+                      changedFiles={changedFiles}
+                      errorText={chatError ? String(chatError) : null}
+                      sessionId={sessionId ?? null}
+                      onExportAgent={() => void exportAgentSpec()}
+                      onExportConversation={exportConversation}
+                      onOpenSession={(id) => void openSession(id)}
+                    />
                   </div>
                 )}
               </div>
@@ -838,18 +769,49 @@ function ChatContent() {
                   </button>
                 </div>
               )}
-              {approvalBatch.length > 0 && (
-                <Card className="mb-1.5 shrink-0 border-amber-500/50">
-                  <CardHeader>
-                    <CardTitle>⏸️ Approval needed</CardTitle>
-                    <CardDescription>
-                      The agent wants to run {approvalBatch.length} action
-                      {approvalBatch.length > 1 ? "s" : ""}. Nothing executes
-                      until you decide each one — the run resumes once all are
-                      answered.
-                    </CardDescription>
-                  </CardHeader>
+              {(approvalBatch.length > 0 || questionBatch.length > 0) && (
+                <div className="mb-1.5 flex shrink-0 items-center gap-2 rounded-md border border-border bg-card px-2.5 py-1.5 text-xs">
+                  <span className="font-medium">
+                    ⏸️ {approvalBatch.length} action
+                    {approvalBatch.length === 1 ? "" : "s"} waiting
+                    {questionBatch.length > 0 &&
+                      ` · ❓ ${questionCount} question${questionCount === 1 ? "" : "s"}`}
+                  </span>
+                  <span className="text-muted-foreground">
+                    {hitlCollapsed
+                      ? "collapsed — read the history, then expand to answer"
+                      : "collapse to read the history first"}
+                  </span>
+                  <Button
+                    aria-expanded={!hitlCollapsed}
+                    aria-label={
+                      hitlCollapsed
+                        ? "Expand approval and question requests"
+                        : "Collapse approval and question requests to read the history"
+                    }
+                    className="ml-auto"
+                    size="xs"
+                    variant="secondary"
+                    onPress={() => setHitlCollapsed((prev) => !prev)}
+                  >
+                    {hitlCollapsed ? "Expand requests" : "Collapse requests"}
+                  </Button>
+                </div>
+              )}
+              {approvalBatch.length > 0 && !hitlCollapsed && (
+                <Card
+                  className="mb-1.5 shrink-0 border-amber-500/50 py-2"
+                  size="sm"
+                >
                   <CardContent className="flex flex-col gap-1.5">
+                    <div className="flex items-center gap-2 text-sm font-medium text-foreground">
+                      <span>⏸️ Approval needed</span>
+                      <span className="text-xs font-normal text-muted-foreground">
+                        {approvalBatch.length} action
+                        {approvalBatch.length > 1 ? "s" : ""} — decide each to
+                        resume
+                      </span>
+                    </div>
                     {approvalBatch.map((approval) => (
                       <ApprovalItem
                         key={approval.id}
@@ -869,7 +831,7 @@ function ChatContent() {
                         onRevert={revertApproval}
                       />
                     ))}
-                    <div className="flex gap-2">
+                    <div className="flex gap-2 pt-0.5">
                       <Button
                         size="sm"
                         variant="default"
@@ -902,18 +864,19 @@ function ChatContent() {
             together), per-call decline, and a decline-all convenience.
             The questions come from the model, so the card reads as the
             model asking - never like a system gate. */}
-              {questionBatch.length > 0 && (
-                <Card className="mb-1.5 shrink-0 border-amber-500/50">
-                  <CardHeader>
-                    <CardTitle>❓ The model is asking</CardTitle>
-                    <CardDescription>
-                      The agent paused to ask you {questionCount}{" "}
-                      {questionCount > 1 ? "questions" : "question"}. Answer or
-                      decline each call — the run continues once all are
-                      answered.
-                    </CardDescription>
-                  </CardHeader>
-                  <CardContent className="flex flex-col gap-2">
+              {questionBatch.length > 0 && !hitlCollapsed && (
+                <Card
+                  className="mb-1.5 shrink-0 border-amber-500/50 py-2"
+                  size="sm"
+                >
+                  <CardContent className="flex flex-col gap-1.5">
+                    <div className="flex items-center gap-2 text-sm font-medium text-foreground">
+                      <span>❓ The model is asking</span>
+                      <span className="text-xs font-normal text-muted-foreground">
+                        {questionCount} question{questionCount > 1 ? "s" : ""} —
+                        answer or decline to resume
+                      </span>
+                    </div>
                     {questionBatch.map((question) => (
                       <AskUserQuestionnaire
                         key={question.id}
@@ -923,7 +886,7 @@ function ChatContent() {
                       />
                     ))}
                     {questionBatch.some((q) => !q.answered) && (
-                      <div className="flex gap-2 pt-1">
+                      <div className="flex gap-2 pt-0.5">
                         <Button
                           size="sm"
                           type="button"
@@ -1073,6 +1036,9 @@ function ChatContent() {
                 <InputBar
                   input={input}
                   inputRef={chatInputRef}
+                  modelSelector={
+                    <ModelSelector sessionId={aiChat.sessionId ?? null} />
+                  }
                   placeholder="Type a message... (e.g. 'hello' or 'write a Python script')"
                   setInput={setInput}
                   streaming={isStreaming}
