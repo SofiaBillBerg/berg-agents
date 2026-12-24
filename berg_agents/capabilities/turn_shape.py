@@ -208,17 +208,6 @@ def _split_user_from_tool_results(
 ) -> list[ModelMessage]:
     """Give a steered-in user turn its own message, not a tool result.
 
-    This is the fix for the shape ``_fold_user_into_tool_results`` used to
-    "solve" by APPENDING the user's text to a ``ToolReturnPart``'s content.
-    That made the wire format valid and destroyed the message: the model
-    then read the operator's own words — mid-turn, asking for something —
-    as part of a tool's output. Observed live as the agent answering "this
-    input appears to be a collection of system tool definitions and schemas
-    rather than an actionable request", and as the user's instruction being
-    forgotten so she had to retype it. The content barely travels either:
-    a tool result is DATA, and a model is entitled to treat data as less
-    authoritative than the user turn it was folded into.
-
     A ``ModelRequest`` may hold tool returns and a user prompt together,
     and the strict templates render the user text as part of the result
     block — which is why the fold existed. Splitting instead keeps exactly

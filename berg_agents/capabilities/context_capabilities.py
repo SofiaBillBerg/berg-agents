@@ -810,8 +810,8 @@ def build_memory_capability(root_dir: Path) -> Any:
             # f'{scope}/{filename}' under the store root, so a scope of
             # "memory" over a root of .berg-agents lands the notebook at
             # .berg-agents/memory/MEMORY.md. A namespace nested it a
-            # level deeper instead (observed:
-            # .berg-agents/memory/.berg-agents/berg-agents/MEMORY.md).
+            # level deeper instead.
+            #
             # Per-project isolation comes from each project owning its
             # own config dir, so a namespace would add nothing here.
             namespace="",

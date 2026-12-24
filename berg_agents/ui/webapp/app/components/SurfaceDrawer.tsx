@@ -74,6 +74,9 @@ export interface SurfaceDrawerProps {
   open: boolean;
   /** Panel (dragged width) vs canvas (85% of the window). */
   view: "panel" | "canvas";
+  /** Width already taken left of the chat (the session rail); the
+   * chat floor is measured against what remains. */
+  reservedLeft?: number;
   /** The surface's body. */
   children: ReactNode;
 }

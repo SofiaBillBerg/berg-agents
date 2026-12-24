@@ -63,7 +63,7 @@ def _defer_to_user(ctx: Any, requests: Any) -> Any:
     ``DeferredTokenRequests`` rather than as an error about output types.
     It deliberately resolves nothing - approving a write is the user's
     decision, taken through the HITL card, and a handler that answered
-    on her behalf would do the one thing the approval exists to stop.
+    on the user behalf would do the one thing the approval exists to stop.
 
     :param ctx: The run context.
     :param requests: The calls the model deferred (approvals, external
@@ -666,6 +666,8 @@ def _deep_agent_for_one_path(
         include_plan=False,
         include_memory=False,
         include_skills=False,
+        include_current_todos=coordinating,
+        include_improve=True,
         # Monitoring watches long-lived commands and steers their output
         # back into the run; only shell-spawning profiles get it.
         include_monitoring=bool(profile.allow_shell and not profile.read_only),
@@ -1955,8 +1957,7 @@ _ORCHESTRATOR = AgentProfile(
 #: `delegation` is the one flag that cannot be true HERE, and the reason is
 #: structural rather than a judgement about the agent:
 #: `build_delegation_capabilities` builds THIS agent as the delegate, so a
-#: delegate that builds delegates recurses without exit (observed: every
-#: agent in the roster failing with RecursionError). The coordinator asks on
+#: delegate that builds delegates recurses without exit. The coordinator asks on
 #: the implementer's behalf, so the ability is not lost - it lives one level
 #: up, where the delegating agent holds it.
 _IMPLEMENTATION = AgentProfile(

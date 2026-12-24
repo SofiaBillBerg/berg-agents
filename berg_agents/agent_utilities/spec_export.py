@@ -663,10 +663,7 @@ def _own_tool_names(agent: str) -> list[str]:
     and the Postgres pool started first, because an agent built without
     them is a DIFFERENT agent - it loses the plan store tools and the
     persistence capability, and the export then describes an agent that
-    does not exist (observed: the export's own output printing "Workspace
-    stage tools withheld: plan store tools missing" and "Persistence
-    capabilities unavailable" beside a report that read as if the agent
-    were whole).
+    does not exist.
 
     :param agent: Roster name, or an already-built agent.
     :return: Tool names, or ``[]`` when the agent adds none of its own.
@@ -722,11 +719,6 @@ def write_spec(
     a spec naming them would not build. So it goes in a comment header,
     which travels with the file, is visible in any editor, and changes
     nothing about how the agent is built.
-
-    A file without that header is the "subset" problem Sofia named:
-    the planner's export looked like the generalist's, and nothing said
-    the planner has no workspace tools and two tools of its own that no
-    spec declaration can express.
 
     :param agent: Roster name.
     :param path: Where to write the spec.

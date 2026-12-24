@@ -118,7 +118,7 @@ def berg_roster_configs(
     Registers berg's roster as peers, so ``task(subagent_type=...)`` and a
     ``spawn_team`` member naming a berg agent both run the berg agent: the
     library skips a team member whose name is already in the registry
-    (``teams/toolset.py``), and only substitutes its own factory when a
+    (``pydantic_deep.features.teams.toolset``), and only substitutes its own factory when a
     config carries none.
 
     Built from the harness's card list rather than a hardcoded roster, so

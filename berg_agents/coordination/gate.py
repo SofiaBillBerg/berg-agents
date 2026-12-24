@@ -13,9 +13,8 @@ so a wrapper cannot be put around them after the fact. So the gate
 becomes what the framework already offers and ``RunawayGuard`` already
 uses: a capability whose ``before_tool_execute`` raises
 :class:`~pydantic_ai.exceptions.ApprovalRequired`. The call then becomes
-a deferred approval, the run parks, and the decision is Sofia's - taken
-on the same card every other approval uses, and answered by her rather
-than by the model or by the parent on her behalf.
+a deferred approval, the run parks, and the decision is the user's - taken
+on the same card every other approval uses.
 
 One list of gated names, shared with the surface that used to wrap them
 (:data:`berg_agents.coordination.subagents.GATED_TOOLS`), so the two

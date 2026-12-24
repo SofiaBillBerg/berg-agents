@@ -18,13 +18,6 @@
 
 """The shared-context tools, as a capability with a toolset of its own.
 
-These two tools used to be plain function objects handed to the agent in
-``tools=[...]``, which left them with no identity: no toolset id, so
-nothing that filters or defers tools can name them; no capability, so
-they appear nowhere in what an agent declares and a user has no way to
-see that an agent can write her shared context. The plan-store tools have
-the same shape and the same cost.
-
 A capability that returns a ``FunctionToolset`` fixes both: the toolset
 carries a stable id the tool-filtering keys on, and the capability names
 itself in the agent's own list, which is what makes these tools visible
