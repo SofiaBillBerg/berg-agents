@@ -527,6 +527,7 @@ export default function SessionSidebar({
           </div>
           <SidebarInput
             className="group-data-[collapsible=icon]:hidden"
+            id={"session-search"}
             placeholder="Search sessions"
             value={query}
             onChange={(event) => setQuery(event.target.value)}

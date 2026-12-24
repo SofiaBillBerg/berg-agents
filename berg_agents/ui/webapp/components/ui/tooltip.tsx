@@ -15,13 +15,30 @@ function TooltipTrigger({
 }: React.ComponentProps<typeof TooltipTriggerPrimitive>) {
   const [trigger, tooltip] = React.Children.toArray(children);
 
+  // A disabled trigger never becomes focusable (a disabled button drops
+  // out of the tab order entirely), so the Focusable wrapper must not
+  // demand focusability of it - it would warn on every mount otherwise,
+  // and injecting a tabIndex onto a disabled control would be wrong.
+  const childProps = React.isValidElement(trigger)
+    ? (trigger.props as {
+        isDisabled?: unknown;
+        disabled?: unknown;
+        "aria-disabled"?: unknown;
+      })
+    : undefined;
+  const isDisabled =
+    childProps?.isDisabled === true ||
+    childProps?.disabled === true ||
+    childProps?.["aria-disabled"] === true ||
+    childProps?.["aria-disabled"] === "true";
+
   return (
     <TooltipTriggerPrimitive
       data-slot="tooltip-trigger"
       delay={delay}
       {...props}
     >
-      <Focusable>
+      <Focusable isDisabled={isDisabled}>
         {trigger as React.ComponentProps<typeof Focusable>["children"]}
       </Focusable>
       {tooltip}
