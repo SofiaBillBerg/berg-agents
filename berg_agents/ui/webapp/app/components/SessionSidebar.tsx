@@ -57,6 +57,7 @@ import {
   type SessionListItem} from "@/app/hooks/useSessionParent";
 import {
   Collapsible,
+  CollapsibleContent,
   CollapsibleTrigger} from "@/components/ui/collapsible.tsx";
 
 /** One session as the server reports it (the shared list item shape). */
@@ -284,6 +285,12 @@ export default function SessionSidebar({
     return { roots, childrenByParent, parentByChild };
   }, [sessions]);
 
+  // Whether the session list itself is folded by its header toggle.
+  const [sessionsOpen, setSessionsOpen] = React.useState(true);
+  /** Active row briefly marked when "This session" is pressed. */
+  const [highlightedId, setHighlightedId] = React.useState<string | null>(null);
+  const highlightTimer = React.useRef<number | null>(null);
+
   // Which lead rows are expanded. Collapsed by default: the member
   // sessions are the detail, the lead is the thing a user scans for.
   const [expandedLeads, setExpandedLeads] = React.useState<Set<string>>(
@@ -347,6 +354,56 @@ export default function SessionSidebar({
     });
     return () => cancelAnimationFrame(frame);
   }, [sessionId, expandedLeads, sessions]);
+
+  /** "This session" in the footer: reveal and briefly mark the active row.
+   *
+   * Opening the session that is already open is a no-op, so the footer
+   * button instead brings that row back into view - expanding its tree
+   * and the list itself when folded - and flashes a highlight on it.
+   */
+  const jumpToActiveSession = React.useCallback(() => {
+    if (!sessionId) return;
+    setSessionsOpen(true);
+    const toExpand = new Set<string>();
+    let cursor = parentByChild.get(sessionId);
+    const seen = new Set<string>();
+    while (cursor && !seen.has(cursor)) {
+      seen.add(cursor);
+      toExpand.add(cursor);
+      cursor = parentByChild.get(cursor);
+    }
+    if ((childrenByParent.get(sessionId) ?? []).length > 0) {
+      toExpand.add(sessionId);
+    }
+    if (toExpand.size > 0) {
+      setExpandedLeads((previous) => {
+        const next = new Set(previous);
+        for (const id of toExpand) next.add(id);
+        return next;
+      });
+    }
+    setHighlightedId(sessionId);
+    if (highlightTimer.current !== null) {
+      window.clearTimeout(highlightTimer.current);
+    }
+    highlightTimer.current = window.setTimeout(
+      () => setHighlightedId(null),
+      1400,
+    );
+    // Wait a frame for the list and trees to expand before scrolling.
+    window.setTimeout(() => {
+      rowRefs.current.get(sessionId)?.scrollIntoView({ block: "nearest" });
+    }, 50);
+  }, [childrenByParent, parentByChild, sessionId]);
+
+  React.useEffect(
+    () => () => {
+      if (highlightTimer.current !== null) {
+        window.clearTimeout(highlightTimer.current);
+      }
+    },
+    [],
+  );
 
   /** One session row, with the sessions it spawned nested beneath it.
    *
@@ -439,7 +496,11 @@ export default function SessionSidebar({
               <span aria-hidden="true" className="size-3 shrink-0" />
             )}
             <SidebarMenuButton
-              className={`min-w-0 flex-1 ${descendantActive ? "bg-sidebar-accent/70 text-sidebar-foreground" : ""}`}
+              className={`h-7 min-w-0 flex-1 rounded-md px-1.5 text-xs [&_svg]:size-3.5 ${
+                descendantActive
+                  ? "bg-sidebar-accent/70 text-sidebar-foreground"
+                  : ""
+              } ${highlightedId === session.id ? "ring-1 ring-primary" : ""}`}
               isActive={active}
               tooltip={`${rowLabel(session)}\n${session.id}${isWaiting ? "\nWaiting on you" : isLive ? "\nRunning now" : "\nReady"}`}
               onClick={() => onOpen(session.id)}
@@ -505,16 +566,16 @@ export default function SessionSidebar({
           and an h-full merged after it would win the conflict and push
           the footer 44px past the bottom of the window. */}
       <Sidebar className="border-r" collapsible="icon">
-        <SidebarHeader>
-          <div className="flex items-center justify-between gap-1 px-2 py-1.5">
+        <SidebarHeader className="gap-1.5 p-1.5">
+          <div className="flex items-center justify-between gap-1 px-1 py-0.5">
             {/* Text does not fit a rail collapsed to icons: hiding the
                 label and the new-chat button (instead of letting them
                 shrink) is what keeps the header at the trigger's own
                 width when collapsed. */}
-            <span className="text-sm font-semibold group-data-[collapsible=icon]:hidden">
+            <span className="text-xs font-semibold group-data-[collapsible=icon]:hidden">
               Sessions
             </span>
-            <SidebarTrigger className="ml-auto" />
+            <SidebarTrigger className="ml-auto size-6 [&_svg]:size-3.5" />
             <button
               aria-label="New chat"
               className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground group-data-[collapsible=icon]:hidden"
@@ -522,11 +583,11 @@ export default function SessionSidebar({
               type="button"
               onClick={onNew}
             >
-              <RiAddLine size={16} />
+              <RiAddLine size={14} />
             </button>
           </div>
           <SidebarInput
-            className="group-data-[collapsible=icon]:hidden"
+            className="h-7 text-xs group-data-[collapsible=icon]:hidden"
             id={"session-search"}
             placeholder="Search sessions"
             value={query}
@@ -534,68 +595,87 @@ export default function SessionSidebar({
           />
         </SidebarHeader>
         <SidebarContent>
-          <Collapsible className={"group/collapsible"} defaultExpanded={false}>
-            <SidebarGroup>
-              <SidebarGroupLabel elementType={CollapsibleTrigger}>
+          <Collapsible
+            className="group/collapsible"
+            isExpanded={sessionsOpen}
+            onExpandedChange={setSessionsOpen}
+          >
+            <SidebarGroup className="p-1">
+              <SidebarGroupLabel
+                className="h-7 px-1.5 text-[11px]"
+                elementType={CollapsibleTrigger}
+              >
                 {isLoading ? "Loading…" : `${sessions.length} sessions`}
-                <ChevronDown className="ml-auto transition-transform group-data-expanded/collapsible:rotate-180" />
+                <ChevronDown className="ml-auto size-3 transition-transform group-data-expanded/collapsible:rotate-180" />
               </SidebarGroupLabel>
-              <SidebarGroupContent>
-                <SidebarMenuSub>
-                  {roots.map((session) => renderSessionRow(session, 0))}
-                  <SidebarSeparator />
-                  {/* The runs this session started, nested under it: each
+              <CollapsibleContent>
+                <SidebarGroupContent>
+                  <SidebarMenuSub>
+                    {roots.map((session) => renderSessionRow(session, 0))}
+                    <SidebarSeparator />
+                    {/* The runs this session started, nested under it: each
                   one opens the peer's OWN session, which is the whole
                   point - following a run into the conversation it is
                   having, not reading a summary of it. */}
 
-                  <SidebarMenuSubItem>
-                    {sessionId && runs.length > 0 && (
-                      <div className="mt-1 border-l border-border/60 pl-2">
-                        <SidebarGroupLabel elementType={CollapsibleTrigger}>
-                          <p className="px-1 py-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
-                            Runs this session started
-                          </p>
-                          <ChevronDown className="ml-auto transition-transform group-data-expanded/collapsible:rotate-180" />
-                        </SidebarGroupLabel>
-                        {runs.map((run) => (
-                          <SidebarMenuSubButton
-                            key={run.task_id || run.run_id || run.child_session}
-                            aria-label={`${run.agent}: ${run.description}\n${run.child_session}`}
-                            className="flex w-full items-center gap-1.5 rounded px-1.5 py-1 text-left text-xs hover:bg-muted"
-                            type="button"
-                            onClick={() => {
-                              if (run.child_session) onOpen(run.child_session);
-                            }}
-                          >
-                            <span
-                              className={`size-1.5 shrink-0 rounded-full ${run.status === "running" ? "bg-success" : "bg-muted-foreground/40"}`}
-                              role="status"
-                            />
-                            <span className="min-w-0 flex-1 truncate">
-                              {run.agent || "peer"}
-                            </span>
-                            <span className="shrink-0 text-[10px] text-muted-foreground">
-                              {run.status}
-                            </span>
-                          </SidebarMenuSubButton>
-                        ))}
-                      </div>
-                    )}
-                    {!isLoading && sessions.length === 0 && (
-                      <p className="px-2 py-1.5 text-xs text-muted-foreground">
-                        No sessions yet.
-                      </p>
-                    )}
-                  </SidebarMenuSubItem>
-                </SidebarMenuSub>
-              </SidebarGroupContent>
+                    <SidebarMenuSubItem>
+                      {sessionId && runs.length > 0 && (
+                        <Collapsible defaultExpanded className="group/runs">
+                          <div className="mt-1 border-l border-border/60 pl-2">
+                            <SidebarGroupLabel
+                              className="h-6 px-1 text-[10px] uppercase tracking-wide"
+                              elementType={CollapsibleTrigger}
+                            >
+                              Runs this session started
+                              <ChevronDown className="ml-auto size-3 transition-transform group-data-expanded/runs:rotate-180" />
+                            </SidebarGroupLabel>
+                            <CollapsibleContent>
+                              {runs.map((run) => (
+                                <SidebarMenuSubButton
+                                  key={
+                                    run.task_id ||
+                                    run.run_id ||
+                                    run.child_session
+                                  }
+                                  aria-label={`${run.agent}: ${run.description}\n${run.child_session}`}
+                                  className="flex h-7 w-full items-center gap-1.5 rounded px-1.5 py-0 text-left text-xs hover:bg-muted"
+                                  type="button"
+                                  onClick={() => {
+                                    if (run.child_session)
+                                      onOpen(run.child_session);
+                                  }}
+                                >
+                                  <span
+                                    className={`size-1.5 shrink-0 rounded-full ${run.status === "running" ? "bg-success" : "bg-muted-foreground/40"}`}
+                                    role="status"
+                                  />
+                                  <span className="min-w-0 flex-1 truncate">
+                                    {run.agent || "peer"}
+                                  </span>
+                                  <span className="shrink-0 text-[10px] text-muted-foreground">
+                                    {run.status}
+                                  </span>
+                                </SidebarMenuSubButton>
+                              ))}
+                            </CollapsibleContent>
+                          </div>
+                        </Collapsible>
+                      )}
+                      {!isLoading && sessions.length === 0 && (
+                        <p className="px-2 py-1.5 text-xs text-muted-foreground">
+                          No sessions yet.
+                        </p>
+                      )}
+                    </SidebarMenuSubItem>
+                  </SidebarMenuSub>
+                </SidebarGroupContent>
+              </CollapsibleContent>
             </SidebarGroup>
           </Collapsible>
         </SidebarContent>
 
         <SidebarSeparator />
-        <SidebarFooter className="shrink-0">
+        <SidebarFooter className="shrink-0 gap-0.5 p-1.5">
           {/* The agent/model drawer IS the settings surface; the separate
               "Agent & model" menu item was a duplicate. Plugins lives here
               from the header so the top bar only carries quick switches.
@@ -608,9 +688,10 @@ export default function SessionSidebar({
           <SidebarMenu>
             <SidebarMenuItem>
               <SidebarMenuButton
+                className="h-7 rounded-md px-1.5 text-xs [&_svg]:size-3.5"
                 isDisabled={!sessionId}
                 tooltip="This session"
-                onClick={() => onOpen(sessionId ?? "")}
+                onClick={jumpToActiveSession}
               >
                 <RiUserLine size={14} />
                 <span>This session</span>
@@ -619,6 +700,7 @@ export default function SessionSidebar({
             <SidebarMenuItem>
               <SidebarMenuButton
                 aria-label={showCatalog ? "Hide plugins" : "Show plugins"}
+                className="h-7 rounded-md px-1.5 text-xs [&_svg]:size-3.5"
                 tooltip="Plugins"
                 onPress={() => {
                   setShowCatalog((prev) => !prev);

@@ -64,9 +64,9 @@ function loadWidth(): number {
 }
 
 /** Largest width the window can give the panel without crushing chat. */
-function maxWidth(): number {
+function maxWidth(reservedLeft: number): number {
   if (typeof window === "undefined") return DEFAULT_WIDTH * 2;
-  return Math.max(MIN_WIDTH, window.innerWidth - CHAT_FLOOR);
+  return Math.max(MIN_WIDTH, window.innerWidth - reservedLeft - CHAT_FLOOR);
 }
 
 export interface SurfaceDrawerProps {
@@ -87,7 +87,11 @@ export interface SurfaceDrawerProps {
  * @param props - Open state, presentation, and the panel body.
  * @returns The panel column, or null when closed.
  */
-export function SurfaceDrawer({ open, view, children }: SurfaceDrawerProps) {
+export function SurfaceDrawer({
+  open,
+  view,
+  reservedLeft = 0,
+  children}: SurfaceDrawerProps) {
   // Read once on mount rather than per open: a width chosen last week is
   // still the one wanted, and reading per-open would fight a drag that
   // is still in flight.
@@ -97,11 +101,12 @@ export function SurfaceDrawer({ open, view, children }: SurfaceDrawerProps) {
 
   if (!open) return null;
 
+  const limit = maxWidth(reservedLeft);
   const windowWidth = typeof window === "undefined" ? 0 : window.innerWidth;
   const effectiveWidth =
     view === "canvas"
-      ? Math.min(Math.round(windowWidth * CANVAS_FRACTION), maxWidth())
-      : Math.min(width, maxWidth());
+      ? Math.min(Math.round(windowWidth * CANVAS_FRACTION), limit)
+      : Math.min(width, limit);
 
   /**
    * Drag the panel's left edge. Dragging LEFT widens it and right
@@ -113,7 +118,6 @@ export function SurfaceDrawer({ open, view, children }: SurfaceDrawerProps) {
     if (event.button !== 0) return;
     const startX = event.clientX;
     const startWidth = effectiveWidth;
-    const limit = maxWidth();
     event.currentTarget.setPointerCapture(event.pointerId);
     const move = (moveEvent: PointerEvent) => {
       const next = startWidth + (startX - moveEvent.clientX);
@@ -149,7 +153,7 @@ export function SurfaceDrawer({ open, view, children }: SurfaceDrawerProps) {
       <div
         aria-label="Resize side panel"
         aria-orientation="vertical"
-        aria-valuemax={maxWidth()}
+        aria-valuemax={limit}
         aria-valuemin={MIN_WIDTH}
         aria-valuenow={effectiveWidth}
         className="absolute inset-y-0 left-0 z-10 w-1.5 cursor-col-resize bg-border/40 opacity-0 transition-opacity hover:opacity-100 focus-visible:opacity-100"
@@ -158,13 +162,14 @@ export function SurfaceDrawer({ open, view, children }: SurfaceDrawerProps) {
         title="Drag to resize"
         onKeyDown={(e) => {
           if (e.key === "ArrowLeft") {
-            liveWidth.current = Math.min(maxWidth(), effectiveWidth + 24);
+            liveWidth.current = Math.min(limit, liveWidth.current + 24);
             setWidth(liveWidth.current);
           }
           if (e.key === "ArrowRight") {
-            liveWidth.current = Math.max(MIN_WIDTH, effectiveWidth - 24);
+            liveWidth.current = Math.max(MIN_WIDTH, liveWidth.current - 24);
             setWidth(liveWidth.current);
           }
+          window.localStorage.setItem(WIDTH_KEY, String(liveWidth.current));
         }}
         onPointerDown={onResizePointerDown}
       />

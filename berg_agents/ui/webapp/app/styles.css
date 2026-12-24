@@ -121,46 +121,51 @@ body::before {
   color: var(--berg-text);
 }
 
-/* =================== Buttons (native elements only) =================== */
+/* =================== Buttons (native elements only) ===================
+ * In @layer base so Tailwind utilities (buttonVariants, sidebar rows,
+ * compact sizes) can override the defaults. Unlayered rules win over
+ * @layer utilities, which made every button inherit this boxed default
+ * regardless of its variant or size classes. */
+@layer base {
+  button {
+    cursor: pointer;
 
-button {
-  cursor: pointer;
+    padding: var(--berg-sp-2) var(--berg-sp-4);
+    border: 1px solid var(--berg-border);
+    border-radius: var(--berg-radius);
 
-  padding: var(--berg-sp-2) var(--berg-sp-4);
-  border: 1px solid var(--berg-border);
-  border-radius: var(--berg-radius);
+    font-family: var(--berg-font-sans), sans-serif;
+    font-size: var(--berg-fs-sm);
+    font-weight: var(--berg-fw-medium);
+    color: var(--berg-text);
 
-  font-family: var(--berg-font-sans), sans-serif;
-  font-size: var(--berg-fs-sm);
-  font-weight: var(--berg-fw-medium);
-  color: var(--berg-text);
+    background: var(--berg-surface);
+    box-shadow: var(--berg-shadow-sm);
 
-  background: var(--berg-surface);
-  box-shadow: var(--berg-shadow-sm);
+    transition:
+      transform var(--transition-fast),
+      box-shadow var(--transition-fast),
+      background var(--transition-fast),
+      border-color var(--transition-fast);
+  }
 
-  transition:
-    transform var(--transition-fast),
-    box-shadow var(--transition-fast),
-    background var(--transition-fast),
-    border-color var(--transition-fast);
-}
+  button:hover {
+    transform: translateY(-1px);
+    border-color: rgb(125 2 156 / 40%);
+    background: var(--berg-surface-tint);
+    box-shadow: var(--berg-shadow-md);
+  }
 
-button:hover {
-  transform: translateY(-1px);
-  border-color: rgb(125 2 156 / 40%);
-  background: var(--berg-surface-tint);
-  box-shadow: var(--berg-shadow-md);
-}
+  button:active {
+    transform: translateY(0);
+  }
 
-button:active {
-  transform: translateY(0);
-}
-
-button:disabled {
-  cursor: not-allowed;
-  transform: none;
-  opacity: 0.5;
-  box-shadow: none;
+  button:disabled {
+    cursor: not-allowed;
+    transform: none;
+    opacity: 0.5;
+    box-shadow: none;
+  }
 }
 
 /* Dark input fields shift blue-purple (hue 293), away from the

@@ -3,13 +3,14 @@
 import type { SurfaceProps } from "@/app/surfaces/types";
 
 import React, { useEffect, useState } from "react";
+import { ChevronDown } from "lucide-react";
 import { Streamdown } from "streamdown";
 import useSWR from "swr";
 
 import { apiFetch } from "@/envConfig";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { FieldLegend, FieldSet } from "@/components/ui/field";
+import { FieldSet } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 
@@ -108,6 +109,18 @@ export function TodoSurface({
   const [renamingTodo, setRenamingTodo] = useState<string | null>(null);
   const [todoTitleDraft, setTodoTitleDraft] = useState("");
   const [todoDescDraft, setTodoDescDraft] = useState("");
+  /** Todos whose subtask list is folded, by todo id. */
+  const [collapsedTodos, setCollapsedTodos] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const toggleSubtasks = (id: string) => {
+    setCollapsedTodos((previous) => {
+      const next = new Set(previous);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
 
   const openCount = todos.filter((t) => t.status !== "done").length;
   useEffect(() => {
@@ -258,10 +271,10 @@ export function TodoSurface({
       className={`flex min-h-0 flex-1 flex-col bg-popover ${className ?? ""}`}
       style={style}
     >
-      <div className="flex shrink-0 flex-row items-center gap-2 border-b border-border px-3 py-2">
+      <div className="flex shrink-0 flex-row items-center gap-1 border-b border-border px-2 py-1.5">
         <div className="min-w-0 flex-1">
-          <h2 className="font-heading text-sm font-medium">📋 Shared Todos</h2>
-          <p className="text-xs text-muted-foreground">
+          <h2 className="font-heading text-xs font-medium">📋 Shared Todos</h2>
+          <p className="text-[11px] text-muted-foreground">
             {loading ? "Loading…" : `${openCount} open · ${todos.length} total`}
           </p>
         </div>
@@ -270,17 +283,17 @@ export function TodoSurface({
             aria-label={
               view === "panel" ? "Expand to canvas" : "Shrink to panel"
             }
-            size="sm"
-            variant="secondary"
+            size="xs"
+            variant="ghost"
             onPress={onToggleView}
           >
-            {view === "panel" ? "⛶ Canvas" : "◫ Panel"}
+            {view === "panel" ? "⛶" : "◫"}
           </Button>
         )}
         <Button
           aria-label="Refresh todos"
-          size="sm"
-          variant="secondary"
+          size="icon-xs"
+          variant="ghost"
           onPress={() => void mutate()}
         >
           ↻
@@ -288,8 +301,8 @@ export function TodoSurface({
         {onClose && (
           <Button
             aria-label="Close todos"
-            size="sm"
-            variant="secondary"
+            size="icon-xs"
+            variant="ghost"
             onPress={onClose}
           >
             ✕
@@ -297,7 +310,7 @@ export function TodoSurface({
         )}
       </div>
 
-      <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-3">
+      <div className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto p-2">
         {error && <p className="text-xs text-destructive">{error}</p>}
 
         <div className="flex gap-1">
@@ -305,8 +318,8 @@ export function TodoSurface({
             <Button
               key={f}
               aria-label={`Show ${f} todos`}
-              size="sm"
-              variant={filter === f ? "default" : "secondary"}
+              size="xs"
+              variant={filter === f ? "default" : "ghost"}
               onPress={() => setFilter(f)}
             >
               {f === "all" ? "All" : f === "open" ? "Open" : "Done"}
@@ -326,21 +339,22 @@ export function TodoSurface({
           const meta = STATUS_META[todo.status] ?? {
             label: todo.status,
             icon: "❓"};
+          const subtasksOpen = !collapsedTodos.has(todo.id);
           return (
             <div
               key={todo.id}
-              className="flex flex-col gap-1.5 rounded-md border border-border px-2.5 py-2"
+              className="flex flex-col gap-1 rounded-md border border-border px-2 py-1.5"
             >
-              <div className="flex items-center gap-1.5">
-                <span className="flex-1 text-sm font-medium">{todo.title}</span>
+              <div className="flex items-center gap-1">
+                <span className="flex-1 text-xs font-medium">{todo.title}</span>
                 <Badge variant="secondary">
                   {meta.icon} {meta.label}
                 </Badge>
                 <Button
                   aria-label={`Delete ${todo.title}`}
                   isDisabled={busyId === todo.id}
-                  size="sm"
-                  variant="secondary"
+                  size="icon-xs"
+                  variant="ghost"
                   onPress={() => void deleteTodo(todo)}
                 >
                   🗑
@@ -348,8 +362,8 @@ export function TodoSurface({
                 <Button
                   aria-label={`Edit ${todo.title}`}
                   isDisabled={busyId === todo.id}
-                  size="sm"
-                  variant="secondary"
+                  size="icon-xs"
+                  variant="ghost"
                   onPress={() =>
                     renamingTodo === todo.id
                       ? setRenamingTodo(null)
@@ -407,133 +421,152 @@ export function TodoSurface({
               )}
 
               <FieldSet className="gap-1">
-                <FieldLegend
-                  className="mb-0 text-[11px] text-muted-foreground"
-                  variant="label"
+                <button
+                  aria-expanded={subtasksOpen}
+                  aria-label={`${subtasksOpen ? "Hide" : "Show"} subtasks for ${todo.title}`}
+                  className="flex h-6 w-full items-center gap-1 rounded text-left text-[11px] text-muted-foreground hover:text-foreground"
+                  type="button"
+                  onClick={() => toggleSubtasks(todo.id)}
                 >
+                  <ChevronDown
+                    className={`size-3 shrink-0 transition-transform ${subtasksOpen ? "" : "-rotate-90"}`}
+                  />
                   Subtasks ({(todo.subtasks ?? []).filter((s) => s.done).length}
                   /{(todo.subtasks ?? []).length})
-                </FieldLegend>
+                </button>
 
-                {(todo.subtasks ?? []).length === 0 && (
-                  <p className="text-[11px] text-muted-foreground">
-                    No subtasks — add one below.
-                  </p>
-                )}
+                {subtasksOpen && (
+                  <>
+                    {(todo.subtasks ?? []).length === 0 && (
+                      <p className="text-[11px] text-muted-foreground">
+                        No subtasks — add one below.
+                      </p>
+                    )}
 
-                {(todo.subtasks ?? []).map((sub) => {
-                  const rowBusy = busyId === `${todo.id}:sub${sub.index}`;
-                  return (
-                    <div key={sub.index} className="flex flex-col gap-1 py-0.5">
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          aria-label={`Subtask ${sub.text}`}
-                          aria-pressed={sub.done}
-                          className={`flex flex-1 items-center gap-1.5 rounded-md px-1 py-0.5 text-left ${
-                            rowBusy
-                              ? "cursor-not-allowed opacity-60"
-                              : "cursor-pointer hover:bg-muted"
-                          }`}
-                          disabled={rowBusy}
-                          type="button"
-                          onClick={() =>
-                            void setSubtask(todo, sub.index, !sub.done)
-                          }
+                    {(todo.subtasks ?? []).map((sub) => {
+                      const rowBusy = busyId === `${todo.id}:sub${sub.index}`;
+                      return (
+                        <div
+                          key={sub.index}
+                          className="flex flex-col gap-1 py-0.5"
                         >
-                          <span aria-hidden>{sub.done ? "☑" : "☐"}</span>
-                          <div
-                            className={`prose prose-xs dark:prose-invert min-w-0 flex-1 text-xs [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 ${sub.done ? "line-through text-muted-foreground" : ""}`}
-                          >
-                            <Streamdown>{sub.text}</Streamdown>
-                          </div>
-                        </button>
-                        <Button
-                          aria-label={
-                            renamingSub === `${todo.id}:${sub.index}`
-                              ? "Cancel rename"
-                              : `Edit subtask ${sub.text}`
-                          }
-                          isDisabled={rowBusy}
-                          size="sm"
-                          variant="secondary"
-                          onPress={() => {
-                            const key = `${todo.id}:${sub.index}`;
-                            setRenamingSub((prev) =>
-                              prev === key ? null : key,
-                            );
-                            setSubRenameText(sub.text);
-                          }}
-                        >
-                          ✏️
-                        </Button>
-                        <Button
-                          aria-label={`Delete subtask ${sub.text}`}
-                          isDisabled={rowBusy}
-                          size="sm"
-                          variant="secondary"
-                          onPress={() => void deleteSubtask(todo, sub.index)}
-                        >
-                          ✕
-                        </Button>
-                      </div>
-
-                      {renamingSub === `${todo.id}:${sub.index}` && (
-                        <div className="flex gap-1 pl-6">
-                          <Input
-                            aria-label="Subtask text"
-                            className="h-7 min-w-0 flex-1 text-xs"
-                            value={subRenameText}
-                            onChange={(e) => setSubRenameText(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter") {
-                                void renameSubtask(todo, sub.index);
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              aria-label={`Subtask ${sub.text}`}
+                              aria-pressed={sub.done}
+                              className={`flex flex-1 items-center gap-1.5 rounded-md px-1 py-0.5 text-left ${
+                                rowBusy
+                                  ? "cursor-not-allowed opacity-60"
+                                  : "cursor-pointer hover:bg-muted"
+                              }`}
+                              disabled={rowBusy}
+                              type="button"
+                              onClick={() =>
+                                void setSubtask(todo, sub.index, !sub.done)
                               }
-                              if (e.key === "Escape") setRenamingSub(null);
-                            }}
-                          />
-                          <Button
-                            aria-label="Save subtask text"
-                            size="sm"
-                            variant="default"
-                            onPress={() => void renameSubtask(todo, sub.index)}
-                          >
-                            Save
-                          </Button>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
+                            >
+                              <span aria-hidden>{sub.done ? "☑" : "☐"}</span>
+                              <div
+                                className={`prose prose-xs dark:prose-invert min-w-0 flex-1 text-xs [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 ${sub.done ? "line-through text-muted-foreground" : ""}`}
+                              >
+                                <Streamdown>{sub.text}</Streamdown>
+                              </div>
+                            </button>
+                            <Button
+                              aria-label={
+                                renamingSub === `${todo.id}:${sub.index}`
+                                  ? "Cancel rename"
+                                  : `Edit subtask ${sub.text}`
+                              }
+                              isDisabled={rowBusy}
+                              size="sm"
+                              variant="secondary"
+                              onPress={() => {
+                                const key = `${todo.id}:${sub.index}`;
+                                setRenamingSub((prev) =>
+                                  prev === key ? null : key,
+                                );
+                                setSubRenameText(sub.text);
+                              }}
+                            >
+                              ✏️
+                            </Button>
+                            <Button
+                              aria-label={`Delete subtask ${sub.text}`}
+                              isDisabled={rowBusy}
+                              size="sm"
+                              variant="secondary"
+                              onPress={() =>
+                                void deleteSubtask(todo, sub.index)
+                              }
+                            >
+                              ✕
+                            </Button>
+                          </div>
 
-                <div className="mt-1 flex gap-1">
-                  <Input
-                    aria-label={`New subtask for ${todo.title}`}
-                    className="h-7 min-w-0 flex-1 text-xs"
-                    id={`new-subtask-${todo.id}`}
-                    name={`new-subtask-${todo.id}`}
-                    placeholder="New subtask… (Enter to add)"
-                    value={subDrafts[todo.id] ?? ""}
-                    onChange={(e) =>
-                      setSubDrafts((prev) => ({
-                        ...prev,
-                        [todo.id]: e.target.value}))
-                    }
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") void addSubtask(todo);
-                    }}
-                  />
-                  <Button
-                    aria-label={`Add subtask to ${todo.title}`}
-                    isDisabled={
-                      !(subDrafts[todo.id] ?? "").trim() || busyId !== null
-                    }
-                    size="sm"
-                    variant="secondary"
-                    onPress={() => void addSubtask(todo)}
-                  >
-                    ＋
-                  </Button>
-                </div>
+                          {renamingSub === `${todo.id}:${sub.index}` && (
+                            <div className="flex gap-1 pl-6">
+                              <Input
+                                aria-label="Subtask text"
+                                className="h-7 min-w-0 flex-1 text-xs"
+                                value={subRenameText}
+                                onChange={(e) =>
+                                  setSubRenameText(e.target.value)
+                                }
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") {
+                                    void renameSubtask(todo, sub.index);
+                                  }
+                                  if (e.key === "Escape") setRenamingSub(null);
+                                }}
+                              />
+                              <Button
+                                aria-label="Save subtask text"
+                                size="sm"
+                                variant="default"
+                                onPress={() =>
+                                  void renameSubtask(todo, sub.index)
+                                }
+                              >
+                                Save
+                              </Button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+
+                    <div className="mt-1 flex gap-1">
+                      <Input
+                        aria-label={`New subtask for ${todo.title}`}
+                        className="h-7 min-w-0 flex-1 text-xs"
+                        id={`new-subtask-${todo.id}`}
+                        name={`new-subtask-${todo.id}`}
+                        placeholder="New subtask… (Enter to add)"
+                        value={subDrafts[todo.id] ?? ""}
+                        onChange={(e) =>
+                          setSubDrafts((prev) => ({
+                            ...prev,
+                            [todo.id]: e.target.value}))
+                        }
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") void addSubtask(todo);
+                        }}
+                      />
+                      <Button
+                        aria-label={`Add subtask to ${todo.title}`}
+                        isDisabled={
+                          !(subDrafts[todo.id] ?? "").trim() || busyId !== null
+                        }
+                        size="icon-xs"
+                        variant="ghost"
+                        onPress={() => void addSubtask(todo)}
+                      >
+                        ＋
+                      </Button>
+                    </div>
+                  </>
+                )}
               </FieldSet>
 
               <div className="flex gap-1">
@@ -542,8 +575,8 @@ export function TodoSurface({
                     key={status}
                     aria-label={`Mark ${todo.title} as ${m.label}`}
                     isDisabled={busyId === todo.id}
-                    size="sm"
-                    variant={todo.status === status ? "default" : "secondary"}
+                    size="xs"
+                    variant={todo.status === status ? "default" : "ghost"}
                     onPress={() => void setStatus(todo, status)}
                   >
                     {m.icon} {m.label}
@@ -554,10 +587,10 @@ export function TodoSurface({
           );
         })}
 
-        <div className="mt-1 flex flex-col gap-1.5 border-t border-border pt-2">
+        <div className="mt-1 flex flex-col gap-1 border-t border-border pt-1.5">
           <Input
             aria-label="New todo title"
-            className="h-8 text-sm"
+            className="h-7 text-xs"
             id="new-todo-title"
             name="new-todo-title"
             placeholder="New todo… (Enter to add)"
@@ -569,7 +602,7 @@ export function TodoSurface({
           />
           <Textarea
             aria-label="New todo description"
-            className="min-h-10 text-sm"
+            className="min-h-8 text-xs"
             id="new-todo-description"
             name="new-todo-description"
             placeholder="Description (optional)"
@@ -579,7 +612,7 @@ export function TodoSurface({
           />
           <Button
             isDisabled={!title.trim() || creating}
-            size="sm"
+            size="xs"
             variant="default"
             onPress={() => void createTodo()}
           >

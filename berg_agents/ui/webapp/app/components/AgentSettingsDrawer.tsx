@@ -381,16 +381,17 @@ export function AgentSettingsDrawer({ sessionId }: AgentSettingsDrawerProps) {
           iconOnly ? (
             <Button
               aria-label="Agent and model settings"
-              size="icon-sm"
+              size="icon-xs"
               variant="ghost"
             >
-              <RiSettings3Line aria-hidden="true" className="size-4" />
+              <RiSettings3Line aria-hidden="true" className="size-3.5" />
             </Button>
           ) : (
             <Button
               aria-label="Agent and model settings"
-              className="border border-primary text-primary hover:bg-primary/10"
-              size="sm"
+              className="w-full justify-start rounded-md px-1.5 text-xs text-primary hover:bg-sidebar-accent"
+              size="xs"
+              variant="ghost"
             >
               <RiSettings3Line aria-hidden="true" className="size-3.5" />
               Settings

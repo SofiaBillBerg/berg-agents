@@ -714,6 +714,7 @@ function ChatContent() {
                   className="text-xs text-muted-foreground hover:text-foreground cursor-pointer"
                   size={"sm"}
                   type="button"
+                  variant="ghost"
                   onClick={() => setShowDetails((prev) => !prev)}
                 >
                   {showDetails ? "▾" : "▸"} Details & Activity
@@ -978,6 +979,7 @@ function ChatContent() {
             until the user closes it explicitly. */}
           <SurfaceDrawer
             open={sideSurfaceId !== null && activeSurface !== undefined}
+            reservedLeft={railWidth}
             view={surfaceView}
           >
             {activeSurface &&
