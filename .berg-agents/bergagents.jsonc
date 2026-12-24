@@ -256,6 +256,50 @@
             "input_price": 0,
             "output_price": 0
           }
+        },
+        "z-ai/glm-5.3-flash": {
+          "name": "z-ai/glm-5.3-flash",
+          "limit": {
+            "context": 1000000,
+            "output": 1000000
+          },
+          "options": {
+            "input_price": 0,
+            "output_price": 0
+          }
+        },
+        "qwen/qwen4-35b-a3b": {
+          "name": "qwen/qwen4-35b-a3b",
+          "limit": {
+            "context": 1000000,
+            "output": 1000000
+          },
+          "options": {
+            "input_price": 0,
+            "output_price": 0
+          }
+        },
+        "minimaxai/minimax-m3.1-flash": {
+          "name": "minimaxai/minimax-m3.1-flash",
+          "limit": {
+            "context": 256000,
+            "output": 235929
+          },
+          "options": {
+            "input_price": 0,
+            "output_price": 0
+          }
+        },
+        "nvidia/nemotron-3-ultra-550b-a55b": {
+          "name": "nvidia/nemotron-3-ultra-550b-a55b",
+          "limit": {
+            "context": 1000000,
+            "output": 1000000
+          },
+          "options": {
+            "input_price": 0,
+            "output_price": 0
+          }
         }
       }
     },

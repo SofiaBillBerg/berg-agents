@@ -41,7 +41,6 @@
       "src": "/favicon/web-app-manifest-512x512.png",
       "sizes": "512x512",
       "type": "image/png",
-      "form_factor": "wide",
       "label": "Berg Agents desktop view"
     },
     {
@@ -50,6 +49,19 @@
       "type": "image/png",
       "form_factor": "narrow",
       "label": "Berg Agents mobile view"
+    },
+{
+"src": "/favicon/screenshot-iPhone15Pro.png",
+      "sizes": "1179x2556",
+      "type": "image/png",
+      "label": "Berg Agents iPhone 15 Pro view"
+    },
+{
+"src": "/favicon/screenshot-laptop-w-1440.png",
+      "sizes": "2880x3654",
+      "type": "image/png",
+      "form_factor": "wide",
+      "label": "Berg Agents laptop view"
     }
   ],
   "theme_color": "#7d029c",
