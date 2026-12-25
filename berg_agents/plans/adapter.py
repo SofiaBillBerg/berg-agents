@@ -56,6 +56,20 @@ DEEP_TODO_TOOLS: frozenset[str] = frozenset({
     "update_todo_statuses",
     "write_todos"})
 
+#: ``read_todos`` takes no arguments, but models routinely pass it a
+#: hallucinated ``status`` filter. The description names that trap (team
+#: status lives in ``check_teammates``) and the retry budget gives a small
+#: model room to self-correct instead of failing the turn at 3.
+_READ_TODOS_DESCRIPTION = """\
+Read the current todo list state, subtask hierarchy included.
+
+Takes NO arguments — there is no status filter; call it with none to see
+the whole list. For team member progress and the shared task list's
+status, use check_teammates instead.
+"""
+
+READ_TODOS_MAX_RETRIES = 6
+
 
 def enable_deep_todo_subtasks() -> None:
     """Make pydantic-deep's deep-todo toolset carry subtask hierarchy.
@@ -67,7 +81,10 @@ def enable_deep_todo_subtasks() -> None:
     land as orphan files. Berg's file model is authoritative for todos,
     so the flag is forced on at the one seam the library exposes, the
     ``create_todo_toolset`` symbol its entry point resolves from its
-    module globals. Idempotent: the swap happens once per process.
+    module globals. The same swap carries berg's ``read_todos``
+    description (no arguments; team status via ``check_teammates``) and
+    its raised retry budget. Idempotent: the swap happens once per
+    process.
     """
     import pydantic_deep.agent as deep_agent_module
 
@@ -77,10 +94,17 @@ def enable_deep_todo_subtasks() -> None:
 
     def _todo_toolset_factory(*args: Any, **kwargs: Any) -> Any:
         kwargs["enable_subtasks"] = True
-        return original(*args, **kwargs)
+        descriptions = dict(kwargs.get("descriptions") or {})
+        descriptions.setdefault("read_todos", _READ_TODOS_DESCRIPTION)
+        kwargs["descriptions"] = descriptions
+        toolset = original(*args, **kwargs)
+        read_tool = getattr(toolset, "tools", {}).get("read_todos")
+        if read_tool is not None:
+            read_tool.max_retries = READ_TODOS_MAX_RETRIES
+        return toolset
 
-    _todo_toolset_factory._berg_subtasks_enabled = True  # type: ignore[attr-defined]
-    deep_agent_module.create_todo_toolset = _todo_toolset_factory
+    _todo_toolset_factory._berg_subtasks_enabled = True  # ty: ignore[missing-attribute]
+    deep_agent_module.create_todo_toolset = _todo_toolset_factory  # ty: ignore[invalid-assignment]
 
 
 class BergPlanStore:

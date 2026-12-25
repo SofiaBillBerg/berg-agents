@@ -41,13 +41,17 @@ def test_bind_swaps_agent_team_global_and_assign_writes_store(
     import pydantic_deep.features.teams.toolset as teams_toolset_module
 
     original = teams_toolset_module.AgentTeam
+    # A coordinating agent built earlier in the suite already applied the
+    # bind process-wide; the swap is then a no-op and identity holds.
+    already = getattr(original, "_berg_shared_todo_list", False)
     try:
         bind_team_shared_todo_list(root_dir=str(tmp_path))
         # Idempotent: a second call must not rebind or fail.
         bind_team_shared_todo_list(root_dir=str(tmp_path))
 
         patched = teams_toolset_module.AgentTeam
-        assert patched is not original
+        if not already:
+            assert patched is not original
         assert getattr(patched, "_berg_shared_todo_list", False)
 
         team = patched(name="t", members=[], task_manager=None)

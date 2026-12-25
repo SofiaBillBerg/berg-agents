@@ -405,8 +405,8 @@ def bind_team_shared_todo_list(root_dir: str | Path | None = None) -> None:
         kwargs["shared_todos"] = collab
         return original(**kwargs)
 
-    _agent_team_factory._berg_shared_todo_list = True  # type: ignore[attr-defined]
-    teams_toolset_module.AgentTeam = _agent_team_factory
+    _agent_team_factory._berg_shared_todo_list = True  # ty: ignore[missing-attribute]
+    teams_toolset_module.AgentTeam = _agent_team_factory  # ty: ignore[invalid-assignment]
 
 
 def berg_team_toolset(subagents: Any, agent_factory: Any = None) -> Any:

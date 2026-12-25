@@ -628,7 +628,9 @@ def _deep_agent_for_one_path(
             "member is already running it in the background. Do not delegate "
             "the same work again with task or start another member for it: "
             "use check_teammates to follow the assignment, and wait for its "
-            "result before deciding what comes next."
+            "result before deciding what comes next. read_todos takes no "
+            "arguments (there is no status filter); the shared task list's "
+            "status is what check_teammates reports."
         )
         instructions = (
             f"{instructions}\n\n{coordination_note}"
@@ -1336,13 +1338,15 @@ def _assemble(
         # The workspace every file tool acts on (the console capability's
         # tools resolve against it; containment and the operator-granted
         # authored-capabilities directory are enforced against it per call).
-        # The path_authority entry grants the authored-capabilities
+        # The authority entry grants the authored-capabilities
         # directory — outside the workspace on purpose — the 'operator'
         # authority CapabilityCreation demands, without loosening the
         # workspace root itself.
         LocalWorkspace(
             working_dir=root_dir,
-            path_authority={str(authored_capabilities_dir()): "operator"},
+            authority={
+                ".": "operator",
+                str(authored_capabilities_dir()): "operator"},
             defer_loading=False,
             read_only=profile.read_only,
         ),

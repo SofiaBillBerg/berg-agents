@@ -298,8 +298,12 @@ def test_the_exported_file_builds_an_agent(tmp_path: Path) -> None:
     carried = {
         type(cap).__name__ for cap in (root.capabilities if root else [])
     }
-    # The two you made declarable, carried by the rebuilt agent.
-    assert {"PlanTools", "SharedContextTools"} <= carried
+    # SharedContextTools, made declarable, carried by the rebuilt agent.
+    # PlanTools is deliberately absent on a coordinating agent: its
+    # deep-todo surface carries subtasks now, and the two toolsets
+    # collide on ``add_subtask``.
+    assert {"SharedContextTools"} <= carried
+    assert "PlanTools" not in carried
     # Declared by nobody: berg's assembly supplies the working ones. A
     # file that declared them could only name them native-only, which
     # fails on berg's models - so their absence from the file is the fix.
@@ -431,10 +435,7 @@ def test_an_export_from_a_built_agent_carries_its_plugins(
     agent = build_module.build_agent("general", spec=spec)
     root = getattr(agent, "_root_capability", None)
     carried = {type(c).__name__ for c in (root.capabilities if root else [])}
-    assert {
-        "PlanTools",
-        "SharedContextTools",
-        "BergConsoleCapability"} <= carried
+    assert {"SharedContextTools", "BergConsoleCapability"} <= carried
 
 
 def test_the_permissions_block_compiles_to_one_ruleset() -> None:

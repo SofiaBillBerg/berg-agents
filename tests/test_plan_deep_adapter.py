@@ -277,7 +277,10 @@ def test_deep_todo_subtasks_bind_forces_flag() -> None:
     """Berg's bind forces enable_subtasks on pydantic-deep's todo factory."""
     import pydantic_deep.agent as deep_agent_module
 
-    from berg_agents.plans.adapter import enable_deep_todo_subtasks
+    from berg_agents.plans.adapter import (
+        READ_TODOS_MAX_RETRIES,
+        enable_deep_todo_subtasks,
+    )
 
     original = deep_agent_module.create_todo_toolset
     already = getattr(original, "_berg_subtasks_enabled", False)
@@ -290,6 +293,10 @@ def test_deep_todo_subtasks_bind_forces_flag() -> None:
             toolset = patched(id="test-todos-bind")
             assert "add_subtask" in toolset.tools
             assert "set_dependency" in toolset.tools
+            read_tool = toolset.tools["read_todos"]
+            assert "check_teammates" in (read_tool.description or "")
+            assert "NO arguments" in (read_tool.description or "")
+            assert read_tool.max_retries == READ_TODOS_MAX_RETRIES
         # Idempotent: a second call leaves the swap in place.
         enable_deep_todo_subtasks()
         assert deep_agent_module.create_todo_toolset is patched
