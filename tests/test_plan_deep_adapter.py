@@ -150,6 +150,153 @@ def test_write_todos_matches_slug_for_library_ids(tmp_path: Path) -> None:
     assert doc.status == "done"
 
 
+def test_apply_todos_writes_children_as_parent_checklist(
+    tmp_path: Path,
+) -> None:
+    """Library children (parent_id) land as checklist lines in the parent file."""
+    store = BergPlanStore(directory=tmp_path)
+    store.apply_todos([
+        Todo(
+            id="parent1",
+            content="Parent task",
+            status="in_progress",
+            active_form="Working",
+        ),
+        Todo(
+            id="child_a",
+            content="First step",
+            status="pending",
+            active_form="",
+            parent_id="parent1",
+        ),
+        Todo(
+            id="child_b",
+            content="Second step",
+            status="completed",
+            active_form="",
+            parent_id="parent1",
+        )])
+    # One file only: the parent, carrying the checklist.
+    assert [doc.id for doc in store.read_all()] == ["parent_task"]
+    doc = store.get("parent_task")
+    assert doc is not None
+    assert doc.subtasks == [
+        {"index": 0, "text": "First step", "done": False},
+        {"index": 1, "text": "Second step", "done": True}]
+    text = (tmp_path / "parent_task.md").read_text(encoding="utf-8")
+    assert "- [ ] First step" in text
+    assert "- [x] Second step" in text
+
+
+def test_subtasks_round_trip_through_to_todos(tmp_path: Path) -> None:
+    """File checklist subtasks hydrate to child todos and back without loss."""
+    _write(
+        tmp_path,
+        "plan",
+        "# Plan\n\n**Status:** todo\n\n"
+        "## Subtasks\n\n- [x] Done step\n- [ ] Open step\n\n"
+        "## Notes\n",
+    )
+    store = BergPlanStore(directory=tmp_path)
+    todos = store.to_todos()
+    children = [t for t in todos if t.parent_id == "plan"]
+    assert [(c.id, c.content, c.status) for c in children] == [
+        ("plan#0", "Done step", "completed"),
+        ("plan#1", "Open step", "pending")]
+    store.apply_todos(todos)
+    doc = store.get("plan")
+    assert doc is not None
+    assert doc.subtasks == [
+        {"index": 0, "text": "Done step", "done": True},
+        {"index": 1, "text": "Open step", "done": False}]
+    assert [d.id for d in store.read_all()] == ["plan"]
+
+
+def test_apply_todos_removed_child_leaves_checklist(tmp_path: Path) -> None:
+    """Omitting a child from write_todos removes its checklist line on disk."""
+    store = BergPlanStore(directory=tmp_path)
+    parent = Todo(id="p1", content="Parent", status="pending", active_form="")
+    keep = Todo(
+        id="k1",
+        content="Keep step",
+        status="pending",
+        active_form="",
+        parent_id="p1",
+    )
+    drop = Todo(
+        id="k2",
+        content="Drop step",
+        status="pending",
+        active_form="",
+        parent_id="p1",
+    )
+    store.apply_todos([parent, keep, drop])
+    store.apply_todos([parent, keep])
+    doc = store.get("parent")
+    assert doc is not None
+    assert doc.subtasks == [{"index": 0, "text": "Keep step", "done": False}]
+    store.apply_todos([parent])
+    doc = store.get("parent")
+    assert doc is not None
+    assert doc.subtasks == []
+
+
+def test_apply_todos_orphan_child_becomes_own_file(tmp_path: Path) -> None:
+    """A child whose parent resolves nowhere stays visible as its own item."""
+    store = BergPlanStore(directory=tmp_path)
+    store.apply_todos([
+        Todo(
+            id="orphan1",
+            content="Orphan step",
+            status="pending",
+            active_form="",
+            parent_id="no_such_parent",
+        )
+    ])
+    assert [doc.id for doc in store.read_all()] == ["orphan_step"]
+
+
+def test_write_todos_strips_echoed_id_prefix(tmp_path: Path) -> None:
+    """A ``[id]`` echoed from read_todos output matches its item, title cleaned."""
+    _write(tmp_path, "fix_auth", schema.new_file("Fix auth"))
+    store = BergPlanStore(directory=tmp_path)
+    store.apply_todos([
+        Todo(
+            id="7",
+            content="[fix_auth] Fix auth",
+            status="pending",
+            active_form="",
+        )
+    ])
+    docs = store.read_all()
+    assert [doc.id for doc in docs] == ["fix_auth"]
+    assert docs[0].title == "Fix auth"
+
+
+def test_deep_todo_subtasks_bind_forces_flag() -> None:
+    """Berg's bind forces enable_subtasks on pydantic-deep's todo factory."""
+    import pydantic_deep.agent as deep_agent_module
+
+    from berg_agents.plans.adapter import enable_deep_todo_subtasks
+
+    original = deep_agent_module.create_todo_toolset
+    already = getattr(original, "_berg_subtasks_enabled", False)
+    enable_deep_todo_subtasks()
+    try:
+        patched = deep_agent_module.create_todo_toolset
+        assert getattr(patched, "_berg_subtasks_enabled", False)
+        if not already:
+            assert patched is not original
+            toolset = patched(id="test-todos-bind")
+            assert "add_subtask" in toolset.tools
+            assert "set_dependency" in toolset.tools
+        # Idempotent: a second call leaves the swap in place.
+        enable_deep_todo_subtasks()
+        assert deep_agent_module.create_todo_toolset is patched
+    finally:
+        deep_agent_module.create_todo_toolset = original
+
+
 @pytest.mark.asyncio
 async def test_claim_and_dependencies_survive_restart(tmp_path: Path) -> None:
     """Claims, assignments and dependencies live on disk for a restarted team."""

@@ -105,6 +105,7 @@ The modules every turn path runs through.
 - **`plans/capability.py`**: The plan tools as a capability with the `plan_tools` toolset id, plus the `from_spec` that lets a spec file name it
 - **`agent_utilities/spec_export.py`**: Walks a built agent and writes three-form capability entries carrying real arguments, so an exported spec rebuilds the agent
 - **`plans/tools.py`**: The plan tools themselves, over Markdown files the user edits by hand
+- **`plans/adapter.py`**: The adapter between berg's files and pydantic-deep's models — [[berg_agents/plans/adapter.py#BergPlanStore]] maps file checklists to library child todos and back (`parent_id` ⇄ `## Subtasks` lines), and [[berg_agents/plans/adapter.py#enable_deep_todo_subtasks]] forces `enable_subtasks` on the library's todo factory so the hierarchy survives `write_todos`
 - **`ui/route_handlers/plans.py`**: `/api/plans/tools/{tool}` — the panel's data path, resolving the same project-scoped tools a turn carries
 
 ### Data Storage
@@ -116,7 +117,7 @@ Where a session's data is persisted.
 - **Coordination Traffic**: Postgres — one row per message the peer bus delivers, by `durable_management/coordination.py` over the shared pool, `project_id`-scoped so one database serves many projects. Delivery itself is in-process: [[berg_agents/coordination/bus.py#BergMessageBus]] is the library's own `InMemoryMessageBus` with one override, never a re-implementation
 - **Conversation Checkpoints**: Postgres — `durable_management/checkpoints.py` implements pydantic-deep's `CheckpointStore` Protocol over the same pool, messages serialised through pydantic-ai's own `ModelMessagesTypeAdapter`. Off unless a `checkpoints` config block asks for it
 - **Transcript Storage**: JSONL files for autosaved session history — the user reads and manages these by hand
-- **Plan Store**: Markdown files under `~/.berg-agents/projects/<project-id>/todos/`, written by both the agent and the user — berg's own (`berg_agents/plans/`), not a plugin's. With no project in play the global `~/.berg-agents/todos/` is used, per `resolve_data_dir`; never the working directory
+- **Plan Store**: Markdown files under `~/.berg-agents/projects/<project-id>/todos/`, written by both the agent and the user — berg's own (`berg_agents/plans/`), not a plugin's. With no project in play the global `~/.berg-agents/todos/` is used, per `resolve_data_dir`; never the working directory. Berg's file checklist is the authoritative subtask representation: a coordinating agent's deep-todo tools map onto it through `PlanTodoSync` (children are checklist lines in the parent file, never separate files), peers use the plan tools directly, and the Todos panel reads the same files via `/api/plans/tools/{tool}`
 
 ### Configuration Management
 

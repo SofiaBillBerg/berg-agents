@@ -23,7 +23,7 @@ from typing import Any, cast
 
 import pytest
 
-from pydantic_ai.exceptions import ApprovalRequired
+from pydantic_ai.exceptions import ApprovalRequired, ModelRetry
 
 from berg_agents.coordination.gate import CoordinationGate
 
@@ -52,12 +52,13 @@ async def test_an_assignment_blocks_a_duplicate_task_call() -> None:
         "task_description": "Write verify-e.txt"}
     with pytest.raises(ApprovalRequired):
         await _before(gate, "assign_task", assignment)
-    result = await _before(
-        gate,
-        "task",
-        {"subagent_type": "general", "description": "Write verify-e.txt"},
-    )
-    assert "already assigned" in result
+    with pytest.raises(ModelRetry) as refused:
+        await _before(
+            gate,
+            "task",
+            {"subagent_type": "general", "description": "Write verify-e.txt"},
+        )
+    assert "already assigned" in str(refused.value)
     # Different work is still allowed through the gate (parks for approval).
     with pytest.raises(ApprovalRequired):
         await _before(gate, "task", {"description": "Write something else"})
