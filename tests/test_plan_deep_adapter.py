@@ -27,20 +27,22 @@ of the deep-agent deps from disk.
 from __future__ import annotations
 
 import asyncio
+
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from pydantic_ai_todo.types import Todo
+
 from berg_agents.plans import schema
 from berg_agents.plans.adapter import (
-    BergPlanStore,
     BergCollabTodoList,
+    BergPlanStore,
     PlanTodoSync,
 )
 from berg_agents.plans.capability import PlanTools, build_plans_toolset
 from berg_agents.plans.store import plan_lock
-from pydantic_ai_todo.types import Todo
 
 
 def _write(tmp_path: Path, item_id: str, text: str) -> Path:

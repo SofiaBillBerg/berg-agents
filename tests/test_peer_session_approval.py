@@ -36,6 +36,7 @@ guards an internal is entitled to read it.
 from __future__ import annotations
 
 import json
+
 from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any, cast
@@ -50,6 +51,7 @@ from berg_agents.ui.live_run import LiveRun
 # ruff: ignore[import-private-name] - the durable step and the busy gate
 # are the units under test
 from berg_agents.ui.route_handlers.chat import _busy_peer_detail, _durable_step
+
 
 _PARENT = "parent1"
 _PEER = "peer1"

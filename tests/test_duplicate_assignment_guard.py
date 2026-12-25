@@ -22,6 +22,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
+
 from pydantic_ai.exceptions import ApprovalRequired
 
 from berg_agents.coordination.gate import CoordinationGate

@@ -26,8 +26,8 @@ reason the format is Markdown and not a database row nobody can open.
 """
 
 from berg_agents.plans.adapter import (
-    BergPlanStore,
     BergCollabTodoList,
+    BergPlanStore,
     PlanTodoSync,
 )
 from berg_agents.plans.capability import PlanTools, build_plans_toolset
@@ -47,8 +47,8 @@ __all__ = [
     "PARAMETER",
     "PLANS_SUBDIR",
     "SUBDIR",
-    "BergPlanStore",
     "BergCollabTodoList",
+    "BergPlanStore",
     "PlanTodoSync",
     "PlanTools",
     "bind",

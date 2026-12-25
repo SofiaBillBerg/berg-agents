@@ -44,6 +44,7 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+
 from pydantic_ai import Agent, DeferredToolRequests
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.conversation_store import ConversationEntry, ConversationRecord
@@ -68,6 +69,7 @@ from berg_agents.durable_management.conversation_store import (
     SessionSummary,
 )
 from berg_agents.ui import live_run
+
 
 _PARENT = "parent__berg-agents"
 _PEER = "peer__berg-agents"
@@ -558,6 +560,7 @@ async def test_record_turn_carries_messages_and_park_in_one_write() -> None:
 def _handle(**overrides: Any) -> Any:
     """A task handle as the library's task manager holds it."""
     from types import SimpleNamespace
+
     from subagents_pydantic_ai.types import TaskStatus
 
     values: dict[str, Any] = {
