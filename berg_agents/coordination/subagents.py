@@ -374,6 +374,41 @@ def _agent_complexity(name: str) -> str | None:
         return None
 
 
+def bind_team_shared_todo_list(root_dir: str | Path | None = None) -> None:
+    """Make pydantic-deep's spawned teams share Berg's CollabTodo store.
+
+    The library builds ``AgentTeam`` without ``shared_todos``, so every
+    team silently gets the in-memory ``SharedTodoList`` and the todos
+    ``assign_task`` creates vanish on restart. The one seam the library
+    exposes is the ``AgentTeam`` symbol its ``spawn_team`` closure
+    resolves from its module globals, so swapping that one symbol for a
+    factory that injects ``shared_todos`` is the bridge: no library
+    code is copied or modified.
+
+    Idempotent: the swap happens once per process.
+
+    :param root_dir: Workspace root the CollabTodo store binds to;
+        resolved from the configuration when omitted.
+    """
+    import pydantic_deep.features.teams.toolset as teams_toolset_module
+
+    original = getattr(teams_toolset_module, "AgentTeam", None)
+    if original is None or getattr(original, "_berg_shared_todo_list", False):
+        return
+    if root_dir is None:
+        root_dir = _root_for_config()
+    from berg_agents.plans.adapter import BergCollabTodoList
+
+    collab = BergCollabTodoList(root_dir=root_dir)
+
+    def _agent_team_factory(**kwargs: Any) -> Any:
+        kwargs["shared_todos"] = collab
+        return original(**kwargs)
+
+    _agent_team_factory._berg_shared_todo_list = True  # type: ignore[attr-defined]
+    teams_toolset_module.AgentTeam = _agent_team_factory
+
+
 def berg_team_toolset(subagents: Any, agent_factory: Any = None) -> Any:
     """The team surface: flat peers, a shared todo list, one execution engine.
 
@@ -394,6 +429,8 @@ def berg_team_toolset(subagents: Any, agent_factory: Any = None) -> Any:
     :return: The team toolset, sharing its registry and engine.
     """
     from pydantic_deep.features.teams import create_team_toolset
+
+    bind_team_shared_todo_list()
 
     # The bus is not bound here. ``message_teammate`` sends on the team's
     # own bus, which pydantic-deep's ``Team`` primitive owns and berg is

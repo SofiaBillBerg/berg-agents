@@ -109,11 +109,16 @@ class CoordinationGate(AbstractCapability[Any]):
             return args
         # An assignment already given to a team member must not be duplicated
         # by a ``task`` call for the same description: the member is doing it.
-        # Returning a plain refusal (not ApprovalRequired) keeps a second card
+        # A ModelRetry refusal (not ApprovalRequired) keeps a second card
         # off the parent and lets the model read check_teammates instead.
         if name == "task" and self._duplicates_assignment(args):
             logger.info("coordination gate: refusing duplicate task call")
-            return (
+            # ModelRetry (not ApprovalRequired) keeps a second card off the
+            # parent: the hook's return value replaces the tool arguments,
+            # so a returned string would reach the tool as **kwargs.
+            from pydantic_ai.exceptions import ModelRetry
+
+            raise ModelRetry(
                 "Error: this work is already assigned to a team member. "
                 "Use check_teammates to follow its progress; do not delegate "
                 "it again."

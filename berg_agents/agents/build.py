@@ -503,6 +503,7 @@ def _deep_agent_for_one_path(
         berg_default_model,
         berg_model_ids,
         berg_roster_configs,
+        bind_team_shared_todo_list,
         peer_factory,
         remember_task_manager,
         shared_registry,
@@ -523,6 +524,19 @@ def _deep_agent_for_one_path(
         if coordinating
         else shared_registry()
     )
+    if coordinating:
+        # Teams share berg's CollabTodo store, not the library's in-memory
+        # list. The library builds AgentTeam without shared_todos; the one
+        # seam is the AgentTeam symbol spawn_team resolves at call time,
+        # swapped once per process (idempotent) and bound to this root.
+        bind_team_shared_todo_list(root_dir)
+        # The deep-todo toolset ships with subtasks off, dropping the
+        # parent_id hierarchy in write_todos before berg's store ever
+        # sees it. Force it on at the same kind of seam: berg's file
+        # checklist is authoritative for todos.
+        from berg_agents.plans.adapter import enable_deep_todo_subtasks
+
+        enable_deep_todo_subtasks()
     factory = peer_factory(session_id or "", root_dir)
     toolsets = list(agent_kwargs.get("toolsets") or [])
     if coordinating:
@@ -1433,13 +1447,23 @@ def _assemble(
     # id (``plan_tools``), so a tool filter can name the plan tools as a
     # unit and the agent's own list declares them. Bound to the project,
     # because the store's directory is resolved from it.
-    agent_kwargs["capabilities"].append(
-        PlanTools(
-            root_dir=root_dir, defer_loading=defer, description=_PLAN_CATALOG
+    #
+    # A coordinating agent carries the deep-todo toolset instead (built by
+    # create_deep_agent, subtasks enabled, synced by PlanTodoSync below):
+    # two subtask surfaces on one agent collide on tool names
+    # (``add_subtask``) and race on the same checklist. Peers, who get no
+    # deep-todo toolset, keep the plan tools as their one todo surface.
+    # The Todos panel reads the same files either way.
+    if not (profile.delegation and not inside_delegation):
+        agent_kwargs["capabilities"].append(
+            PlanTools(
+                root_dir=root_dir,
+                defer_loading=defer,
+                description=_PLAN_CATALOG,
+            )
         )
-    )
     # Keep the coordinating agent's deep-todo list (and every peer's deps)
-    # backed by the same Markdown files as the plan tools above.
+    # backed by the same Markdown files the Todos panel reads.
     agent_kwargs["capabilities"].append(PlanTodoSync(root_dir=root_dir))
 
     # The model this conversation runs under, answered per request step

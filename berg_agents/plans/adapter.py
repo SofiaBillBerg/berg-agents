@@ -57,6 +57,32 @@ DEEP_TODO_TOOLS: frozenset[str] = frozenset({
     "write_todos"})
 
 
+def enable_deep_todo_subtasks() -> None:
+    """Make pydantic-deep's deep-todo toolset carry subtask hierarchy.
+
+    ``create_deep_agent`` builds it with the library default
+    ``enable_subtasks=False``, which drops ``parent_id`` (and
+    ``depends_on``) in ``write_todos`` — hierarchy the model sent never
+    reaches ``deps.todos``, berg's checklist stays empty, and children
+    land as orphan files. Berg's file model is authoritative for todos,
+    so the flag is forced on at the one seam the library exposes, the
+    ``create_todo_toolset`` symbol its entry point resolves from its
+    module globals. Idempotent: the swap happens once per process.
+    """
+    import pydantic_deep.agent as deep_agent_module
+
+    original = getattr(deep_agent_module, "create_todo_toolset", None)
+    if original is None or getattr(original, "_berg_subtasks_enabled", False):
+        return
+
+    def _todo_toolset_factory(*args: Any, **kwargs: Any) -> Any:
+        kwargs["enable_subtasks"] = True
+        return original(*args, **kwargs)
+
+    _todo_toolset_factory._berg_subtasks_enabled = True  # type: ignore[attr-defined]
+    deep_agent_module.create_todo_toolset = _todo_toolset_factory
+
+
 class BergPlanStore:
     """Field-scoped, serialized access to one pinned Markdown todo directory."""
 
@@ -120,7 +146,12 @@ class BergPlanStore:
             return schema.parse(updated, item_id, str(path))
 
     def to_todos(self) -> list[Any]:
-        """Map the Markdown items onto pydantic-deep ``Todo`` objects."""
+        """Map the Markdown items onto pydantic-deep ``Todo`` objects.
+
+        Berg's file checklist is the subtask representation: each subtask
+        hydrates to a child ``Todo`` (``parent_id`` set), so the agent and
+        the panel read one list.
+        """
         from pydantic_ai_todo.types import Todo
 
         with self._lock():
@@ -150,6 +181,17 @@ class BergPlanStore:
                         depends_on=list(doc.blocked_by),
                     )
                 )
+                for sub in doc.subtasks:
+                    out.append(
+                        Todo(
+                            id=f"{doc.id}#{sub['index']}",
+                            content=sub["text"],
+                            status=("completed" if sub["done"] else "pending"),
+                            active_form=sub["text"],
+                            parent_id=doc.id,
+                            depends_on=[],
+                        )
+                    )
             return out
 
     def _unique_id(self, content: str) -> str:
@@ -163,19 +205,72 @@ class BergPlanStore:
         return candidate
 
     @staticmethod
-    def _id_for_todo(todo: Any, docs: dict[str, schema.TodoDoc]) -> str:
+    def _echoed_id(content: str, docs: dict[str, schema.TodoDoc]) -> str | None:
+        """The item a leading ``[id]`` prefix names, when it names one on disk.
+
+        The library renders todos as ``[slug] Title``; a model copying that
+        line into ``write_todos`` carries the id inside the content, which
+        breaks slug matching (duplicate file, original deleted). The
+        bracket counts only when it names an existing item, so a
+        legitimate bracketed title is untouched.
+        """
+        if not content.startswith("["):
+            return None
+        end = content.find("] ")
+        if end <= 0:
+            return None
+        candidate = content[1:end]
+        return candidate if candidate in docs else None
+
+    @staticmethod
+    def _id_for_todo(
+        todo_id: str, title: str, docs: dict[str, schema.TodoDoc]
+    ) -> str:
         """Match a library Todo to an on-disk item without creating duplicates.
 
         A ``write_todos`` call may carry a freshly generated 8-hex id for an
         item already on disk under Berg's slug id; matching by title in that
         case keeps one file per item.
         """
-        if todo.id in docs:
-            return todo.id
-        slug = schema.slug_for(todo.content)
-        if slug in docs:
-            return slug
-        return slug
+        if todo_id in docs:
+            return todo_id
+        return schema.slug_for(title)
+
+    def _apply_root_file(
+        self, todo: Any, docs: dict[str, schema.TodoDoc], wanted: set[str]
+    ) -> str:
+        """Write one root todo to its file; return the file's item id."""
+        echoed = self._echoed_id(todo.content, docs)
+        title = todo.content[len(echoed) + 3 :] if echoed else todo.content
+        item_id = echoed or self._id_for_todo(todo.id, title, docs)
+        wanted.add(item_id)
+        path = self._path(item_id)
+        status = schema.DEEP_TO_STATUS.get(todo.status, "todo")
+        blocked_by = list(getattr(todo, "depends_on", []) or [])
+        if status == "blocked":
+            # Berg's on-disk state stays todo/in_progress; blocked is
+            # derived from the dependency list on hydration.
+            status = docs[item_id].status if item_id in docs else "todo"
+        fields: dict[str, Any] = {
+            "title": title,
+            "status": status,
+            "blocked_by": blocked_by,
+            "active_form": getattr(todo, "active_form", "") or None}
+        if not path.is_file():
+            path.write_text(schema.new_file(title), encoding="utf-8")
+        existing = path.read_text(encoding="utf-8")
+        updated = schema.patch(existing, **fields)
+        if updated != existing:
+            path.write_text(updated, encoding="utf-8")
+        return item_id
+
+    @staticmethod
+    def _subtask_items(kids: list[Any]) -> list[dict[str, Any]]:
+        """Render library child todos as berg checklist items."""
+        return [
+            {"text": kid.content, "done": kid.status == "completed"}
+            for kid in kids
+        ]
 
     def apply_todos(self, todos: list[Any]) -> None:
         """Apply a whole-list ``write_todos`` as per-item diffs on disk.
@@ -183,32 +278,61 @@ class BergPlanStore:
         Untouched files (and untouched sections within touched files) stay
         byte-identical; files absent from ``todos`` are removed, matching the
         library's replace-list semantics.
+
+        Berg's file model is authoritative for subtasks: a library child
+        (``parent_id`` set) is a checklist line in its parent's file, never
+        a file of its own. A surviving parent's checklist is replaced by
+        its children in the list (empty when none), so removals land on
+        disk too. A child whose parent resolves nowhere becomes its own
+        file — visible beats lost.
         """
         with self._lock():
             self.directory.mkdir(parents=True, exist_ok=True)
             docs = {doc.id: doc for doc in self.read_all()}
+            roots = [t for t in todos if not getattr(t, "parent_id", None)]
+            children = [t for t in todos if getattr(t, "parent_id", None)]
             wanted: set[str] = set()
-            for todo in todos:
-                item_id = self._id_for_todo(todo, docs)
-                wanted.add(item_id)
-                path = self._path(item_id)
-                status = schema.DEEP_TO_STATUS.get(todo.status, "todo")
-                blocked_by = list(getattr(todo, "depends_on", []) or [])
-                if status == "blocked":
-                    # Berg's on-disk state stays todo/in_progress; blocked is
-                    # derived from the dependency list on hydration.
-                    status = docs[item_id].status if item_id in docs else "todo"
-                fields: dict[str, Any] = {
-                    "title": todo.content,
-                    "status": status,
-                    "blocked_by": blocked_by,
-                    "active_form": getattr(todo, "active_form", "") or None}
-                if not path.is_file():
-                    path.write_text(
-                        schema.new_file(todo.content), encoding="utf-8"
-                    )
+            # Library id -> file id for every surviving root, so a child's
+            # parent_id resolves to the file its checklist line belongs in.
+            root_files: dict[str, str] = {}
+            for todo in roots:
+                item_id = self._apply_root_file(todo, docs, wanted)
+                root_files[todo.id] = item_id
+                root_files.setdefault(item_id, item_id)
+            by_parent: dict[str, list[Any]] = {}
+            for child in children:
+                by_parent.setdefault(child.parent_id, []).append(child)
+            settled: set[str] = set()
+            for parent_ref, kids in by_parent.items():
+                parent_file = root_files.get(parent_ref)
+                if (
+                    parent_file is None
+                    and parent_ref in docs
+                    and parent_ref in wanted
+                ):
+                    parent_file = parent_ref
+                if parent_file is None:
+                    for kid in kids:
+                        file_id = self._apply_root_file(kid, docs, wanted)
+                        root_files[kid.id] = file_id
+                        root_files.setdefault(file_id, file_id)
+                    continue
+                settled.add(parent_file)
+                path = self._path(parent_file)
                 existing = path.read_text(encoding="utf-8")
-                updated = schema.patch(existing, **fields)
+                updated = schema.patch(
+                    existing, subtasks=self._subtask_items(kids)
+                )
+                if updated != existing:
+                    path.write_text(updated, encoding="utf-8")
+            # Surviving parents with no children in the list lose their
+            # checklist (replace-list semantics: removal is a removal).
+            for file_id in wanted - settled:
+                path = self._path(file_id)
+                if not path.is_file():
+                    continue
+                existing = path.read_text(encoding="utf-8")
+                updated = schema.patch(existing, subtasks=[])
                 if updated != existing:
                     path.write_text(updated, encoding="utf-8")
             for item_id in set(docs) - wanted:
