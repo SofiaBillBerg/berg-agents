@@ -273,7 +273,9 @@ export function TodoSurface({
     >
       <div className="flex shrink-0 flex-row items-center gap-1 border-b border-border px-2 py-1.5">
         <div className="min-w-0 flex-1">
-          <h2 className="font-heading text-xs font-medium">📋 Shared Todos</h2>
+          <h2 className="font-heading text-xs font-medium">
+            📋 Collaborative Todos
+          </h2>
           <p className="text-[11px] text-muted-foreground">
             {loading ? "Loading…" : `${openCount} open · ${todos.length} total`}
           </p>

@@ -507,6 +507,7 @@ def _deep_agent_for_one_path(
         remember_task_manager,
         shared_registry,
     )
+    from berg_agents.plans.store import plans_dir
     from pydantic_deep import create_deep_agent
     from subagents_pydantic_ai.factory import create_agent_factory_toolset
 
@@ -664,6 +665,9 @@ def _deep_agent_for_one_path(
         # the lead can see member progress instead of losing the thread.
         include_todo=coordinating,
         include_plan=False,
+        # Owned by berg's CollabTodo capability: plan documents land beside
+        # the per-item todos, never in a library default workspace.
+        plans_dir=str(plans_dir(root_dir)),
         include_memory=False,
         include_skills=False,
         include_current_todos=coordinating,
@@ -957,6 +961,7 @@ def _assemble(
     from berg_agents.config.paths import skills_dirs
     from berg_agents.config.settings import get_settings
     from berg_agents.core.shared_context import SharedContext
+    from berg_agents.plans.adapter import PlanTodoSync
     from berg_agents.plans.capability import PlanTools
     from berg_agents.providers.models import resolve_agent_model
     from berg_agents.tools.mcp_toolsets import build_mcp_toolsets
@@ -1433,6 +1438,9 @@ def _assemble(
             root_dir=root_dir, defer_loading=defer, description=_PLAN_CATALOG
         )
     )
+    # Keep the coordinating agent's deep-todo list (and every peer's deps)
+    # backed by the same Markdown files as the plan tools above.
+    agent_kwargs["capabilities"].append(PlanTodoSync(root_dir=root_dir))
 
     # The model this conversation runs under, answered per request step
     # rather than fixed at build time: a conversation records its choice,

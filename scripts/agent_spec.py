@@ -41,9 +41,8 @@ Two things it will not pretend:
 from __future__ import annotations
 
 import argparse
-import sys
-
 from pathlib import Path
+import sys
 from typing import Any
 
 
@@ -199,9 +198,8 @@ def main(argv: list[str] | None = None) -> int:
             agent, target, model=args.model, instructions=args.instructions
         )
     else:
-        from pydantic_ai import AgentSpec
-
         from berg_agents.agent_utilities.spec_export import spec_dict
+        from pydantic_ai import AgentSpec
 
         spec = spec_dict(
             agent, model=args.model, instructions=args.instructions

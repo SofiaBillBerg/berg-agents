@@ -29,17 +29,37 @@ from __future__ import annotations
 
 import inspect
 from pathlib import Path
+import threading
 from types import FunctionType
 from typing import Any
 
 from berg_agents.config.paths import resolve_data_dir
 from loguru import logger
 
-#: The subdirectory the project's plan lives in, under the project folder.
+#: The subdirectory the project's per-item todos live in, under the project folder.
 SUBDIR = "todos"
+#: The sibling subdirectory for plan documents (``save_plan`` / planner output).
+PLANS_SUBDIR = "plans"
 
 #: The parameter every plan tool carries and berg binds away.
 PARAMETER = "todo_path"
+
+#: One reentrant lock per pinned plan directory, so every writer - UI,
+#: plan tools, deep-todo sync and team claims - serializes read-modify-write
+#: against the same files.
+_LOCKS_GUARD = threading.Lock()
+_LOCKS: dict[str, threading.RLock] = {}
+
+
+def plan_lock(directory: str | Path) -> threading.RLock:
+    """The process-wide reentrant lock for one pinned plan directory."""
+    key = str(Path(directory).resolve())
+    with _LOCKS_GUARD:
+        lock = _LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _LOCKS[key] = lock
+        return lock
 
 
 def plan_tools(root_dir: str | Path | None) -> list[Any]:
@@ -76,6 +96,17 @@ def plan_dir(root_dir: str | Path | None) -> Path:
     directory = resolve_data_dir(SUBDIR, root_dir)
     directory.mkdir(parents=True, exist_ok=True)
     return directory
+
+
+def plans_dir(root_dir: str | Path | None) -> Path:
+    """The plan-documents directory, beside the per-item todos directory.
+
+    Owned by the CollabTodo capability: both directories sit under the
+    same resolved project folder, so ``plans_dir`` never lands in an
+    unrelated workspace default and never mixes plan documents into the
+    per-item todos directory.
+    """
+    return unbound_dir(root_dir).parent / PLANS_SUBDIR
 
 
 def unbound_dir(root_dir: str | Path | None) -> Path:
@@ -174,8 +205,11 @@ def _pin(function: FunctionType, directory: Path) -> FunctionType:
 
 __all__ = [
     "PARAMETER",
+    "PLANS_SUBDIR",
     "SUBDIR",
     "bind",
     "plan_dir",
+    "plan_lock",
     "plan_tools",
+    "plans_dir",
     "unbound_dir"]

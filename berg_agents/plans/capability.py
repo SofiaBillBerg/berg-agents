@@ -32,6 +32,7 @@ from the model-visible schema, so a model cannot redirect the store.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from pydantic_ai.capabilities import AbstractCapability
@@ -51,6 +52,21 @@ def build_plan_toolset(root_dir: str | None = None) -> Any:
     from pydantic_ai.toolsets import FunctionToolset
 
     return FunctionToolset(tools=list(plan_tools(root_dir)), id=PLAN_TOOLSET_ID)
+
+
+def build_plans_toolset(root_dir: str | None = None) -> Any:
+    """The plan-document toolset, rooted beside the per-item todos.
+
+    ``save_plan`` and ``ask_user`` write structured Markdown plans into the
+    capability's sibling ``plans`` directory, never into the per-item todos
+    directory.
+    """
+    from berg_agents.plans.store import plans_dir
+    from pydantic_deep.features.plan.toolset import create_plan_toolset
+
+    directory = plans_dir(root_dir)
+    directory.mkdir(parents=True, exist_ok=True)
+    return create_plan_toolset(plans_dir=str(directory))
 
 
 @dataclass
@@ -105,6 +121,36 @@ class PlanTools(AbstractCapability[Any]):
             defer_loading=defer_loading,
             description=description,
         )
+
+    @property
+    def todos_dir(self) -> Path:
+        """The pinned directory holding one Markdown file per todo item."""
+        from berg_agents.plans.store import plan_dir
+
+        return plan_dir(self.root_dir)
+
+    @property
+    def plans_dir(self) -> Path:
+        """The sibling directory holding plan documents (``plans_dir``)."""
+        from berg_agents.plans.store import plans_dir
+
+        return plans_dir(self.root_dir)
+
+    def get_storage(self) -> Any:
+        """The durable Sharedodo store backing deep-todo and team tasks."""
+        from berg_agents.plans.adapter import BergPlanStore
+
+        return BergPlanStore(directory=self.todos_dir)
+
+    def get_shared_todos(self) -> Any:
+        """A ``SharedTodoList``-compatible view over the Markdown files."""
+        from berg_agents.plans.adapter import BergCollabTodoList
+
+        return BergCollabTodoList(directory=self.todos_dir)
+
+    def get_plans_toolset(self) -> Any:
+        """The plan-document toolset for this capability's ``plans_dir``."""
+        return build_plans_toolset(self.root_dir)
 
     def get_toolset(self) -> Any:
         """The toolset this capability contributes.

@@ -589,7 +589,6 @@ function ChatContent() {
                 ) : null}
                 {lead && (
                   <TooltipTrigger>
-                    tabIndex={0}
                     <Button
                       aria-label="Back to lead session"
                       size="xs"

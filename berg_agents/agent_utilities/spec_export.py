@@ -683,13 +683,14 @@ def _own_tool_names(agent: str) -> list[str]:
             logger.info("own tools unavailable for {}: {}", agent, exc)
             return []
     names: set[str] = set()
-    for toolset in getattr(agent_obj, "toolsets", None) or []:
-        # The deep agent's monitor toolset is capability-provided, not
-        # the profile's own tools, on whichever profiles carry it.
-        if getattr(toolset, "id", None) == "deep-monitor":
-            continue
+    # The agent's own tools are the function tools attached via
+    # ``agent.tool``: they live on the agent's own function toolset,
+    # never on toolsets the library (improve, monitor) or capabilities
+    # (plan store, console, memory) contribute.
+    function_toolset = getattr(agent_obj, "_function_toolset", None)
+    if function_toolset is not None:
         names.update(
-            str(name) for name in getattr(toolset, "tools", None) or {}
+            str(name) for name in getattr(function_toolset, "tools", None) or {}
         )
     return sorted(names)
 

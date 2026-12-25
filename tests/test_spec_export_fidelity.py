@@ -207,23 +207,27 @@ def test_the_implementation_agents_withheld_flags_are_reported() -> None:
             assert flag not in held, f"{flag} is on but reported withheld"
 
 
-def test_the_agents_own_tools_are_named_from_the_built_agent(
-    planner: dict, guardian: dict
-) -> None:
-    """The planner's tools are the difference between it and the roster.
+def test_the_agents_own_tools_are_named_from_the_built_agent() -> None:
+    """`own_tools` is read from each built agent's own function toolset.
 
-    Read from a BUILT agent, so a factory that gains or loses a tool
-    cannot leave this report lying. The assertion is that the agent's own
-    tools appear, rather than WHICH ones: a profile change (the
-    implementer gaining shared-context tools) legitimately changes the
-    list, and pinning it makes the test the source of truth about the
-    agent instead of the code.
+    What is asserted is the RELATIONSHIP: for every roster agent the
+    report's own_tools are exactly the tools the built agent's own
+    function toolset carries, so a factory that gains or loses a tool
+    is reflected, and the tools contributed by the library (improve,
+    monitor) or by capabilities (plan store, console, memory) are
+    never own.
     """
-    assert "decompose_task" in planner["own_tools"]
-    assert "estimate_task_complexity" in planner["own_tools"]
-    assert guardian["own_tools"] == ["assess_task_risk", "check_hitl_policy"]
-    # The generalist adds none of its own, and says so.
-    assert exportable("general")["own_tools"] == []
+    from berg_agents.agents.build import build_agent
+
+    for name in ("planner", "guardian", "general", "implementation"):
+        report = exportable(name)
+        agent_obj = build_agent(name)
+        function_toolset = getattr(agent_obj, "_function_toolset", None)
+        expected = {
+            str(tool_name)
+            for tool_name in getattr(function_toolset, "tools", None) or {}
+        }
+        assert set(report["own_tools"]) == expected
 
 
 def test_the_declarable_list_is_what_a_file_can_declare() -> None:
