@@ -27,7 +27,6 @@ with nothing usable falls back.
 
 from __future__ import annotations
 
-
 #: Longest single path segment we will create (session ids get long).
 _MAX_SEGMENT = 96
 

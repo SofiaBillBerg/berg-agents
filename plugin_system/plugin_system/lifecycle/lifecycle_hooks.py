@@ -19,11 +19,8 @@
 """Plugin lifecycle management hooks."""
 
 import asyncio
-
 from datetime import datetime
 from typing import Any
-
-from loguru import logger
 
 from plugin_system.discovery.plugin_entry import PluginEntry
 from plugin_system.discovery.plugin_registry import PluginRegistry
@@ -37,6 +34,8 @@ from plugin_system.exceptions import (
 from plugin_system.lifecycle.lifecycle_states import PluginState
 from plugin_system.plugin_context import PluginContext
 from plugin_system.plugin_contract import PluginCapability
+
+from loguru import logger
 
 
 class PluginLifecycle:

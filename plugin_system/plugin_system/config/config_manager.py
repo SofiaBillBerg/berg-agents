@@ -20,19 +20,17 @@
 
 # Configuration Manager
 import os
-import re
-
 from pathlib import Path
+import re
 from typing import Any
-
-import yaml
-
-from jsonschema import ValidationError, validate
-from loguru import logger
 
 from plugin_system.config.file_watcher import FileWatcher
 from plugin_system.exceptions import ConfigValidationError
 from plugin_system.lifecycle.lifecycle_hooks import PluginLifecycle
+
+from jsonschema import ValidationError, validate
+from loguru import logger
+import yaml
 
 
 def _project_config_dir() -> Path:

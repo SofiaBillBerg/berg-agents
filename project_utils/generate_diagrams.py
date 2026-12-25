@@ -25,13 +25,11 @@ as well as a high-level overview of each package.
 """
 
 import ast
-import os
-
 from ast import AST
 from collections import defaultdict
+import os
 from pathlib import Path
 from typing import Any, TypedDict
-
 
 MERMAID_THEME_FLOWCHART = """
     %% Plasma Pastel Theme Configuration %%

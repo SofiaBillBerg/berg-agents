@@ -21,9 +21,8 @@
 """File watching utilities for configuration hot-reloading."""
 
 import asyncio
-import contextlib
-
 from collections.abc import Awaitable, Callable
+import contextlib
 from pathlib import Path
 
 from loguru import logger

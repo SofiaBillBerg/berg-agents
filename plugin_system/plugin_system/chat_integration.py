@@ -27,15 +27,13 @@ the chat endpoint — it only logs and yields no tools.
 from __future__ import annotations
 
 import asyncio
-
 from pathlib import Path
 from typing import TYPE_CHECKING as __TYPE_CHECKING
 from typing import Any
 
-from loguru import logger
-
 from plugin_system.lifecycle.lifecycle_states import PluginState
 
+from loguru import logger
 
 if __TYPE_CHECKING:
     from plugin_system.plugin_manager import PluginManager

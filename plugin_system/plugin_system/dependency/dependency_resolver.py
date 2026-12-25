@@ -20,8 +20,6 @@
 from collections import defaultdict
 from dataclasses import dataclass, field
 
-from loguru import logger
-
 from plugin_system.dependency.dependency_management import (
     DependencyGraph,
     DependencyResolver,
@@ -38,6 +36,7 @@ from plugin_system.exceptions import (
 )
 from plugin_system.lifecycle.lifecycle_states import PluginState
 
+from loguru import logger
 
 # Conflict Resolution
 
